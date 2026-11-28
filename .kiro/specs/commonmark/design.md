@@ -473,6 +473,7 @@ AMARK_API amark_error_t amark_cmark_convert_to_html(const char *data, size_t len
 
 - 同じトリガーの順: `<` はオートリンク（10）→ 生 HTML（20）、`\` は改行（10、`\` + 行末だけを処理）→ エスケープ（20）。他のトリガーは 1 つの構文だけ
 - どの規則もノード種別を宣言しない（`node_kind_count = 0`、1.4）。記述子と構文はすべて各規則のソースの `static const` で、`user_data` は使わない（12.1）
+- 構文名・処理器名（部品名）は分類をまたいで互いに異なる（parser-core の方言は部品名を 1 つの名前空間で扱い、`amark_dialect_set_priority(dialect, name, priority)` は名前だけで部品を指す）。拡張名と部品名は別の名前空間なので、拡張 `emphasis` が構文 `emphasis` を持つ
 - 既定の優先順位は CommonMark の開始判定の順を満たすように 10 刻みで割り当てる。他のプリセット（GFM など）は規則の間に構文を挟めるほか、必要なら `amark_dialect_set_priority` で方言ごとに上書きする
 
 ### 非公開

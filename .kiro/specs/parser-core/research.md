@@ -97,6 +97,18 @@
 - **Rationale**: いずれも既存の設計の振る舞いを明文化・限定するもので、API の形は変えない
 - **Also applied**: 一括パースの名前と引数を `amark_parser_parse(dialect, data, len, opts, &doc)` に変更（`amark_parse` から改名、`data, len` の並びを `feed` に揃える）。テスト補助を `tests/support/test_syntax.{h,c}`（`test_syntax_*`）と `test_tree_dump.{h,c}`（`test_tree_dump_*`）に改名
 
+### Decision: 部品名を方言全体で一意にし、優先順位は名前だけで指定する
+- **Context**: 要件 14.2、14.4。当初は構文名・処理器名・後処理名を分類ごとに一意とし、`amark_dialect_set_priority` が分類の列挙 `amark_syntax_category_t` で対象を区別していた。列挙の値の半分（段落の処理器、後処理）は構文ではなく、列挙は名前の区別のためだけに存在した
+- **Alternatives Considered**:
+  1. 列挙を改名する（`amark_extension_part_t` など）— 名前は正確になるが、区別のためだけの列挙が残る
+  2. 分類ごとの `set_*_priority` 関数に分ける — 公開関数が 4 つになる
+  3. 部品名を分類をまたいで方言内で一意にし、列挙をなくす — `amark_dialect_set_priority(dialect, name, priority)`
+  4. 拡張名・部品名・ノード種別名を 1 つの名前空間にまとめる — 拡張 `emphasis` が構文 `emphasis` を持つ自然な命名ができなくなる
+  5. 優先順位を拡張ごとに 1 つにする — ブロックとインラインの部品を持つ拡張（脚注など）で、独立した 2 つの並びを 1 つの値で決められない
+- **Selected Approach**: 3。方言の名前空間は拡張名（追加・取り外し）、部品名（試行順）、ノード種別名（木の型）の 3 つで、どの操作も名前だけで対象が決まる
+- **Rationale**: 1 つの名前が方言の中で 1 つのものを指す。CommonMark の 17 拡張は分類をまたぐ同名を持たず、GFM の脚注のような場合も `footnote_definition` / `footnote_reference` のように分けて名付けるほうが読みやすい
+- **Trade-offs**: 1 つの拡張の中でもブロック構文と後処理などに同じ名前を付けられない。第三者の拡張どうしの部品名の衝突は、拡張名と同じく追加時の `ALREADY_EXISTS` で検出する
+
 ## Synthesis Outcomes
 - **Generalization**: 「ブロックの内容をインライン解析する」と「テーブルのセルをインライン解析する」を、インライン対象の登録という 1 つの機構にまとめた。リンク参照定義の表と GFM 脚注の定義表を、名前空間付きの定義テーブルにまとめた
 - **Build vs. Adopt**: C 標準ライブラリ以外に依存しない方針（tech.md）のため、既存のパーサ（cmark、md4c）は取り込まない。アルゴリズムは CommonMark 付録と cmark の公開された手順に倣う。ハッシュ表は自作する（定義テーブルとブロック記録で共用）
