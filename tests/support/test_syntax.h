@@ -360,6 +360,70 @@ const amark_block_syntax_t *test_syntax_violation(test_violation_t kind);
 /* 契約違反をする構文が開く、開始判定を持たない葉（"violation_leaf"、thematic_break、内容 NONE） */
 const amark_block_syntax_t *test_syntax_violation_leaf(void);
 
+/* ---- 全構文の方言と入力 ---- */
+
+/*
+ * テスト用拡張の全構文（ブロック、段落の引き取りと内容の処理器、インライン、デリミタ、ブラケット、解析状態と
+ * 後処理）を dialect に追加する。追加順は state_a、state_b、state_c、test_syntax、test_syntax_list、
+ * test_paragraph、test_inline（コードスパン、改行、"$" の 2 つ、参照、強調、リンクと画像の開きと閉じ）、
+ * test_delimiter（取り消し線、波線）。契約違反や観測用の構文は含まない。失敗時はエラーを返す
+ */
+amark_error_t test_syntax_add_all_extensions(amark_dialect_t *dialect);
+
+/* 全構文を通る入力の数 */
+#define TEST_SYNTAX_ALL_INPUT_COUNT 2u
+
+/*
+ * 全構文を通る index 番目の入力（BOM、CR LF・LF・単独の CR、多バイト文字、不正バイト、NUL を含む）。参照定義、
+ * 引用と遅延継続、リストと loose、フェンスと字下げのコード、見出し、setext、テーブル、注記、HTML、aside、trace、
+ * 強調、取り消し線、波線、コードスパン、改行、"$"、参照、リンクと画像、解析状態を持つ拡張の構文を通る。
+ * 範囲外なら空のスライス
+ */
+amark_slice_t test_syntax_all_input(size_t index);
+
+/* ---- 求めに応じてエラーを返す拡張 ---- */
+
+/*
+ * 拡張 "test_fail" は、test_syntax_fail_arm で指定したコールバックの種類の nth 回目（0 から数える）の呼び出しで
+ * 指定したエラーを返す。指定がなければ（TEST_FAIL_NONE）すべて成功する。部品:
+ * - ブロック構文 fail_box（"?"）: 引用と同じ形のコンテナ（block_quote、状態を持つ）。開始判定は開いた後に、
+ *   継続判定は判定の後に、クローズ時の処理は呼ばれた時にエラーを返す
+ * - 段落の内容の処理器 fail_proc: 何も消費しない
+ * - インライン構文 fail_mark（"?"）: "?" の並びを開けて閉じられるデリミタとして積む。エラーを返す呼び出しでは、
+ *   テキスト "f" と code ノードを追加してからエラーを返す。処理器は常に 1 個で一致し、create は emphasis を
+ *   作る。エラーを返す create は、新しい emphasis を *node に書いてからエラーを返す（エンジンが破棄する）
+ * - 後処理 fail_post
+ * - 解析ごとの状態（amark_malloc で確保する。エラーを返す生成は確保しない）
+ */
+typedef enum test_fail_point
+{
+    TEST_FAIL_NONE,
+    TEST_FAIL_STATE_CREATE,     /* 拡張の解析状態の生成 */
+    TEST_FAIL_BLOCK_START,      /* fail_box の開始判定 */
+    TEST_FAIL_BLOCK_CONTINUE,   /* fail_box の継続判定 */
+    TEST_FAIL_BLOCK_FINALIZE,   /* fail_box のクローズ時の処理 */
+    TEST_FAIL_PROCESSOR,        /* 段落の内容の処理器 fail_proc */
+    TEST_FAIL_INLINE_PARSE,     /* インライン構文 fail_mark */
+    TEST_FAIL_DELIMITER_CREATE, /* fail_mark のデリミタ処理器の create */
+    TEST_FAIL_POSTPROCESS,      /* 後処理 fail_post */
+    TEST_FAIL_POINT_COUNT
+} test_fail_point_t;
+
+/* 拡張 "test_fail" を作って dialect に追加する。失敗時は作った拡張を破棄してエラーを返す */
+amark_error_t test_syntax_add_fail_extension(amark_dialect_t *dialect);
+
+/*
+ * point の種類のコールバックの nth 回目の呼び出しで err を返すように指定し、呼び出し回数を 0 にする
+ * （TEST_FAIL_NONE で指定を解除する）
+ */
+void test_syntax_fail_arm(test_fail_point_t point, size_t nth, amark_error_t err);
+
+/* 指定してからの point の種類のコールバックの呼び出し回数（エラーを返した呼び出しを含む） */
+size_t test_syntax_fail_calls(void);
+
+/* 拡張 "test_fail" の解析状態のうち、生成されて後片付けされていない数 */
+size_t test_syntax_fail_states_live(void);
+
 AMARK_END_DECLS
 
 #endif /* TEST_SYNTAX_H */

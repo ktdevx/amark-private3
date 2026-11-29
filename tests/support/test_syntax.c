@@ -3529,3 +3529,330 @@ amark_error_t test_syntax_add_state_extension(amark_dialect_t *dialect, test_sta
 
     return ts_add(dialect, &desc, NULL);
 }
+
+/* ---- 全構文の方言と入力 ---- */
+
+amark_error_t test_syntax_add_all_extensions(amark_dialect_t *dialect)
+{
+    static const amark_inline_syntax_t *const inlines[] = {
+        &ts_inline_syntaxes[TEST_INLINE_CODE],      &ts_inline_syntaxes[TEST_INLINE_BREAK],
+        &ts_inline_syntaxes[TEST_INLINE_DOLLAR_A],  &ts_inline_syntaxes[TEST_INLINE_DOLLAR_B],
+        &ts_inline_syntaxes[TEST_INLINE_REF],       &ts_inline_syntaxes[TEST_INLINE_EMPHASIS],
+        &ts_inline_syntaxes[TEST_INLINE_LINK_OPEN], &ts_inline_syntaxes[TEST_INLINE_IMAGE_OPEN],
+        &ts_inline_syntaxes[TEST_INLINE_LINK_CLOSE]};
+    static const amark_inline_syntax_t *const delimiters[] = {&ts_inline_syntaxes[TEST_INLINE_STRIKE],
+                                                              &ts_inline_syntaxes[TEST_INLINE_WAVE]};
+    amark_error_t err;
+    int id;
+
+    for (id = 0; id < (int)TEST_STATE_EXTENSION_COUNT; id++)
+    {
+        err = test_syntax_add_state_extension(dialect, (test_state_extension_id_t)id);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+    }
+
+    err = test_syntax_add_block_extensions(dialect);
+    if (err == AMARK_OK)
+    {
+        err = test_syntax_add_paragraph_extension(dialect);
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = test_syntax_add_inline_extension(dialect, "test_inline", inlines, sizeof(inlines) / sizeof(inlines[0]));
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = test_syntax_add_delimiter_extension(dialect, "test_delimiter", delimiters,
+                                                  sizeof(delimiters) / sizeof(delimiters[0]));
+    }
+
+    return err;
+}
+
+static const char ts_all_input_0[] = "\xEF\xBB\xBF[r]: /u\r\n"
+                                     "> *a* **\xE3\x81\x82** `c\xC0`\r\n"
+                                     "lazy ~~s~~ ~~~w~~~  \r\n"
+                                     "\r\n"
+                                     "- [l](/x) ![i](/p) [r] &r;\n"
+                                     "- b\xC0 $a$b\0\n"
+                                     "\n"
+                                     "  c  \r"
+                                     "  d\n"
+                                     "```z\n"
+                                     "\xF0\x9F\x98\x80 *raw*\r\n"
+                                     "```\n"
+                                     "# h *e* #\r\n"
+                                     "t _u_\n"
+                                     "===\n"
+                                     "a|\xE3\x81\x82\n"
+                                     "|-|\n"
+                                     "c|d\n";
+
+static const char ts_all_input_1[] = ": x+y+ (z+w+)\r\n"
+                                     "; m=n=/o/ [k](/q)\r\n"
+                                     ", d/e/ (+f+ *g\xE2\x82*\n"
+                                     "<div>\r\n"
+                                     "-->\r\n"
+                                     "    code\xFF\n"
+                                     "\n"
+                                     "\tmore\n"
+                                     "%% q `x`\n"
+                                     "% r\n"
+                                     "+ ~ n *m*\n"
+                                     "lazy\n"
+                                     "^ s\r"
+                                     "x ~~a ~b~~ [x][r]\xE3\x81";
+
+amark_slice_t test_syntax_all_input(size_t index)
+{
+    switch (index)
+    {
+    case 0:
+        return amark_slice_make(ts_all_input_0, sizeof(ts_all_input_0) - 1);
+    case 1:
+        return amark_slice_make(ts_all_input_1, sizeof(ts_all_input_1) - 1);
+    default:
+        return amark_slice_make(NULL, 0);
+    }
+}
+
+/* ---- 求めに応じてエラーを返す拡張（拡張 test_fail） ---- */
+
+static test_fail_point_t ts_fail_point;
+static size_t ts_fail_nth;
+static amark_error_t ts_fail_error;
+static size_t ts_fail_call_count;
+static size_t ts_fail_live_states;
+
+void test_syntax_fail_arm(test_fail_point_t point, size_t nth, amark_error_t err)
+{
+    ts_fail_point = point;
+    ts_fail_nth = nth;
+    ts_fail_error = err;
+    ts_fail_call_count = 0;
+}
+
+size_t test_syntax_fail_calls(void)
+{
+    return ts_fail_call_count;
+}
+
+size_t test_syntax_fail_states_live(void)
+{
+    return ts_fail_live_states;
+}
+
+/* point の種類の呼び出しを数え、指定された回なら返すエラーを、そうでなければ AMARK_OK を返す */
+static amark_error_t ts_fail_check(test_fail_point_t point)
+{
+    if ((point != ts_fail_point) || (point == TEST_FAIL_NONE))
+    {
+        return AMARK_OK;
+    }
+
+    ts_fail_call_count++;
+
+    return (ts_fail_call_count == (ts_fail_nth + 1u)) ? ts_fail_error : AMARK_OK;
+}
+
+static const amark_block_syntax_t ts_fail_box;
+
+static amark_error_t ts_fail_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    ts_state_t *state;
+    amark_error_t err;
+
+    (void)user_data;
+
+    *result = AMARK_BLOCK_START_NONE;
+    if (!ts_container_marker(ctx, '?'))
+    {
+        return AMARK_OK;
+    }
+
+    state = ts_state_create();
+    if (state == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    err = ts_open(ctx, &ts_fail_box, AMARK_NODE_BLOCK_QUOTE, NULL, state, NULL);
+    *result = AMARK_BLOCK_START_CONTAINER;
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    /* 開いた後でエラーを返す（開いたブロックと状態はエンジンが後片付けする） */
+    return ts_fail_check(TEST_FAIL_BLOCK_START);
+}
+
+static amark_error_t ts_fail_box_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
+                                          amark_block_continue_result_t *result)
+{
+    (void)node;
+    (void)state;
+    (void)user_data;
+
+    *result = ts_container_marker(ctx, '?') ? AMARK_BLOCK_CONTINUE_YES : AMARK_BLOCK_CONTINUE_NO;
+
+    return ts_fail_check(TEST_FAIL_BLOCK_CONTINUE);
+}
+
+static amark_error_t ts_fail_box_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                          amark_slice_t content, void *user_data)
+{
+    (void)ctx;
+    (void)node;
+    (void)state;
+    (void)content;
+    (void)user_data;
+
+    return ts_fail_check(TEST_FAIL_BLOCK_FINALIZE);
+}
+
+static const amark_block_syntax_t ts_fail_box = {
+    TS_SLICE("fail_box"), 0,    "?",  AMARK_BLOCK_CONTENT_BLOCKS, 0,   ts_fail_box_start, ts_fail_box_continue,
+    ts_fail_box_finalize, NULL, NULL, ts_state_destroy,           NULL};
+
+static amark_error_t ts_fail_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
+                                     void *user_data)
+{
+    (void)ctx;
+    (void)content;
+    (void)user_data;
+
+    *consumed_lines = 0;
+
+    return ts_fail_check(TEST_FAIL_PROCESSOR);
+}
+
+static const amark_paragraph_processor_t ts_fail_processor = {TS_SLICE("fail_proc"), 0, ts_fail_process, NULL};
+
+static amark_error_t ts_fail_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    amark_error_t err;
+
+    (void)ctx;
+    (void)used;
+    (void)user_data;
+
+    err = amark_node_create(AMARK_NODE_EMPHASIS, node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    /* エラーを返すときも *node に書いたノードはエンジンが破棄する */
+    return ts_fail_check(TEST_FAIL_DELIMITER_CREATE);
+}
+
+static const amark_delimiter_handler_t ts_fail_handler = {ts_state_match, ts_class_zero, ts_fail_create, NULL};
+
+static amark_error_t ts_fail_mark_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+
+    err = ts_fail_check(TEST_FAIL_INLINE_PARSE);
+    if (err != AMARK_OK)
+    {
+        /* 追加したテキストとノードを残したままエラーを返す */
+        (void)amark_inline_context_append_text(ctx, amark_slice_from_cstr("f"));
+        if (amark_node_create(AMARK_NODE_CODE, &node) == AMARK_OK)
+        {
+            (void)amark_inline_context_append_node(ctx, node);
+        }
+
+        return err;
+    }
+
+    err = amark_inline_context_push_delimiter(ctx, &ts_fail_handler, ts_inline_run(content, offset, '?'), true, true);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+static const amark_inline_syntax_t ts_fail_mark = {TS_SLICE("fail_mark"), 0, "?", ts_fail_mark_parse, NULL};
+
+static amark_error_t ts_fail_postprocess(amark_node_t *doc, amark_definition_table_t *definitions, void *state,
+                                         void *user_data)
+{
+    (void)doc;
+    (void)definitions;
+    (void)state;
+    (void)user_data;
+
+    return ts_fail_check(TEST_FAIL_POSTPROCESS);
+}
+
+static const amark_postprocessor_t ts_fail_post = {TS_SLICE("fail_post"), 0, ts_fail_postprocess, NULL};
+
+static amark_error_t ts_fail_state_create(void **state, void *user_data)
+{
+    amark_error_t err;
+
+    (void)user_data;
+
+    err = ts_fail_check(TEST_FAIL_STATE_CREATE);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *state = amark_malloc(sizeof(int));
+    if (*state == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    ts_fail_live_states++;
+
+    return AMARK_OK;
+}
+
+static void ts_fail_parse_state_destroy(void *state, void *user_data)
+{
+    (void)user_data;
+
+    amark_free(state);
+    ts_fail_live_states--;
+}
+
+amark_error_t test_syntax_add_fail_extension(amark_dialect_t *dialect)
+{
+    static const amark_block_syntax_t *const blocks[] = {&ts_fail_box};
+    static const amark_paragraph_processor_t *const processors[] = {&ts_fail_processor};
+    static const amark_inline_syntax_t *const inlines[] = {&ts_fail_mark};
+    static const amark_postprocessor_t *const posts[] = {&ts_fail_post};
+    amark_extension_desc_t desc;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr("test_fail");
+    desc.block_syntaxes = blocks;
+    desc.block_syntax_count = 1;
+    desc.paragraph_processors = processors;
+    desc.paragraph_processor_count = 1;
+    desc.inline_syntaxes = inlines;
+    desc.inline_syntax_count = 1;
+    desc.postprocessors = posts;
+    desc.postprocessor_count = 1;
+    desc.state_create = ts_fail_state_create;
+    desc.state_destroy = ts_fail_parse_state_destroy;
+
+    return ts_add(dialect, &desc, NULL);
+}

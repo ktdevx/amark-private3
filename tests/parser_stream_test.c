@@ -1157,89 +1157,14 @@ NAOS_TEST(state_inputs_split_match_one_shot)
 
 /* ---- 全構文を通した分割供給（2.2） ---- */
 
-/* 全構文の方言に入れるインライン構文（契約違反や観測用でない構文） */
-static const test_inline_syntax_id_t test_all_inline_ids[] = {
-    TEST_INLINE_CODE,     TEST_INLINE_BREAK,     TEST_INLINE_DOLLAR_A,   TEST_INLINE_DOLLAR_B,  TEST_INLINE_REF,
-    TEST_INLINE_EMPHASIS, TEST_INLINE_LINK_OPEN, TEST_INLINE_IMAGE_OPEN, TEST_INLINE_LINK_CLOSE};
-
-/* 全構文の方言に入れるデリミタの構文（拡張種別 strikethrough・wave を持つ拡張に入れる） */
-static const test_inline_syntax_id_t test_all_delimiter_ids[] = {TEST_INLINE_STRIKE, TEST_INLINE_WAVE};
-
-#define TEST_ALL_INLINE_COUNT (sizeof(test_all_inline_ids) / sizeof(test_all_inline_ids[0]))
-#define TEST_ALL_DELIMITER_COUNT (sizeof(test_all_delimiter_ids) / sizeof(test_all_delimiter_ids[0]))
-
-/*
- * テスト用拡張の全構文（ブロック、段落の引き取りと内容の処理器、インライン、デリミタ、ブラケット、解析状態と
- * 後処理）を持つ方言を *dialect に作る
- */
+/* テスト用拡張の全構文（test_syntax_add_all_extensions）を持つ方言を *dialect に作る */
 static void test_all_syntax_dialect(amark_dialect_t **dialect)
 {
-    const amark_inline_syntax_t *inlines[TEST_ALL_INLINE_COUNT];
-    const amark_inline_syntax_t *delimiters[TEST_ALL_DELIMITER_COUNT];
-    size_t i;
-
-    for (i = 0; i < TEST_ALL_INLINE_COUNT; i++)
-    {
-        inlines[i] = test_syntax_inline(test_all_inline_ids[i]);
-        NAOS_REQUIRE_NOT_NULL(inlines[i]);
-    }
-
-    for (i = 0; i < TEST_ALL_DELIMITER_COUNT; i++)
-    {
-        delimiters[i] = test_syntax_inline(test_all_delimiter_ids[i]);
-        NAOS_REQUIRE_NOT_NULL(delimiters[i]);
-    }
-
-    test_state_dialect(dialect);
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_block_extensions(*dialect));
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_paragraph_extension(*dialect));
-    NAOS_REQUIRE_INT_EQ(AMARK_OK,
-                        test_syntax_add_inline_extension(*dialect, "test_inline", inlines, TEST_ALL_INLINE_COUNT));
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_delimiter_extension(*dialect, "test_delimiter", delimiters,
-                                                                      TEST_ALL_DELIMITER_COUNT));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_all_extensions(*dialect));
 }
 
-/*
- * 全構文を通る入力（BOM、CR LF・LF・単独の CR、多バイト文字、不正バイト、NUL を含む）。参照定義、引用と遅延継続、
- * リストと loose、フェンスと字下げのコード、見出し、setext、テーブル、注記、HTML、aside、trace、強調、取り消し線、
- * 波線、コードスパン、改行、"$"、参照、リンクと画像、解析状態を持つ拡張の構文を通る
- */
-static const test_input_t test_all_inputs[] = {
-    TEST_INPUT("\xEF\xBB\xBF[r]: /u\r\n"
-               "> *a* **\xE3\x81\x82** `c\xC0`\r\n"
-               "lazy ~~s~~ ~~~w~~~  \r\n"
-               "\r\n"
-               "- [l](/x) ![i](/p) [r] &r;\n"
-               "- b\xC0 $a$b\0\n"
-               "\n"
-               "  c  \r"
-               "  d\n"
-               "```z\n"
-               "\xF0\x9F\x98\x80 *raw*\r\n"
-               "```\n"
-               "# h *e* #\r\n"
-               "t _u_\n"
-               "===\n"
-               "a|\xE3\x81\x82\n"
-               "|-|\n"
-               "c|d\n"),
-    TEST_INPUT(": x+y+ (z+w+)\r\n"
-               "; m=n=/o/ [k](/q)\r\n"
-               ", d/e/ (+f+ *g\xE2\x82*\n"
-               "<div>\r\n"
-               "-->\r\n"
-               "    code\xFF\n"
-               "\n"
-               "\tmore\n"
-               "%% q `x`\n"
-               "% r\n"
-               "+ ~ n *m*\n"
-               "lazy\n"
-               "^ s\r"
-               "x ~~a ~b~~ [x][r]\xE3\x81"),
-};
-
-#define TEST_ALL_INPUT_COUNT (sizeof(test_all_inputs) / sizeof(test_all_inputs[0]))
+#define TEST_ALL_INPUT_COUNT TEST_SYNTAX_ALL_INPUT_COUNT
 
 /* 全構文の入力の一括パースのダンプのどれかに現れなければならない部分（各構文が実際に通ったことの確認） */
 static const char *const test_all_expected_parts[] = {"(block_quote ",
@@ -1272,6 +1197,16 @@ static const char *const test_all_expected_parts[] = {"(block_quote ",
 NAOS_TEST(all_syntax_inputs_split_match_one_shot)
 {
     amark_dialect_t *dialect = NULL;
+    test_input_t test_all_inputs[TEST_ALL_INPUT_COUNT];
+    size_t i;
+
+    for (i = 0; i < TEST_ALL_INPUT_COUNT; i++)
+    {
+        amark_slice_t input = test_syntax_all_input(i);
+
+        test_all_inputs[i].data = input.data;
+        test_all_inputs[i].len = input.len;
+    }
 
     test_state_reset_log();
     test_all_syntax_dialect(&dialect);

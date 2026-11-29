@@ -143,7 +143,7 @@
   - _Requirements: 2.2, 13.7, 16.2_
 
 - [ ] 7. 検証: エラーと上限
-- [ ] 7.1 エラーと資源の扱いを網羅的に検証する
+- [x] 7.1 エラーと資源の扱いを網羅的に検証する
   - パーサの生成・供給・終了・リセットを、テスト用拡張の全構文を含む入力で失敗注入の網羅パターンにかけ、各回で確保失敗のエラーか成功のどちらかであり、失敗後は供給と終了が不正な状態のエラーになり、破棄後に生存ブロック数が 0 になることを確認する
   - ブロック構文・インライン構文・段落の内容の処理器・後処理・デリミタの処理器がエラーを返した場合の伝播と失敗状態、契約違反、必須引数の空ポインタを確認する
   - エラーのテスト実行ファイルを登録する
@@ -177,3 +177,4 @@
 - 5.3: ブラケットは `src/parser/inline_bracket.c`（64 個ずつの塊で確保しハンドルは動かない）。採用されない呼び出し（handled 偽か位置が進まない）の中の close_bracket は契約違反（INVALID_ARGUMENT）。その呼び出しで積んだブラケットは取り消すが、remove / deactivate は戻さない。`amark_inline_engine_init` は末尾に max_bracket_depth を取る。7.2 への申し送り: テスト用の `ts_inline_destination` は `)` か空白まで走査するので `[a](`×n などで時間が二乗になる（呼び出し回数と確保量は線形）。病的入力に使う前に走査を有界にするか避ける。再利用できる測定の雛形は inline_bracket_test.c の `test_measure` / `test_expect_linear`
 - 6.1: 新しいコールバックの呼び出し箇所では、エンジンの `current_extension` を `ctx.phase` と一緒に保存・設定・復元する。ブロックの拡張は open の時点で `amark_open_block_t.extension_index` に固定（文書とフォールバック段落は `AMARK_EXTENSION_INDEX_NONE`）。デリミタの create は閉じ側を積んだ構文の拡張で呼ぶ。`amark_parser_end` の順はブロックエンジン → インラインエンジン → 定義 → 拡張の状態（逆順）→ 文書。テスト補助に `test_syntax_postprocess_fail(tag)` と `test_syntax_state_fail(tag)`（7.1 用）、全構文の小さな入力 `test_state_inputs`（parser_stream_test.c）
 - 6.2: parser_stream_test.c に全構文の方言 `test_all_syntax_dialect()` と入力 `test_all_inputs`（7.1 / 7.2 で再利用できる）。動的ライブラリの公開シンボルは AMARK_API の宣言と完全に一致する（152 個）
+- 7.1: 全構文のヘルパは tests/support に移した（`test_syntax_add_all_extensions(dialect)`、`TEST_SYNTAX_ALL_INPUT_COUNT`、`test_syntax_all_input(index)`）。失敗を返すテスト拡張 `test_fail`（`test_syntax_fail_arm(point, nth, err)`）。デリミタの match は size_t を返すのでエラーを返せるのは create だけ。この環境には clang の ASan ランタイムがないので、サニタイザは gcc で行う
