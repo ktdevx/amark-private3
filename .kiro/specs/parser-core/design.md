@@ -163,7 +163,7 @@ include/amark/
 ├── block_syntax.h        # amark_block_syntax_t、内容の扱い・結果の列挙、amark_block_context_t の API、amark_paragraph_processor_t
 ├── inline_syntax.h       # amark_inline_syntax_t、amark_inline_context_t の API、デリミタ処理器、ブラケット
 ├── extension.h           # amark_extension_desc_t、amark_postprocessor_t、拡張の生成・破棄・種別・attachment
-├── dialect.h             # amark_dialect_t、分類の列挙、追加・取り外し・検索・列挙・優先順位・凍結
+├── dialect.h             # amark_dialect_t、追加・取り外し・検索・列挙・優先順位・凍結
 └── parser.h              # amark_parser_options_t、amark_parser_t、生成・供給・終了・リセット・一括パース
 src/
 └── parser/
@@ -508,7 +508,7 @@ AMARK_API void *amark_extension_get_attachment(const amark_extension_t *ext, con
 ```
 - `amark_extension_create` の検証順（失敗時は何も残さず `*ext` を変更しない）:
   1. `desc`・`extension` が `NULL`、配列が `NULL` なのに個数が 1 以上、配列の要素が `NULL`: `AMARK_ERROR_INVALID_ARGUMENT`
-  2. 拡張名・構文名・処理器名・後処理名の形式違反、同じ分類の中の名前の重複、必須の関数の欠落（インライン構文の `parse`、処理器の `process`、後処理の `process`。ブロック構文に必須の関数はない: `start == NULL` は他の構文から open されるだけの構文、`continue_line == NULL` は 1 行で終わる構文を表す）、`state_create` と `state_destroy` の片方だけ、`content` が未定義値、`start_chars` / `triggers` に許されない文字: `AMARK_ERROR_INVALID_ARGUMENT`（13.3）
+  2. 拡張名・構文名・処理器名・後処理名の形式違反、拡張内の部品名（構文名・処理器名・後処理名を分類をまたいで数える）の重複、必須の関数の欠落（インライン構文の `parse`、処理器の `process`、後処理の `process`。ブロック構文に必須の関数はない: `start == NULL` は他の構文から open されるだけの構文、`continue_line == NULL` は 1 行で終わる構文を表す）、`state_create` と `state_destroy` の片方だけ、`content` が未定義値、`start_chars` / `triggers` に許されない文字: `AMARK_ERROR_INVALID_ARGUMENT`（13.3）
   3. `triggers` は 1 文字以上で、各バイトが `0x20`〜`0x7E` または `\n`（9.7）。`start_chars` は `0x21`〜`0x7E`（空白でない印字可能 ASCII）
   4. レジストリを生成し、ノード種別を宣言順に `amark_node_registry_add`。node-tree が返す `AMARK_ERROR_INVALID_ARGUMENT`（記述子の矛盾）・`AMARK_ERROR_ALREADY_EXISTS`（拡張内または標準種別との名前の重複、13.4）・`AMARK_ERROR_NO_MEMORY` をそのまま返し、レジストリを破棄する
   5. 成功: `*ext` に書き `AMARK_OK`（13.1）。種別は `get_kind_at(i)` で宣言順に得られる（13.2）
@@ -537,14 +537,6 @@ AMARK_API void *amark_extension_get_attachment(const amark_extension_t *ext, con
 
 typedef struct amark_dialect amark_dialect_t;
 
-typedef enum amark_syntax_category
-{
-    AMARK_SYNTAX_CATEGORY_BLOCK,
-    AMARK_SYNTAX_CATEGORY_INLINE,
-    AMARK_SYNTAX_CATEGORY_PARAGRAPH_PROCESSOR,
-    AMARK_SYNTAX_CATEGORY_POSTPROCESSOR
-} amark_syntax_category_t;
-
 AMARK_API amark_error_t amark_dialect_create(amark_dialect_t **dialect);
 AMARK_API void amark_dialect_destroy(amark_dialect_t *dialect);
 AMARK_API amark_error_t amark_dialect_add_extension(amark_dialect_t *dialect, amark_extension_t *ext);
@@ -553,14 +545,14 @@ AMARK_API amark_extension_t *amark_dialect_find_extension(const amark_dialect_t 
 AMARK_API size_t amark_dialect_get_extension_count(const amark_dialect_t *dialect);
 AMARK_API amark_extension_t *amark_dialect_get_extension_at(const amark_dialect_t *dialect, size_t index);
 AMARK_API const amark_node_kind_t *amark_dialect_find_kind(const amark_dialect_t *dialect, amark_slice_t name);
-AMARK_API amark_error_t amark_dialect_set_priority(amark_dialect_t *dialect, amark_syntax_category_t category,
-                                                   amark_slice_t name, int priority);
+AMARK_API amark_error_t amark_dialect_set_priority(amark_dialect_t *dialect, amark_slice_t name, int priority);
 AMARK_API amark_error_t amark_dialect_freeze(amark_dialect_t *dialect);
 AMARK_API bool amark_dialect_is_frozen(const amark_dialect_t *dialect);
 ```
-- `add_extension`（14.1、14.2）: 凍結済みなら `AMARK_ERROR_INVALID_STATE`（14.7）。拡張が既に方言に所有されていれば `AMARK_ERROR_INVALID_STATE`。拡張名、同じ分類の構文名・処理器名・後処理名、ノード種別名のいずれかが方言内の既存と一致すれば `AMARK_ERROR_ALREADY_EXISTS`。配列の伸長失敗は `AMARK_ERROR_NO_MEMORY`。いずれの失敗も方言を変えず、所有は呼び出し側に残る。成功時は所有を移し（`owner` を設定）末尾に加える
+- `add_extension`（14.1、14.2）: 凍結済みなら `AMARK_ERROR_INVALID_STATE`（14.7）。拡張が既に方言に所有されていれば `AMARK_ERROR_INVALID_STATE`。拡張名、部品名（構文名・処理器名・後処理名。分類をまたいで 1 つの名前空間）、ノード種別名のいずれかが方言内の既存の同じ名前空間の名前と一致すれば `AMARK_ERROR_ALREADY_EXISTS`。配列の伸長失敗は `AMARK_ERROR_NO_MEMORY`。いずれの失敗も方言を変えず、所有は呼び出し側に残る。成功時は所有を移し（`owner` を設定）末尾に加える
 - 試行順（14.3）: 各分類の要素を「実効優先順位（上書きがあればその値、なければ記述子の `priority`）の昇順、同じ値なら方言への追加順、同じ拡張内では配列の順」に並べる。インライン構文はトリガー文字ごとにこの順の一覧を作る。並べ替えは凍結時に安定ソートで 1 回行う
-- `set_priority`（14.4）: 凍結済みなら `AMARK_ERROR_INVALID_STATE`。未定義の分類、名前が方言内に見つからなければ `AMARK_ERROR_INVALID_ARGUMENT`。上書きは拡張の取り外し後も名前に対して残る（同じ名前の構文を差し替えた場合に同じ順位を引き継ぐ）
+- 名前空間（14.2）: 方言の名前空間は、拡張名（追加・取り外しの単位）、部品名（試行順の単位。構文・段落の処理器・後処理）、ノード種別名（木の型の単位）の 3 つで、各名前空間の中で一意。部品名は分類をまたいで一意なので、名前だけで部品が 1 つに決まる。拡張名と部品名は別の名前空間なので、拡張 `emphasis` が構文 `emphasis` を持ってよい
+- `set_priority`（14.4）: 凍結済みなら `AMARK_ERROR_INVALID_STATE`。部品名が方言内に見つからなければ `AMARK_ERROR_INVALID_ARGUMENT`。上書きは拡張の取り外し後も名前に対して残る（同じ名前の部品を差し替えた場合に同じ順位を引き継ぐ。差し替え後の部品の分類は問わず、その分類の中の順位として使う）
 - `remove_extension`（14.5）: 凍結済みなら `AMARK_ERROR_INVALID_STATE`。見つからなければ `AMARK_ERROR_INVALID_ARGUMENT`。見つかれば配列から除き、`owner` を外してから破棄する
 - `find_extension` / `get_extension_at` / `get_extension_count`: 一致・範囲内の拡張、なければ `NULL` / 0（14.6）
 - `find_kind(name)`: 標準種別（`amark_node_kind_get_standard` で得られる 18 の標準種別の名前）、次に追加順に各拡張の `amark_extension_find_kind`。なければ `NULL`（14.6）
@@ -573,7 +565,7 @@ AMARK_API bool amark_dialect_is_frozen(const amark_dialect_t *dialect);
 - Concurrency strategy（16.6）: 凍結後の方言は読み取り専用で、それを使う異なるパーサを別スレッドで同時に使ってよい（構文のコールバックがスレッド安全である限り）。凍結（`freeze` または最初の `amark_parser_create`）は他のスレッドと同時に行わないこと。attachment の変更は解析と同時に行わない
 
 **Implementation Notes**
-- Validation: `dialect_test.c` で追加と所有の移転、各種の名前の衝突（拡張名、ブロック構文名、インライン構文名、処理器名、後処理名、ノード種別名）で状態不変かつ所有が残ること、優先順位の昇順と同順位の追加順（記録用の構文で呼び出し順を観測）、`set_priority` による順序の変更、取り外し、検索と列挙、凍結後の変更の拒否、二重所有の拒否、失敗注入
+- Validation: `dialect_test.c` で追加と所有の移転、各種の名前の衝突（拡張名、ブロック構文名、インライン構文名、処理器名、後処理名、分類をまたぐ部品名（ブロック構文と後処理の同名など）、ノード種別名）で状態不変かつ所有が残ること、拡張名と部品名の同名は衝突しないこと、優先順位の昇順と同順位の追加順（記録用の構文で呼び出し順を観測）、`set_priority` による順序の変更、取り外し、検索と列挙、凍結後の変更の拒否、二重所有の拒否、失敗注入
 
 ### ブロック段階
 
