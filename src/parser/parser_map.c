@@ -7,6 +7,8 @@
  * 内部ハッシュ表: 開番地法（線形探査）。容量は 2 のべき乗で、負荷率 0.5 を超える挿入の前に 2 倍へ
  * 伸長する（償却定数時間、15.1）。削除は後続の枠を詰め直す（墓標を残さない）ので、探査の長さは
  * 削除の後も負荷率だけで抑えられる。キーのハッシュは枠に保持し、伸長時に再計算しない。
+ * バイト列のキーは、検索では複数のスライスをつないだものとして扱う（FNV-1a は逐次に混ぜられるので、
+ * つないだバイト列と同じハッシュになる）。定義テーブルが検索のたびにキーをつなぐ確保をしないためである。
  */
 #include "parser/parser_internal.h"
 
@@ -14,6 +16,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* 最初の挿入で確保する容量（2 のべき乗） */
 #define AMARK_PARSER_MAP_INITIAL_CAPACITY 8u
@@ -88,6 +91,7 @@ static amark_error_t amark_parser_map_rehash(amark_parser_map_t *map, size_t new
     for (i = 0; i < new_cap; i++)
     {
         entries[i].key = NULL;
+        entries[i].key_len = 0;
         entries[i].hash = 0;
         entries[i].value = NULL;
     }
@@ -182,6 +186,7 @@ amark_error_t amark_parser_map_insert_pointer(amark_parser_map_t *map, const voi
 
     (void)amark_parser_map_probe_pointer(map, key, hash, &index); /* 伸長で枠が変わりうるので探し直す */
     map->entries[index].key = key;
+    map->entries[index].key_len = 0;
     map->entries[index].hash = hash;
     map->entries[index].value = value;
     map->count++;
@@ -262,6 +267,7 @@ void *amark_parser_map_remove_pointer(amark_parser_map_t *map, const void *key)
     }
 
     map->entries[hole].key = NULL;
+    map->entries[hole].key_len = 0;
     map->entries[hole].hash = 0;
     map->entries[hole].value = NULL;
     map->count--;
@@ -285,4 +291,135 @@ bool amark_parser_map_next(const amark_parser_map_t *map, size_t *cursor, const 
     }
 
     return false;
+}
+
+/* 種とスライス parts[0, count) をつないだバイト列のハッシュ（64 ビットを size_t に畳む） */
+static size_t amark_parser_map_hash_parts(const amark_parser_map_t *map, const amark_slice_t *parts, size_t count)
+{
+    uint64_t h = AMARK_PARSER_MAP_FNV_OFFSET;
+    size_t i;
+
+    h = amark_parser_map_fnv(h, (const unsigned char *)&map->seed, sizeof(map->seed));
+    for (i = 0; i < count; i++)
+    {
+        h = amark_parser_map_fnv(h, (const unsigned char *)parts[i].data, parts[i].len);
+    }
+
+    return (size_t)(h ^ (h >> 32));
+}
+
+/* 枠 entry のバイト列のキーが、parts[0, count) をつないだバイト列（長さ len）と一致するなら true */
+static bool amark_parser_map_bytes_equal(const amark_parser_map_entry_t *entry, const amark_slice_t *parts,
+                                         size_t count, size_t len)
+{
+    const unsigned char *key = (const unsigned char *)entry->key;
+    size_t offset = 0;
+    size_t i;
+
+    if (entry->key_len != len)
+    {
+        return false;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        if ((parts[i].len > 0) && (memcmp(key + offset, parts[i].data, parts[i].len) != 0))
+        {
+            return false;
+        }
+
+        offset += parts[i].len;
+    }
+
+    return true;
+}
+
+/*
+ * parts[0, count) をつないだ長さ len のバイト列のキー（ハッシュ hash）を探す。見つかれば *index にその枠を
+ * 書いて true、なければ *index に挿入先の空きの枠を書いて false を返す。容量は 1 以上で、空きの枠が必ずある
+ */
+static bool amark_parser_map_probe_bytes(const amark_parser_map_t *map, const amark_slice_t *parts, size_t count,
+                                         size_t len, size_t hash, size_t *index)
+{
+    size_t mask = map->cap - 1;
+    size_t i = hash & mask;
+
+    while (map->entries[i].key != NULL)
+    {
+        if ((map->entries[i].hash == hash) && amark_parser_map_bytes_equal(&map->entries[i], parts, count, len))
+        {
+            *index = i;
+            return true;
+        }
+
+        i = (i + 1) & mask;
+    }
+
+    *index = i;
+    return false;
+}
+
+amark_error_t amark_parser_map_insert_bytes(amark_parser_map_t *map, const void *key, size_t len, void *value,
+                                            void **existing)
+{
+    amark_slice_t part;
+    size_t hash;
+    size_t index;
+    amark_error_t err;
+
+    if (key == NULL)
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    part = amark_slice_make((const char *)key, len);
+    hash = amark_parser_map_hash_parts(map, &part, 1);
+    if ((map->cap > 0) && amark_parser_map_probe_bytes(map, &part, 1, len, hash, &index))
+    {
+        if (existing != NULL)
+        {
+            *existing = map->entries[index].value;
+        }
+
+        return AMARK_ERROR_ALREADY_EXISTS;
+    }
+
+    err = amark_parser_map_reserve_one(map);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    (void)amark_parser_map_probe_bytes(map, &part, 1, len, hash, &index); /* 伸長で枠が変わりうるので探し直す */
+    map->entries[index].key = key;
+    map->entries[index].key_len = len;
+    map->entries[index].hash = hash;
+    map->entries[index].value = value;
+    map->count++;
+
+    return AMARK_OK;
+}
+
+void *amark_parser_map_find_bytes(const amark_parser_map_t *map, const amark_slice_t *parts, size_t count)
+{
+    size_t len = 0;
+    size_t index;
+    size_t i;
+
+    if (map->cap == 0)
+    {
+        return NULL;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        len += parts[i].len;
+    }
+
+    if (!amark_parser_map_probe_bytes(map, parts, count, len, amark_parser_map_hash_parts(map, parts, count), &index))
+    {
+        return NULL;
+    }
+
+    return map->entries[index].value;
 }

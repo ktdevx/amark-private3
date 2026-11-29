@@ -9,6 +9,7 @@
  * 構造の問い合わせ・ブロックを開く操作・開始中の内容の追加は開始判定の中だけで有効で、構造の操作は
  * ブロック段階（block_engine.c）の内部関数に委ねる。それ以外の時点の呼び出しと NULL の文脈は構文の
  * 契約違反であり、問い合わせは無い値（空のスライス、0、-1、false、NULL）を返し、読み進めは何もしない。
+ * 定義テーブルの取得はすべての時点（開始・継続・クローズ時の処理）で有効である。
  * エラーを返す関数の契約違反は、コールバックの中ならブロック段階に記録して解析を失敗させる。
  */
 #include "parser/parser_internal.h"
@@ -191,4 +192,15 @@ void amark_block_context_close_after_line(amark_block_context_t *ctx)
     {
         amark_block_engine_close_after_line(ctx->engine);
     }
+}
+
+amark_definition_table_t *amark_block_context_get_definitions(amark_block_context_t *ctx)
+{
+    /* すべてのブロック側コールバックで有効。コールバックの外（段階 NONE）と NULL の文脈では無い値 */
+    if ((ctx == NULL) || (ctx->engine == NULL) || (ctx->phase == AMARK_BLOCK_CONTEXT_PHASE_NONE))
+    {
+        return NULL;
+    }
+
+    return ctx->engine->definitions;
 }

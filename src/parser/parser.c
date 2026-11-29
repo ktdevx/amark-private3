@@ -9,7 +9,8 @@
  * パーサはブロック段階とインライン段階をつなぐ唯一の場所である。供給（feed）は入力を前処理に渡して、
  * 完成した行をすべてブロック段階で処理する。終了（finish）は残りの行と文書の終わりのクローズの後、
  * 文書を文書順に走査してブロック記録のインライン対象をインライン段階に渡し、最後に隣接テキストを
- * まとめる。解析中に失敗したら、未完成の文書と解析の状態を解放して Failed にする（16.3）。
+ * まとめる。定義テーブルは解析ごとに作り直し、解析の後片付けで値を登録順に後片付けする（8.1、8.2）。
+ * 解析中に失敗したら、未完成の文書と解析の状態を解放して Failed にする（16.3）。
  */
 #include "parser/parser_internal.h"
 
@@ -18,10 +19,28 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /*
- * 解析を始める: 子のない文書ノードを作り、それを底にブロック段階を初期化して Ready にする。
- * 失敗時は作ったものを解放し、パーサを解析中でない状態のまま（state は変えない）エラーを返す
+ * 定義テーブルのハッシュの種: パーサのアドレスと解析を始めた回数を混ぜる。固定パターンの衝突攻撃を
+ * 避けるためのもので、暗号学的な強さは求めない（同じパーサの同じ回の解析では決定的）
+ */
+static size_t amark_parser_definition_seed(const amark_parser_t *parser)
+{
+    uint64_t h = (uint64_t)(uintptr_t)parser;
+
+    h ^= (uint64_t)parser->generation * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDull;
+    h ^= h >> 33;
+
+    return (size_t)(h ^ (h >> 32));
+}
+
+/*
+ * 解析を始める: 子のない文書ノードを作り、それを底にブロック段階を初期化し、空の定義テーブルを
+ * ブロック段階に渡して Ready にする。失敗時は作ったものを解放し、パーサを解析中でない状態のまま
+ * （state は変えない）エラーを返す
  */
 static amark_error_t amark_parser_begin(amark_parser_t *parser)
 {
@@ -41,6 +60,9 @@ static amark_error_t amark_parser_begin(amark_parser_t *parser)
         return err;
     }
 
+    parser->generation++;
+    amark_definition_table_init(&parser->definitions, amark_parser_definition_seed(parser));
+    parser->blocks.definitions = &parser->definitions;
     parser->document = document;
     parser->state = AMARK_PARSER_STATE_READY;
 
@@ -49,14 +71,16 @@ static amark_error_t amark_parser_begin(amark_parser_t *parser)
 
 /*
  * 解析の後片付け（完了・失敗・リセット・破棄で共通）: ブロック段階（閉じられずに残ったブロックの状態、
- * ブロック記録とインライン対象）と入力の読み取りの領域を解放する。destroy_document が真なら未完成の
- * 文書も破棄する。解析中でなければ入力の読み取りの解放だけを行う
+ * ブロック記録とインライン対象）、定義テーブル（値の後片付けを登録順に 1 回ずつ）と入力の読み取りの
+ * 領域を解放する。destroy_document が真なら未完成の文書も破棄する。解析中でなければ入力の読み取りの
+ * 解放だけを行う（定義テーブルは解析の終わりごとに空になっているので、値の後片付けは 1 回だけになる）
  */
 static void amark_parser_end(amark_parser_t *parser, bool destroy_document)
 {
     if (parser->document != NULL)
     {
         amark_block_engine_deinit(&parser->blocks);
+        amark_definition_table_deinit(&parser->definitions);
 
         if (destroy_document)
         {
@@ -193,6 +217,7 @@ amark_error_t amark_parser_create(amark_dialect_t *dialect, const amark_parser_o
     }
 
     created->state = AMARK_PARSER_STATE_FAILED;
+    created->generation = 0;
     amark_input_reader_init(&created->reader);
     created->document = NULL;
 

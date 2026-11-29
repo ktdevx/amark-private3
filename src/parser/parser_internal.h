@@ -177,13 +177,16 @@ amark_error_t amark_input_reader_next_line(amark_input_reader_t *reader, bool at
 /*
  * 内部ハッシュ表（parser_map.c）。開番地法（線形探査）で、容量は 2 のべき乗。負荷率 0.5 を超える挿入の
  * 前に容量を 2 倍にし、挿入・検索・削除は償却定数時間。キーはポインタ（アドレスの同一性で比べる。
- * ブロック記録のノード）。ハッシュは種 seed を混ぜた FNV-1a（64 ビットを size_t に畳む）。初期化は
- * 確保せず（空は entries == NULL、容量 0）、最初の挿入で 1 以上の初期容量を確保する。値の所有は
- * 表が持たず、後片付けは呼び出し側が amark_parser_map_next で列挙して行う
+ * ブロック記録のノード）またはバイト列（内容で比べる。定義テーブル）で、1 つの表ではどちらか一方だけを
+ * 使う。バイト列のキーの領域は表が持たず、登録の間は呼び出し側が保つ。ハッシュは種 seed を混ぜた
+ * FNV-1a（64 ビットを size_t に畳む）。初期化は確保せず（空は entries == NULL、容量 0）、最初の挿入で
+ * 1 以上の初期容量を確保する。値の所有は表が持たず、後片付けは呼び出し側が amark_parser_map_next で
+ * 列挙して行う
  */
 typedef struct amark_parser_map_entry
 {
-    const void *key; /* NULL なら空きの枠 */
+    const void *key; /* NULL なら空きの枠。バイト列のキーなら先頭 */
+    size_t key_len;  /* バイト列のキーの長さ（ポインタのキーでは 0） */
     size_t hash;     /* key のハッシュ（伸長時の再配置と削除時の詰め直しに使う） */
     void *value;
 } amark_parser_map_entry_t;
@@ -221,6 +224,52 @@ void *amark_parser_map_remove_pointer(amark_parser_map_t *map, const void *key);
  * true を返す。尽きたら false。列挙の途中で表を変更してはならない
  */
 bool amark_parser_map_next(const amark_parser_map_t *map, size_t *cursor, const void **key, void **value);
+
+/*
+ * バイト列 key[0, len)（key は len が 0 でも NULL 不可）をキーとして値 value を登録する。key の領域は
+ * 登録の間、呼び出し側が保つ。既に同じバイト列が登録されていれば表を変えずに AMARK_ERROR_ALREADY_EXISTS を
+ * 返し、existing が NULL でなければ *existing に既存の値を書く。確保に失敗すれば AMARK_ERROR_NO_MEMORY、
+ * key が NULL なら AMARK_ERROR_INVALID_ARGUMENT を返し、表を変えない
+ */
+amark_error_t amark_parser_map_insert_bytes(amark_parser_map_t *map, const void *key, size_t len, void *value,
+                                            void **existing);
+
+/*
+ * parts[0, count) を順につないだバイト列（各スライスは不変条件を満たす）をキーとして探し、その値を返す。
+ * なければ NULL。確保しない
+ */
+void *amark_parser_map_find_bytes(const amark_parser_map_t *map, const amark_slice_t *parts, size_t count);
+
+/*
+ * 定義テーブル（definition_table.c）。1 回の解析の間ブロック段階・インライン段階・後処理が共有する、
+ * 名前空間付きの値の表（8.1）。キーは「名前空間の長さ（size_t のバイト列）+ 名前空間 + 鍵」のバイト列で、
+ * 名前空間と鍵が NUL を含んでも境界があいまいにならない。登録順の配列で値の後片付けを登録順に行う
+ */
+typedef struct amark_definition
+{
+    void *value;
+    amark_definition_destroy_fn_t destroy; /* NULL 可 */
+    void *user_data;
+    unsigned char *key; /* この確保の直後に置いたキーのバイト列 */
+    size_t key_len;
+} amark_definition_t;
+
+struct amark_definition_table
+{
+    amark_parser_map_t map;     /* キーのバイト列 → amark_definition_t * */
+    amark_definition_t **items; /* 登録順（所有） */
+    size_t count;
+    size_t cap;
+};
+
+/* table を確保なしに空のテーブルにする。seed はハッシュに混ぜる種（パーサごと）。失敗しない */
+void amark_definition_table_init(amark_definition_table_t *table, size_t seed);
+
+/*
+ * 登録された値の後片付け（destroy を登録順に 1 回ずつ）とテーブルの領域の解放を行い、空のテーブルに
+ * 戻す（種は保つ）。空のテーブルに呼んでも何もしない
+ */
+void amark_definition_table_deinit(amark_definition_table_t *table);
 
 /*
  * ブロック記録。解析中に作られたブロック（文書を含む）と、インライン対象として登録されたノードごとに
@@ -379,6 +428,12 @@ struct amark_block_engine
 
     /* クローズ時の処理（finalize）の間、閉じているブロック（スタックから外した写し）。それ以外は NULL */
     const amark_open_block_t *closing;
+
+    /*
+     * この解析の定義テーブル（パーサが所有する）。amark_block_engine_init は設定せず、パーサが init の
+     * 成功の直後に設定する
+     */
+    amark_definition_table_t *definitions;
 };
 
 /*
@@ -484,7 +539,7 @@ typedef enum amark_parser_state
 } amark_parser_state_t;
 
 /*
- * パーサ（parser.c）。1 回の解析の状態（入力の読み取り、ブロック段階、未完成の文書）を所有し、方言は
+ * パーサ（parser.c）。1 回の解析の状態（入力の読み取り、ブロック段階、定義テーブル、未完成の文書）を所有し、方言は
  * 参照するだけ。document が NULL でない間だけ解析中で、blocks は初期化済み。Finished と Failed では
  * document は NULL（文書は呼び出し側へ渡したか、破棄した）
  */
@@ -495,7 +550,9 @@ struct amark_parser
     amark_parser_state_t state;
     amark_input_reader_t reader;
     amark_block_engine_t blocks;
-    amark_node_t *document; /* 未完成の文書（所有）。解析中でなければ NULL */
+    amark_definition_table_t definitions; /* 解析中だけ有効。解析の後片付けで空にする */
+    size_t generation;                    /* 解析を始めた回数。定義テーブルの種に混ぜる */
+    amark_node_t *document;               /* 未完成の文書（所有）。解析中でなければ NULL */
 };
 
 #endif /* AMARK_PARSER_PARSER_INTERNAL_H */

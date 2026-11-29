@@ -89,7 +89,7 @@
   - 完了状態: ブロック構文のテストで、開始判定の優先順位と同順位の追加順・優先順位の変更の反映、コンテナの後の続行、葉と行全体の処理、位置の復元、受け入れない追加先の自動クローズ、受け入れ判定の上書き、他の拡張の構文での open、継続の順序とクローズの時期、閉じフェンス、RAW の中で開始しないこと、引用の後のタブの残りが字下げコードの内容に空白として現れること、クローズ時処理の内容、文書の終わりのクローズ、状態の後片付けの回数、契約違反での失敗が確認され成功する
   - _Requirements: 3.6, 4.6, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 14.3, 14.4, 15.2_
 
-- [ ] 4.3 定義テーブルを実装する
+- [x] 4.3 定義テーブルを実装する
   - 3.2 で作った内部ハッシュ表にバイト列のキー（パーサごとの種を混ぜたハッシュ）を加え、その上に名前空間と鍵の組で値を登録・検索する定義テーブルを実装する。重複は既存を保って「既に存在する」を返し、失敗時は値の所有を移さない
   - 解析の完了・失敗・リセット・破棄で、登録順に値の後片付けを 1 回ずつ呼ぶ
   - ブロック文脈と（後で使う）インライン文脈・後処理から定義テーブルを得る窓口を用意する
@@ -170,3 +170,4 @@
 - 3.4: テストは `tests/parser_{input,fallback,stream}_test.c`。各スイートの NAOS_TEARDOWN で `test_allocator_stats().live == 0` を確認する。4.6 の事例は fallback テストへ、全構文の入力・8.3・12.1 は stream テストの `test_inputs` 表へ後続タスクが追記する。テスト実行ファイルは `$B/bin/` に出る
 - 4.1: 行カーソルは `src/parser/block_line.c`、文脈の行 API は `src/parser/block_context.c`（段階 NONE / START / CONTINUE / FINALIZE で検査）。段階の切り替えは必ず「保存 → 設定 → 呼び出し → 復元」とし NONE に戻さない（開始判定の中からブロックが閉じられるため）。RAW の内容は `amark_block_line_append_rest`（部分消費のタブを空白で補う）を使う。カーソルの保存・復元は `amark_block_line_t` の構造体のコピー。桁はコードポイントごとに 1、`advance(bytes)` は cmark と同じく部分消費中のタブも 1 バイトと数える
 - 4.2: エンジンは粘着する `context_error` を持つ。エラーを返す文脈関数（契約違反、open / add_content の確保失敗など）は `amark_block_engine_record_error` を呼び、構文が戻り値を無視しても解析を失敗させる（4.3 / 4.4 / 5.x の文脈関数も同様にする）。INLINE のブロックは段落と同じ `amark_paragraph_append_line` / `add_line` と line_ends を共有するので、4.4 の遅延継続と引き取りは LAZY フラグの INLINE ブロックを段落と同様に扱える。`engine->closing` は finalize の間のクローズ中のブロック（4.4 の set_inline_content / add_inline_target 用）。4.4 で TEST_BLOCK_INDENTED の開始に「段落を中断する位置でも遅延継続の可能性もない」条件を、引用・フェンスのテスト構文に空行の記録の上書きを加える。深さの上限は試行だけを止めるため、1 回の開始で最大 OPEN_MAX_PER_START - 1 段超えうる（research.md で許容）
+- 4.3: 定義テーブルは `parser->definitions`（`src/parser/definition_table.c`）。鍵は名前空間の長さ + 名前空間 + 鍵（design.md も更新）。5.1 / 6.1 は block engine の `definitions` と同様に文脈へポインタを持たせる。値の後片付けは `amark_parser_end` でブロックエンジンの直後（6.1 の拡張の状態より前）。確保しない検索は `amark_parser_map_find_bytes` に複数のスライスを渡す。ALREADY_EXISTS は契約違反ではなく解析を失敗させない
