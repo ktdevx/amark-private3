@@ -119,3 +119,10 @@ naos_add_executable(amark_node_walk_test
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_node_walk_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_node_walk_test)
+
+# parser-core
+# 木を S 式風の文字列にする補助と、テスト用の構文（拡張）を作る補助をテスト補助ライブラリへ加える
+target_sources(amark_test_support PRIVATE support/test_tree_dump.c support/test_syntax.c)
+
+naos_add_executable(amark_test_tree_dump_test SOURCES test_tree_dump_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_test_tree_dump_test)

@@ -21,7 +21,7 @@
   - 完了状態: ヘッダ単独 include 検査で 6 つのヘッダが単独でコンパイルでき、既存のテストがすべて成功する
   - _Requirements: 10.4, 13.7, 13.8, 14.9, 15.1, 16.6_
 
-- [ ] 1.3 木を文字列にするテスト補助を作る
+- [x] 1.3 木を文字列にするテスト補助を作る
   - 文書順の反復走査で、種別名、子、文字列の値（エスケープ付き）、見出しレベル・リストの種別と tight を S 式風の 1 つの文字列にする補助を、テスト補助ライブラリに `tests/support/test_tree_dump.{h,c}`（関数は `test_tree_dump_*`）として加える。深い木でも再帰しない
   - テスト用の構文を置く `tests/support/test_syntax.{h,c}`（関数は `test_syntax_*`）の骨組みを作り、以降のタスクで構文を追加する
   - 完了状態: API で手組みした木（段落・強調・リンク・リストを含む）のダンプが期待文字列と一致することを確認する小さなテストが成功する
@@ -161,3 +161,4 @@
 ## Implementation Notes
 
 - 1.2: 公開ヘッダの getter は NULL 引数で「無い値」（空のスライス、0、NULL、false）を返すと文書化した（node.h の慣例）。実装タスクはヘッダのコメントどおりに振る舞わせ、find 系（`amark_dialect_find_extension` など）にも同じ規則を書き足す
+- 1.3: 木の比較は `char *d = test_tree_dump_create(doc); NAOS_REQUIRE_NOT_NULL(d); NAOS_CHECK_STR_EQ(expected, d); test_tree_dump_free(d);`。ダンプ形式は `tests/support/test_tree_dump.h` に記載（空の info / title は省略、順序付きリストは `ordered start=N`）。テスト実行ファイル `amark_test_tree_dump_test` が設計の 12 個に加わり 13 個になる
