@@ -33,4 +33,7 @@
 #include <amark/dialect.h>
 #include <amark/parser.h>
 
+/* html-renderer */
+#include <amark/html.h>
+
 #endif /* AMARK_AMARK_H */
