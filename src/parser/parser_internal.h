@@ -350,7 +350,11 @@ amark_error_t amark_block_line_append_rest(const amark_block_line_t *line, amark
 
 /*
  * 開いているブロック（ブロック段階のスタックの 1 段）。syntax が NULL なのは底の文書だけ。
- * フォールバック段落の syntax は &amark_paragraph_syntax
+ * フォールバック段落の syntax は &amark_paragraph_syntax。
+ * INLINE のブロックの行は content に \n で連結し、各行の終わりの位置を line_ends に持つ。段落の内容の
+ * 処理器が消費した先頭の行は、閉じるか引き取られるまで content に残したまま line_start で飛ばす
+ * （消費のたびに内容を詰め直さない、15.1）。処理器の適用の結果は、適用した時点の line_count を
+ * processed_lines に記録し、行が加わるまで再適用しない
  */
 typedef struct amark_open_block
 {
@@ -362,7 +366,9 @@ typedef struct amark_open_block
     size_t *line_ends;            /* 段落の各行の content 内の終わりの位置。0 件の間は NULL */
     size_t line_count;
     size_t line_cap;
-    bool close_after_line; /* この行の内容を加えた後で閉じる */
+    size_t line_start; /* 処理器が消費していない最初の行（[line_start, line_count) が段落の行） */
+    size_t processed_lines; /* 処理器を適用した時点の line_count。未適用なら SIZE_MAX */
+    bool close_after_line;  /* この行の内容を加えた後で閉じる */
 } amark_open_block_t;
 
 typedef struct amark_block_engine amark_block_engine_t;
@@ -376,7 +382,8 @@ typedef enum amark_block_context_phase
     AMARK_BLOCK_CONTEXT_PHASE_NONE,     /* コールバックの外 */
     AMARK_BLOCK_CONTEXT_PHASE_START,    /* 開始判定（start） */
     AMARK_BLOCK_CONTEXT_PHASE_CONTINUE, /* 継続判定（continue_line） */
-    AMARK_BLOCK_CONTEXT_PHASE_FINALIZE  /* クローズ時の処理（finalize） */
+    AMARK_BLOCK_CONTEXT_PHASE_FINALIZE, /* クローズ時の処理（finalize） */
+    AMARK_BLOCK_CONTEXT_PHASE_PROCESS   /* 段落の内容の処理器（process） */
 } amark_block_context_phase_t;
 
 /* ブロック構文のコールバックに渡す文脈。ブロック段階の内部状態への窓口 */
@@ -389,9 +396,10 @@ struct amark_block_context
 /*
  * ブロック段階（block_engine.c）。開いているブロックのスタック（文書が底、常に 1 段以上）と、
  * ノードのポインタをキーとするブロック記録の表を持つ。1 行ごとに、外側から継続判定 → 最後に継続した
- * ブロックが RAW でなければ優先順位の順の開始判定（コンテナが開けば同じ行で続ける）→ 未一致のブロックの
- * クローズ → 内容の追加（tip の内容の扱いに従う。tip が子のブロックを持ち行が空行でなければフォールバック
- * 段落を開く）→ 行の後のクローズの順に行う。文書は所有しない（パーサが所有する）。
+ * ブロックが RAW でなければ優先順位の順の開始判定（コンテナが開けば同じ行で続ける）→ 遅延継続の判定
+ * （成り立てば行を前の行の最も内側のブロックに加えて終える）→ 未一致のブロックのクローズ → 空行の記録 →
+ * 内容の追加（tip の内容の扱いに従う。tip が子のブロックを持ち行が空行でなければフォールバック段落を開く）
+ * → 行の後のクローズの順に行う。文書は所有しない（パーサが所有する）。
  * スタックの添字はブロックの深さ（文書が 0）と一致し、閉じるまで変わらない
  */
 struct amark_block_engine
@@ -410,6 +418,8 @@ struct amark_block_engine
     amark_block_context_t ctx;
 
     /* 1 行の処理の一時状態 */
+    bool prev_tip_lazy; /* 前の行の終わりの最も内側のブロックが遅延継続を受け付ける（7.1） */
+    bool all_matched; /* この行ですべての開いているブロックが継続した */
     size_t matched;   /* 最後に継続したブロックの添字（文書は常に継続する） */
     size_t container; /* 開くブロックの追加先の添字（get_container） */
     bool unmatched_closed; /* この行で未一致のブロックを閉じ終えた（最初の open の直前に閉じる） */
@@ -419,6 +429,7 @@ struct amark_block_engine
     /* 開始判定 1 回（start の 1 回の呼び出し）の一時状態 */
     size_t start_opened; /* この開始判定で開いたブロックの数 */
     size_t last_opened; /* この開始判定で最後に開いたブロックの添字（start_opened > 0 のとき有効） */
+    bool paragraph_queried; /* この開始判定で get_paragraph が中断される段落の行数を返した */
 
     /*
      * 文脈関数の失敗（契約違反、確保の失敗など）の最初のエラー。コールバックがそのエラーを無視して
@@ -472,6 +483,52 @@ amark_error_t amark_block_engine_open(amark_block_engine_t *engine, const amark_
 amark_error_t amark_block_engine_add_start_content(amark_block_engine_t *engine, amark_slice_t text);
 
 /*
+ * 開始判定の中の open_from_paragraph（block_context.c から呼ぶ。文脈の段階、syntax と node が NULL で
+ * ないこと、node が親を持たず文書でないことは呼び出し側が検査済み）。中断される段落（追加先）の行
+ * [first_line, 行数) を引き取り、段落を行 [0, first_line) だけで閉じ（first_line == 0 なら段落を取り除く）、
+ * 段落の親を追加先として open と同じ手順で開き、引き取った行を新しいブロックの内容の初期値にする（RAW は
+ * 各行の末尾に \n、INLINE は行ごとに追加）。この開始判定で get_paragraph が呼ばれていない、追加先が
+ * 中断される段落でない、first_line が行数以上、syntax の内容が RAW と INLINE 以外、open の契約に反する
+ * 場合は AMARK_ERROR_INVALID_ARGUMENT。node と state の所有は成否にかかわらず引き取り、失敗は
+ * context_error に記録する
+ */
+amark_error_t amark_block_engine_open_from_paragraph(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
+                                                     amark_node_t *node, void *state, size_t first_line);
+
+/* block が遅延継続を受け付ける（AMARK_BLOCK_FLAG_LAZY を持つ INLINE のブロック。フォールバック段落を含む） */
+bool amark_block_engine_accepts_lazy(const amark_open_block_t *block);
+
+/*
+ * 開始判定の中で、追加先が中断される段落（遅延継続を受け付けるブロック）なら true。段落の内容の処理器が
+ * 段落を消費し尽くした後は false
+ */
+bool amark_block_engine_interrupts_paragraph(const amark_block_engine_t *engine);
+
+/*
+ * 中断される段落の行数（処理器を適用した後）を *line_count に書く。中断される段落がなければ 0 で
+ * AMARK_OK。処理器のエラーは context_error に記録して返す
+ */
+amark_error_t amark_block_engine_get_paragraph(amark_block_engine_t *engine, size_t *line_count);
+
+/* get_paragraph の後の index 番目の段落の行。範囲外と get_paragraph の前は {NULL, 0} */
+amark_slice_t amark_block_engine_get_paragraph_line(const amark_block_engine_t *engine, size_t index);
+
+/*
+ * クローズ時の処理の中の set_inline_content: クローズ中の INLINE のブロックのインライン内容を content の
+ * 複製で置き換える。クローズ中のブロックが INLINE でなければ AMARK_ERROR_INVALID_ARGUMENT。失敗は
+ * context_error に記録する
+ */
+amark_error_t amark_block_engine_set_inline_content(amark_block_engine_t *engine, amark_slice_t content);
+
+/*
+ * クローズ時の処理の中の add_inline_target: クローズ中のブロックの子孫 node（インラインの子を受け入れる
+ * 種別）を content の複製でインライン対象に加える（既に対象なら内容を置き換える）。子孫でない、受け入れない
+ * 場合は AMARK_ERROR_INVALID_ARGUMENT。失敗は context_error に記録する
+ */
+amark_error_t amark_block_engine_add_inline_target(amark_block_engine_t *engine, amark_node_t *node,
+                                                   amark_slice_t content);
+
+/*
  * close_after_line: 開始判定の中では最後に開いたブロックを、継続判定の中では継続判定中のブロックを、
  * この行の内容を加えた後で閉じるよう印を付ける。開始判定で何も開いていなければ何もしない
  */
@@ -516,11 +573,32 @@ amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t 
  */
 amark_error_t amark_paragraph_append_line(amark_open_block_t *block, amark_slice_t text);
 
+/* block の段落の行 [line_start, line_count) を \n で連結した内容（処理器に渡す内容） */
+amark_slice_t amark_paragraph_lines(const amark_open_block_t *block);
+
+/* block の段落の index 番目（line_start から数える）の行。範囲外は {NULL, 0} */
+amark_slice_t amark_paragraph_line(const amark_open_block_t *block, size_t index);
+
 /*
- * 段落 block を閉じる準備をする。行が残らなければ *keep を false にする（呼び出し側がノードを取り除く）。
- * 残れば最後の行の末尾のスペースとタブを除き（4.3）、*keep を true にする。内容は block->content に残る
+ * フォールバック段落 block に段落の内容の処理器を凍結時の順に適用する（7.4）。処理器が 1 行以上消費したら
+ * 先頭の行を除いて最初の処理器から繰り返し、すべてが 0 を返すか行が尽きたら終える。前回の適用から行が
+ * 加わっていなければ何もしない（15.1）。フォールバック段落でなければ何もしない。処理器は段階 PROCESS の
+ * 文脈で呼ぶ。処理器のエラー（と文脈関数の失敗）を返す
  */
-amark_error_t amark_paragraph_close(amark_open_block_t *block, bool *keep);
+amark_error_t amark_paragraph_process(amark_block_engine_t *engine, amark_open_block_t *block);
+
+/*
+ * block の行数を処理器が消費していない最初の count 行（[line_start, line_start + count)）に減らす。
+ * 処理器の適用の結果は保つ（閉じるときに再適用しない）
+ */
+void amark_paragraph_truncate(amark_open_block_t *block, size_t count);
+
+/*
+ * 段落 block を閉じる準備をする。フォールバック段落なら処理器を適用し（7.4）、行が残らなければ *keep を
+ * false にする（呼び出し側がノードを取り除く、7.5）。残れば処理器が消費した行を内容から除き、最後の行の
+ * 末尾のスペースとタブを除き（4.3）、*keep を true にする。内容は block->content に残る
+ */
+amark_error_t amark_paragraph_close(amark_block_engine_t *engine, amark_open_block_t *block, bool *keep);
 
 /*
  * インライン段階（inline_engine.c）。インライン対象のノード target に、その内容 content を解析した

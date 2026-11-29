@@ -11,8 +11,11 @@
  * 行う（深さに比例する再帰を使わない、15.4）。1 行の処理は「1 行の処理（ブロック段階）」の順に従う:
  * 外側から継続判定（CLOSE ならそのブロックを閉じて行を終える）→ 最後に継続したブロックが RAW でなければ、
  * 深さの上限に達するまで優先順位の順の開始判定（コンテナが開けば新しい位置で最初の構文から繰り返す）→
- * 未一致のブロックのクローズ（ブロックが開いた行では最初の open の直前に閉じ済み）→ 空行の判定（継続判定と
- * 開始判定の後の位置で評価する）→ 内容の追加 → 行の後のクローズ。
+ * 空行の判定（継続判定と開始判定の後の位置で評価する）→ 遅延継続の判定（成り立てば行を前の行の最も内側の
+ * ブロックに加えて未一致のブロックを閉じない）→ 未一致のブロックのクローズ（ブロックが開いた行では最初の
+ * open の直前に閉じ済み）→ 空行の記録 → 内容の追加 → 行の後のクローズ。
+ * 段落の中断（開始判定の追加先が遅延継続を受け付けるブロック）では、段落の内容の処理器を適用した後の行を
+ * 構文に提供し、構文が末尾側の行を引き取ってブロックを開ける。
  * 文脈関数の失敗（契約違反を含む）は context_error に記録し、コールバックがそれを無視しても解析を失敗させる。
  * 解析中の状態はノードに書かず、ノードのポインタをキーとするブロック記録の表に持つ（8.6）。
  */
@@ -167,6 +170,8 @@ static amark_error_t amark_block_engine_push(amark_block_engine_t *engine, const
     block->line_ends = NULL;
     block->line_count = 0;
     block->line_cap = 0;
+    block->line_start = 0;
+    block->processed_lines = SIZE_MAX;
     block->close_after_line = false;
     engine->depth++;
 
@@ -174,9 +179,10 @@ static amark_error_t amark_block_engine_push(amark_block_engine_t *engine, const
 }
 
 /*
- * 最も内側のブロック（文書でない）を閉じる。フォールバック段落は閉じる準備をし、行が残らなければ
- * ノードを取り除いて破棄する。INLINE の内容はインライン対象として記録に移し、構文の finalize を呼び、
- * 最後に状態の後片付けを 1 回だけ呼ぶ。エラーでもブロックはスタックから除かれ、状態は後片付けされる
+ * 最も内側のブロック（文書でない）を閉じる。フォールバック段落は閉じる準備（段落の内容の処理器の適用を
+ * 含む）をし、行が残らなければノードを取り除いて破棄する。INLINE の内容はインライン対象として記録に移し、
+ * 構文の finalize を呼び、最後に状態の後片付けを 1 回だけ呼ぶ。エラーでもブロックはスタックから除かれ、
+ * 状態は後片付けされる
  */
 static amark_error_t amark_block_engine_close_top(amark_block_engine_t *engine)
 {
@@ -190,7 +196,7 @@ static amark_error_t amark_block_engine_close_top(amark_block_engine_t *engine)
 
     if (block.syntax == &amark_paragraph_syntax)
     {
-        err = amark_paragraph_close(&block, &keep);
+        err = amark_paragraph_close(engine, &block, &keep);
     }
 
     if ((err == AMARK_OK) && !keep)
@@ -383,6 +389,15 @@ static amark_error_t amark_block_engine_reject_open(amark_block_engine_t *engine
     return err;
 }
 
+/* open の契約: 方言に含まれる構文、1 回の開始判定で開ける数、葉を開いた後には開かない（5.8、15.2） */
+static bool amark_block_engine_open_allowed(const amark_block_engine_t *engine, const amark_block_syntax_t *syntax)
+{
+    return amark_block_engine_dialect_has(engine->dialect, syntax) &&
+           (engine->start_opened < (size_t)AMARK_BLOCK_OPEN_MAX_PER_START) &&
+           ((engine->start_opened == 0) ||
+            (amark_block_engine_content_of(&engine->stack[engine->last_opened]) == AMARK_BLOCK_CONTENT_BLOCKS));
+}
+
 amark_error_t amark_block_engine_open(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
                                       amark_node_t *node, void *state)
 {
@@ -390,11 +405,7 @@ amark_error_t amark_block_engine_open(amark_block_engine_t *engine, const amark_
     size_t target;
     amark_error_t err;
 
-    /* 契約: 方言に含まれる構文、1 回の開始判定で開ける数、葉を開いた後には開かない（5.8、15.2） */
-    if (!amark_block_engine_dialect_has(engine->dialect, syntax) ||
-        (engine->start_opened >= (size_t)AMARK_BLOCK_OPEN_MAX_PER_START) ||
-        ((engine->start_opened > 0) &&
-         (amark_block_engine_content_of(&engine->stack[engine->last_opened]) != AMARK_BLOCK_CONTENT_BLOCKS)))
+    if (!amark_block_engine_open_allowed(engine, syntax))
     {
         return amark_block_engine_reject_open(engine, syntax, node, state, AMARK_ERROR_INVALID_ARGUMENT);
     }
@@ -484,6 +495,287 @@ amark_error_t amark_block_engine_add_start_content(amark_block_engine_t *engine,
     }
 
     return err;
+}
+
+bool amark_block_engine_accepts_lazy(const amark_open_block_t *block)
+{
+    return (block->syntax != NULL) && (block->syntax->content == AMARK_BLOCK_CONTENT_INLINE) &&
+           ((block->syntax->flags & AMARK_BLOCK_FLAG_LAZY) != 0u);
+}
+
+bool amark_block_engine_interrupts_paragraph(const amark_block_engine_t *engine)
+{
+    const amark_open_block_t *block = &engine->stack[engine->container];
+
+    /* 処理器が消費し尽くした段落は、行が加わるまで中断される段落として扱わない（7.2、7.4） */
+    return amark_block_engine_accepts_lazy(block) &&
+           !((block->processed_lines == block->line_count) && (block->line_start >= block->line_count));
+}
+
+amark_error_t amark_block_engine_get_paragraph(amark_block_engine_t *engine, size_t *line_count)
+{
+    amark_open_block_t *block = &engine->stack[engine->container];
+    amark_error_t err;
+
+    *line_count = 0;
+    if (!amark_block_engine_interrupts_paragraph(engine))
+    {
+        return AMARK_OK;
+    }
+
+    /* 処理器のエラーは amark_paragraph_process が記録する */
+    err = amark_paragraph_process(engine, block);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    engine->paragraph_queried = true;
+    *line_count = block->line_count - block->line_start;
+
+    return AMARK_OK;
+}
+
+amark_slice_t amark_block_engine_get_paragraph_line(const amark_block_engine_t *engine, size_t index)
+{
+    if (!engine->paragraph_queried || !amark_block_engine_interrupts_paragraph(engine))
+    {
+        return amark_slice_make(NULL, 0);
+    }
+
+    return amark_paragraph_line(&engine->stack[engine->container], index);
+}
+
+/*
+ * 最も内側のブロック（文書でない）を閉じずに取り除く: ノードを木から外して破棄し、ブロック記録を除き、
+ * 状態の後片付けを 1 回呼ぶ。段落の処理器もクローズ時の処理も呼ばない
+ */
+static void amark_block_engine_discard_top(amark_block_engine_t *engine)
+{
+    amark_open_block_t block = engine->stack[engine->depth - 1];
+    amark_block_record_t *record;
+
+    engine->depth--;
+
+    record = (amark_block_record_t *)amark_parser_map_remove_pointer(&engine->records, block.node);
+    amark_block_engine_destroy_record(record);
+    amark_node_unlink(block.node);
+    amark_node_destroy(block.node);
+    amark_block_engine_destroy_state(block.syntax, block.state);
+    amark_block_engine_release_block(&block);
+}
+
+/* 引き取った n 行を \n で連結した taken を、最後に開いたブロックの内容に加える（RAW は各行の末尾に \n） */
+static amark_error_t amark_block_engine_add_taken(amark_block_engine_t *engine, amark_slice_t taken, size_t n)
+{
+    amark_open_block_t *block = &engine->stack[engine->last_opened];
+    size_t start = 0;
+    size_t i;
+    amark_error_t err = AMARK_OK;
+
+    for (i = 0; (i < n) && (err == AMARK_OK); i++)
+    {
+        size_t end = start;
+        amark_slice_t line;
+
+        while ((end < taken.len) && (taken.data[end] != '\n'))
+        {
+            end++;
+        }
+
+        line = (end > start) ? amark_slice_make(taken.data + start, end - start) : amark_slice_make(NULL, 0);
+        if (block->syntax->content == AMARK_BLOCK_CONTENT_RAW)
+        {
+            err = amark_buffer_append(&block->content, line.data, line.len);
+            if (err == AMARK_OK)
+            {
+                err = amark_buffer_append_char(&block->content, '\n');
+            }
+        }
+        else
+        {
+            err = amark_paragraph_append_line(block, line);
+        }
+
+        start = end + 1;
+    }
+
+    return err;
+}
+
+amark_error_t amark_block_engine_open_from_paragraph(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
+                                                     amark_node_t *node, void *state, size_t first_line)
+{
+    size_t index = engine->container;
+    amark_open_block_t *paragraph = &engine->stack[index];
+    amark_buffer_t taken;
+    amark_slice_t first;
+    size_t count;
+    size_t begin;
+    amark_error_t err = AMARK_OK;
+
+    /* 契約: get_paragraph の後、中断される段落、範囲内の first_line、内容を受け取る構文、open の契約（7.3） */
+    if (!engine->paragraph_queried || !amark_block_engine_interrupts_paragraph(engine) ||
+        ((syntax->content != AMARK_BLOCK_CONTENT_RAW) && (syntax->content != AMARK_BLOCK_CONTENT_INLINE)) ||
+        !amark_block_engine_open_allowed(engine, syntax))
+    {
+        return amark_block_engine_reject_open(engine, syntax, node, state, AMARK_ERROR_INVALID_ARGUMENT);
+    }
+
+    count = paragraph->line_count - paragraph->line_start;
+    if (first_line >= count)
+    {
+        return amark_block_engine_reject_open(engine, syntax, node, state, AMARK_ERROR_INVALID_ARGUMENT);
+    }
+
+    /* 引き取る行 [first_line, count) を写す（段落を閉じると内容が解放される） */
+    amark_buffer_init(&taken);
+    first = amark_paragraph_line(paragraph, first_line);
+    if (first.data != NULL)
+    {
+        begin = (size_t)(first.data - paragraph->content.data);
+        err = amark_buffer_append(&taken, first.data, paragraph->content.len - begin);
+    }
+
+    /* 段落は最上段（段落は子を持たない）。先頭側の行だけで閉じるか、行が残らなければ取り除く */
+    if (err == AMARK_OK)
+    {
+        if (first_line == 0)
+        {
+            amark_block_engine_discard_top(engine);
+        }
+        else
+        {
+            amark_paragraph_truncate(paragraph, first_line);
+            err = amark_block_engine_close_top(engine);
+        }
+    }
+
+    if (err != AMARK_OK)
+    {
+        amark_buffer_deinit(&taken);
+        return amark_block_engine_reject_open(engine, syntax, node, state, err);
+    }
+
+    /* 段落の親を追加先として開く */
+    engine->container = index - 1;
+    if (engine->matched > engine->container)
+    {
+        engine->matched = engine->container;
+    }
+
+    err = amark_block_engine_open(engine, syntax, node, state);
+    if (err == AMARK_OK)
+    {
+        err = amark_block_engine_add_taken(engine, amark_buffer_as_slice(&taken), count - first_line);
+        if (err != AMARK_OK)
+        {
+            amark_block_engine_record_error(engine, err);
+        }
+    }
+
+    amark_buffer_deinit(&taken);
+
+    return err;
+}
+
+/* 内容 content（スライスの不変条件を満たすこと）の複製を out に作る。失敗時は out を空のままにする */
+static amark_error_t amark_block_engine_copy_content(amark_slice_t content, amark_buffer_t *out)
+{
+    amark_buffer_init(out);
+    if (content.len == 0)
+    {
+        return AMARK_OK;
+    }
+
+    return amark_buffer_append(out, content.data, content.len);
+}
+
+/* record のインライン対象の内容を copy に置き換え（所有を移す）、対象にする */
+static void amark_block_engine_set_target(amark_block_record_t *record, amark_buffer_t *copy)
+{
+    amark_buffer_deinit(&record->inline_content);
+    record->inline_content = *copy;
+    record->inline_target = true;
+    amark_buffer_init(copy);
+}
+
+amark_error_t amark_block_engine_set_inline_content(amark_block_engine_t *engine, amark_slice_t content)
+{
+    const amark_open_block_t *closing = engine->closing;
+    amark_buffer_t copy;
+    amark_error_t err;
+
+    if ((closing == NULL) || (amark_block_engine_content_of(closing) != AMARK_BLOCK_CONTENT_INLINE) ||
+        ((content.len > 0) && (content.data == NULL)))
+    {
+        amark_block_engine_record_error(engine, AMARK_ERROR_INVALID_ARGUMENT);
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    /* content がいまの内容を指していてもよいように、複製してから置き換える */
+    err = amark_block_engine_copy_content(content, &copy);
+    if (err != AMARK_OK)
+    {
+        amark_buffer_deinit(&copy);
+        amark_block_engine_record_error(engine, err);
+        return err;
+    }
+
+    amark_block_engine_set_target(closing->record, &copy);
+
+    return AMARK_OK;
+}
+
+amark_error_t amark_block_engine_add_inline_target(amark_block_engine_t *engine, amark_node_t *node,
+                                                   amark_slice_t content)
+{
+    const amark_open_block_t *closing = engine->closing;
+    const amark_node_t *ancestor = NULL;
+    amark_block_record_t *record;
+    amark_buffer_t copy;
+    amark_error_t err;
+
+    if ((closing != NULL) && (node != NULL))
+    {
+        ancestor = amark_node_get_parent(node);
+        while ((ancestor != NULL) && (ancestor != closing->node))
+        {
+            ancestor = amark_node_get_parent(ancestor);
+        }
+    }
+
+    /* 契約: クローズ中のブロックの子孫で、インラインの子を受け入れる種別（9.1） */
+    if ((ancestor == NULL) || ((content.len > 0) && (content.data == NULL)) ||
+        !amark_node_kind_can_contain(amark_node_get_kind(node), amark_node_kind_get_standard(AMARK_NODE_TEXT)))
+    {
+        amark_block_engine_record_error(engine, AMARK_ERROR_INVALID_ARGUMENT);
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    err = amark_block_engine_copy_content(content, &copy);
+    if (err != AMARK_OK)
+    {
+        amark_buffer_deinit(&copy);
+        amark_block_engine_record_error(engine, err);
+        return err;
+    }
+
+    record = (amark_block_record_t *)amark_parser_map_find_pointer(&engine->records, node);
+    if (record == NULL)
+    {
+        err = amark_block_engine_create_record(engine, node, &record);
+        if (err != AMARK_OK)
+        {
+            amark_buffer_deinit(&copy);
+            amark_block_engine_record_error(engine, err);
+            return err;
+        }
+    }
+
+    amark_block_engine_set_target(record, &copy);
+
+    return AMARK_OK;
 }
 
 void amark_block_engine_close_after_line(amark_block_engine_t *engine)
@@ -607,6 +899,7 @@ static amark_error_t amark_block_engine_call_start(amark_block_engine_t *engine,
 
     *result = AMARK_BLOCK_START_NONE;
     engine->start_opened = 0;
+    engine->paragraph_queried = false;
 
     engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_START;
     err = syntax->start(&engine->ctx, syntax->user_data, result);
@@ -695,6 +988,42 @@ static amark_error_t amark_block_engine_try_starts(amark_block_engine_t *engine,
     return AMARK_OK;
 }
 
+/*
+ * 空行の記録（8.4、8.5）: 最も内側の開いているブロック（この行で開いたものを含む）に、空行なら構文の
+ * record_blank（なければ真）の結果を、空行でなければ偽を記録する。空行なら、そのノードの最後の子（閉じた
+ * ブロック）にも、子の構文の規則に関係なく真を記録する（cmark の S_set_last_line_blank(container->last_child,
+ * true)）。最後に祖先の記録を偽にする
+ */
+static void amark_block_engine_record_blank(amark_block_engine_t *engine, bool blank)
+{
+    const amark_open_block_t *tip = &engine->stack[engine->depth - 1];
+    bool record = blank;
+    size_t i;
+
+    if (blank && (tip->syntax != NULL) && (tip->syntax->record_blank != NULL))
+    {
+        record = tip->syntax->record_blank(tip->node, tip->state, tip->syntax->user_data);
+    }
+
+    tip->record->last_line_blank = record;
+
+    if (blank)
+    {
+        amark_block_record_t *child = (amark_block_record_t *)amark_parser_map_find_pointer(
+            &engine->records, amark_node_get_last_child(tip->node));
+
+        if (child != NULL)
+        {
+            child->last_line_blank = true;
+        }
+    }
+
+    for (i = 0; (i + 1) < engine->depth; i++)
+    {
+        engine->stack[i].record->last_line_blank = false;
+    }
+}
+
 /* close_after_line の印が付いた最も外側のブロックから内側をすべて閉じる */
 static amark_error_t amark_block_engine_close_marked(amark_block_engine_t *engine)
 {
@@ -728,6 +1057,8 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     amark_block_line_set(&engine->line, amark_slice_make(NULL, 0));
     engine->ctx.engine = engine;
     engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_NONE;
+    engine->prev_tip_lazy = false;
+    engine->all_matched = true;
     engine->matched = 0;
     engine->container = 0;
     engine->unmatched_closed = false;
@@ -735,6 +1066,7 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     engine->close_after_from = SIZE_MAX;
     engine->start_opened = 0;
     engine->last_opened = 0;
+    engine->paragraph_queried = false;
     engine->context_error = AMARK_OK;
     engine->closing = NULL;
 
@@ -760,6 +1092,8 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     bottom->line_ends = NULL;
     bottom->line_count = 0;
     bottom->line_cap = 0;
+    bottom->line_start = 0;
+    bottom->processed_lines = SIZE_MAX;
     bottom->close_after_line = false;
     engine->depth = 1;
 
@@ -778,12 +1112,17 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
     engine->close_after_from = SIZE_MAX;
     engine->start_opened = 0;
 
+    /* スタックはまだ前の行の終わりの状態 */
+    engine->prev_tip_lazy = amark_block_engine_accepts_lazy(&engine->stack[engine->depth - 1]);
+
     /* 外側から継続判定。CLOSE はそのブロックを閉じて行を終える */
     err = amark_block_engine_continue_blocks(engine, &consumed);
     if ((err != AMARK_OK) || consumed)
     {
         return err;
     }
+
+    engine->all_matched = (engine->matched == (engine->depth - 1));
 
     /* 最後に継続したブロックが RAW なら開始判定を行わない（6.4） */
     engine->container = engine->matched;
@@ -794,6 +1133,25 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
         {
             return err;
         }
+    }
+
+    /* 空行は継続判定と開始判定を終えた位置から行末までがスペースとタブだけの行（4.1、7.1、8.4） */
+    blank = amark_block_line_is_blank(&engine->line);
+
+    /*
+     * 遅延継続（7.1、7.6）: すべてのブロックが継続したわけではなく、新しいブロックが開かず、前の行の
+     * 最も内側（まだスタックの最上段）が遅延継続を受け付け、空行でなければ、行をそのブロックに加えて
+     * 未一致のブロックを閉じない
+     */
+    if (!engine->unmatched_closed && !engine->all_matched && engine->prev_tip_lazy && !blank)
+    {
+        err = amark_paragraph_add_line(&engine->stack[engine->depth - 1], amark_block_line_rest(&engine->line));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        return amark_block_engine_close_marked(engine);
     }
 
     /* ブロックが開かなかった行では、ここで未一致のブロックを内側から閉じる（6.1） */
@@ -807,8 +1165,7 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
         }
     }
 
-    /* 空行は継続判定と開始判定を終えた位置から行末までがスペースとタブだけの行（4.1） */
-    blank = amark_block_line_is_blank(&engine->line);
+    amark_block_engine_record_blank(engine, blank);
 
     if (!line_done)
     {

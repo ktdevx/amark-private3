@@ -197,9 +197,9 @@ NAOS_TEST(container_start_continues_on_the_same_line)
 {
     test_expect_blocks(LIT("> > a"), "(document (block_quote (block_quote (paragraph (text \"a\")))))");
     test_expect_blocks(LIT(">>a"), "(document (block_quote (block_quote (paragraph (text \"a\")))))");
-    test_expect_blocks(LIT("> - a"), "(document (block_quote (list bullet loose (item (paragraph (text \"a\"))))))");
+    test_expect_blocks(LIT("> - a"), "(document (block_quote (list bullet tight (item (paragraph (text \"a\"))))))");
     test_expect_blocks(LIT("- > # h"),
-                       "(document (list bullet loose (item (block_quote (heading level=1 (text \"h\"))))))");
+                       "(document (list bullet tight (item (block_quote (heading level=1 (text \"h\"))))))");
 }
 
 /* ---- 葉と行全体の処理（5.3、6.3） ---- */
@@ -280,19 +280,19 @@ NAOS_TEST(unaccepting_containers_are_closed_before_adding)
 {
     /* リストは見出しを受け入れない（項目は継続せず、リストを閉じて文書に加える） */
     test_expect_blocks(LIT("- a\n# h"),
-                       "(document (list bullet loose (item (paragraph (text \"a\")))) (heading level=1 (text \"h\")))");
+                       "(document (list bullet tight (item (paragraph (text \"a\")))) (heading level=1 (text \"h\")))");
 
     /* 段落は見出しを受け入れない（中断） */
     test_expect_blocks(LIT("a\n# h"), "(document (paragraph (text \"a\")) (heading level=1 (text \"h\")))");
 
     /* 項目が継続すれば項目の中に加える */
     test_expect_blocks(LIT("- a\n  # h"),
-                       "(document (list bullet loose (item (paragraph (text \"a\")) (heading level=1 (text \"h\")))))");
+                       "(document (list bullet tight (item (paragraph (text \"a\")) (heading level=1 (text \"h\")))))");
 
     /* 項目が継続しなくてもリストが継続すれば、項目だけを閉じてリストに次の項目を加える */
     test_expect_blocks(
         LIT("- a\n- b"),
-        "(document (list bullet loose (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
+        "(document (list bullet tight (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
 }
 
 NAOS_TEST(can_contain_override_is_used)
@@ -320,7 +320,7 @@ NAOS_TEST(start_opens_a_syntax_of_another_extension)
     amark_node_t *doc = NULL;
 
     /* 項目（拡張 test_syntax）の開始判定がリスト（拡張 test_syntax_list）と項目を開く */
-    test_expect_blocks(LIT("- a\n- b\n\nc"), "(document (list bullet loose (item (paragraph (text \"a\"))) "
+    test_expect_blocks(LIT("- a\n- b\n\nc"), "(document (list bullet tight (item (paragraph (text \"a\"))) "
                                              "(item (paragraph (text \"b\")))) (paragraph (text \"c\")))");
 
     /* リストの構文が方言にないと、その open は契約違反で解析が失敗する */
@@ -342,13 +342,14 @@ NAOS_TEST(continuation_order_and_close_timing)
     test_add_one(dialect, "rec_two", test_syntax_block(TEST_BLOCK_RECORD_C));
 
     /*
-     * 2 行目: 外側から継続判定し、継続しなかった内側（2）は、開始判定の後で閉じる。
-     * 文書の終わりでは内側から閉じる。クローズ時処理の後に状態の後片付けを 1 回呼ぶ
+     * 2 行目: 外側から継続判定し、継続しなかった内側（2）は、開始判定の後で閉じる（行の残りが空行なので
+     * 遅延継続にならない）。文書の終わりでは内側から閉じる。クローズ時処理の後に状態の後片付けを 1 回呼ぶ
      */
     test_syntax_state_reset();
-    test_expect_log(dialect, LIT("%%a\n%b"),
-                    "open1 open2 rec_c@2,2,0 cont1 cont2 rec_c@1,1,0 fin2() drop2 fin1() drop1 ");
-    test_expect(dialect, LIT("%%a\n%b"), "(document (box (box (paragraph (text \"a\"))) (paragraph (text \"b\"))))");
+    test_expect_log(
+        dialect, LIT("%%a\n%\n%b"),
+        "open1 open2 rec_c@2,2,0 cont1 cont2 rec_c@1,1,0,blank fin2() drop2 cont1 rec_c@1,1,0 fin1() drop1 ");
+    test_expect(dialect, LIT("%%a\n%\n%b"), "(document (box (box (paragraph (text \"a\"))) (paragraph (text \"b\"))))");
 
     /* すべて継続した行は閉じない */
     test_syntax_state_reset();
@@ -385,7 +386,7 @@ NAOS_TEST(close_result_consumes_the_line)
 
     /* 閉じの行は内側のブロックを閉じるだけで、外側は開いたまま */
     test_expect_blocks(LIT("- ```\n  x\n  ```\n  y"),
-                       "(document (list bullet loose (item (code_block \"x\\n\") (paragraph (text \"y\")))))");
+                       "(document (list bullet tight (item (code_block \"x\\n\") (paragraph (text \"y\")))))");
 }
 
 NAOS_TEST(no_start_inside_raw_block)
@@ -414,7 +415,7 @@ NAOS_TEST(tab_remainder_appears_as_spaces_in_raw_content)
 {
     /* 引用の後のタブの残り 2 桁と次のタブの残り 2 桁が字下げコードの内容に空白として現れる */
     test_expect_blocks(LIT(">\t\tfoo"), "(document (block_quote (code_block \"  foo\\n\")))");
-    test_expect_blocks(LIT("-\t\tfoo"), "(document (list bullet loose (item (code_block \"  foo\\n\"))))");
+    test_expect_blocks(LIT("-\t\tfoo"), "(document (list bullet tight (item (code_block \"  foo\\n\"))))");
 
     /* フェンスの中の行: 引用の後の部分消費の残り */
     test_expect_blocks(LIT("> ```\n>\tx\n> ```"), "(document (block_quote (code_block \"  x\\n\")))");
@@ -463,7 +464,7 @@ NAOS_TEST(block_state_is_destroyed_once)
     /* 正常: 閉じた後に 1 回 */
     test_syntax_state_reset();
     test_expect(dialect, LIT("%a\n- b\n  ```\n  c\n  ```\n- d\n%e"),
-                "(document (box (paragraph (text \"a\"))) (list bullet loose (item (paragraph (text \"b\")) "
+                "(document (box (paragraph (text \"a\"))) (list bullet tight (item (paragraph (text \"b\")) "
                 "(code_block \"c\\n\")) (item (paragraph (text \"d\")))) (box (paragraph (text \"e\"))))");
     NAOS_CHECK_UINT_EQ(5u, test_syntax_state_created());
     test_check_states_balanced();
@@ -591,7 +592,7 @@ NAOS_TEST(nesting_depth_limit_stops_start_trials)
 
     /* 1 回の開始判定で 2 つ開く項目は上限を 1 つ超えうる（試行は深さが上限未満のときだけ） */
     opts.max_nesting_depth = 1;
-    test_expect_with(dialect, &opts, LIT("- - a"), "(document (list bullet loose (item (paragraph (text \"- a\")))))");
+    test_expect_with(dialect, &opts, LIT("- - a"), "(document (list bullet tight (item (paragraph (text \"- a\")))))");
     amark_dialect_destroy(dialect);
 }
 

@@ -78,6 +78,9 @@ static const test_input_t test_block_inputs[] = {
     TEST_INPUT("- a\n- b\n\n  c\n- ```x\n  y\r  ```\n# h #\r\n+ # z\n+ \xE3\x81\x82\xC0"),
     TEST_INPUT(">\t\tfoo\n-\t\tbar\n    code\n\n\tmore\n"),
     TEST_INPUT("<div>\r\n<p>\r\n-->\r\nafter\n<!-- x -->\n%% q\n% r\n%"),
+    /* 遅延継続、段落の引き取り、段落の内容の処理器、空行の記録（段落の拡張 test_paragraph） */
+    TEST_INPUT("> a\r\nb\r\n\r\nc\r\n=\r\n[x]: /u\r\nfoo\r\n===\r\n\r\n[x]: /v\n\n"),
+    TEST_INPUT("x\na|\xE3\x81\x82\n|-|-|\r\nc|d\n\n~ n\nlazy\n^ s\n- a\n>\n> - b\n>\n> - c\xC0"),
 };
 
 #define TEST_BLOCK_INPUT_COUNT (sizeof(test_block_inputs) / sizeof(test_block_inputs[0]))
@@ -225,6 +228,7 @@ NAOS_TEST(block_syntax_inputs_split_match_one_shot)
 
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
     NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_block_extensions(dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_paragraph_extension(dialect));
     test_check_two_way_splits(dialect, test_block_inputs, TEST_BLOCK_INPUT_COUNT);
     test_check_byte_feeds(dialect, test_block_inputs, TEST_BLOCK_INPUT_COUNT);
     amark_dialect_destroy(dialect);

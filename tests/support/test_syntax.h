@@ -11,14 +11,18 @@
  *
  * ブロック構文（test_syntax_block で得る。字下げ 3 桁以下で記号を読む）:
  * - TEST_BLOCK_QUOTE（">"）: 引用相当のコンテナ（block_quote）。記号の後の空白 1 桁を advance_columns(1) で
- *   読む（タブは部分的に消費される）
+ *   読む（タブは部分的に消費される）。record_blank で空行を記録しない
  * - TEST_BLOCK_ITEM（"-"）と TEST_BLOCK_LIST（start なし）: 項目とリスト相当。項目の開始判定は、追加先が
  *   リストでなければリスト（別の拡張 "test_syntax_list" の構文）を開いてから項目を開く（1 回の開始で 2 つ）。
- *   項目は記号と空白 1 桁の幅を状態に持ち、その幅以上の字下げか空行で継続する。リストは常に継続する
+ *   項目は記号と空白 1 桁の幅を状態に持ち、その幅以上の字下げか空行で継続する。リストは常に継続し、
+ *   finalize で ends_with_blank により tight / loose を設定する（CommonMark と同じく、最後でない項目か、
+ *   項目の最後でない子か、最後でない項目の最後の子が空行で終われば loose。リストと項目は最後の子を
+ *   たどって調べる）
  * - TEST_BLOCK_FENCE（"```"）: フェンス相当の RAW 葉（code_block、LINE_DONE）。開きの後の文字列を info に
- *   し、同じ長さ以上の閉じで CONTINUE_CLOSE。中の行は開きの字下げまでを読み飛ばす。状態を持つ
- * - TEST_BLOCK_INDENTED（start_chars なし）: 字下げ 4 桁以上の空行でない行で始まる RAW 葉（code_block、LEAF）。
- *   finalize で末尾の空行を除く
+ *   し、同じ長さ以上の閉じで CONTINUE_CLOSE。中の行は開きの字下げまでを読み飛ばす。状態を持つ。
+ *   record_blank で空行を記録しない
+ * - TEST_BLOCK_INDENTED（start_chars なし）: 字下げ 4 桁以上の空行でない行で、段落を中断する位置でも
+ *   遅延継続の可能性がある位置でもないときに始まる RAW 葉（code_block、LEAF）。finalize で末尾の空行を除く
  * - TEST_BLOCK_HEADING（"#"）: 見出し相当の INLINE 葉（heading、LINE_DONE と add_content）。継続しない。
  *   finalize で "heading(<内容>) " を記録する
  * - TEST_BLOCK_HTML（"<"）: HTML ブロック相当の RAW 葉（html_block、LEAF）。"-->" を含む行で
@@ -33,6 +37,31 @@
  * - TEST_BLOCK_RECORD_A〜D（start_chars なし）: 何も開かない記録用の構文。呼ばれると
  *   "<名前>@<offset>,<column>,<indent>[,blank] " を記録して NONE を返す。A は記録の後で 2 桁読み進める
  *   （位置の復元の確認用）。優先順位は A と C が 0、B と D が -1
+ * - TEST_BLOCK_PROBE（start_chars なし、優先順位 -10）: 何も開かない段落の観測用の構文。呼ばれると
+ *   amark_block_context_get_paragraph を 2 回呼び（2 回目は処理器のキャッシュの確認用）、
+ *   "probe(i<interrupts_paragraph>l<maybe_lazy>n<行数>[:<行>|<行>...]) " を記録して NONE を返す
+ *
+ * 段落の構文（test_syntax_add_paragraph_extension が作る拡張 "test_paragraph" に属する）:
+ * - setext（"="）: 見出し相当。字下げ 3 桁以下の "=" だけの行（末尾の空白可）が段落を中断し、処理器の後の
+ *   段落が 1 行以上なら、段落を全部引き取って（open_from_paragraph の first_line = 0）INLINE の見出し
+ *   （heading level=1、LINE_DONE）を開く。finalize で "heading(<内容>) " を記録する
+ * - table（"|"）: テーブル相当。"|"、"-"、":"、空白だけからなり "-" を含む区切り行が段落を中断し、処理器の
+ *   後の段落の最後の行が "|" を含めば、末尾 1 行を引き取って（first_line = 行数 - 1）RAW の拡張種別 table
+ *   のブロックを開く（LINE_DONE。区切り行は内容にしない）。空行でなく "|" を含む行で継続する。finalize で
+ *   各行を "|" で区切り（先頭と末尾の空のセルを除く）、前後の空白を除いたセルごとに拡張種別 cell の子を
+ *   作って add_inline_target で登録し、"table(<行数>) " を記録する
+ * - note_lazy（"~"）と note_strict（"^"）: 拡張種別 note の INLINE 葉（LEAF）。記号と空白 1 桁の後の残りを
+ *   内容にし、同じ記号の行で継続する。note_lazy は AMARK_BLOCK_FLAG_LAZY を持ち、note_strict は持たない。
+ *   finalize で、内容が "!set" なら set_inline_content で "replaced" に差し替え、"!self" なら自分自身を
+ *   add_inline_target に渡し（子孫でないので失敗）、"note(<内容>) " を記録する
+ * - take_bad（"@"）: 引き取りの契約違反をする構文。段落を中断する位置の "@q" で get_paragraph を呼ばずに、
+ *   "@r" で行数と同じ first_line で、"@b" で子のブロックを持つ構文（引用）で open_from_paragraph を呼び、
+ *   失敗を無視して NONE を返す
+ * - 段落の内容の処理器 ref（優先順位 0）: 先頭の行が "[<鍵>]: <値>" なら名前空間 "test_ref" に鍵と値
+ *   （複製）を登録して 1 行消費し、"def(<鍵>) " を記録する。既に登録されていれば複製を捨て、
+ *   "dup(<鍵>=<既存の値>) " を記録して 1 行消費する。呼ばれるたびに先に "ref(<内容の行数>) " を記録する
+ * - 段落の内容の処理器 skip（優先順位 1）: 先頭の行が "::" なら 1 行消費する。呼ばれるたびに
+ *   "skip(<内容の行数>) " を記録する
  *
  * TEST_BLOCK_ASIDE と TEST_BLOCK_TRACE のノード種別は test_syntax_add_block_extensions が作る拡張
  * "test_syntax" に属する。これらの構文は、その拡張を含む方言でだけ使える。
@@ -67,7 +96,10 @@ void test_syntax_log_reset(void);
 /* 構文が書いた記録（NUL 終端）。容量を超えた分は捨てられる */
 const char *test_syntax_log_get(void);
 
-/* ブロックの状態の生成と後片付けの数を 0 にする（TEST_BLOCK_TRACE の番号も 1 から振り直す） */
+/*
+ * ブロックの状態の生成と後片付けの数を 0 にする（TEST_BLOCK_TRACE の番号も 1 から振り直し、処理器 ref の
+ * 定義の値の後片付けの数も 0 にする）
+ */
 void test_syntax_state_reset(void);
 
 /* テスト用の構文が作ったブロックの状態の数 */
@@ -94,6 +126,7 @@ typedef enum test_block_syntax_id
     TEST_BLOCK_RECORD_B,
     TEST_BLOCK_RECORD_C,
     TEST_BLOCK_RECORD_D,
+    TEST_BLOCK_PROBE,
     TEST_BLOCK_SYNTAX_COUNT
 } test_block_syntax_id_t;
 
@@ -112,6 +145,15 @@ amark_error_t test_syntax_add_extension(amark_dialect_t *dialect, const char *na
  * 拡張 "test_syntax_list"（リストの構文）をこの順に dialect に追加する。記録用の構文は含まない
  */
 amark_error_t test_syntax_add_block_extensions(amark_dialect_t *dialect);
+
+/*
+ * 拡張 "test_paragraph"（setext、table、note_lazy、note_strict、take_bad の構文と処理器 ref・skip、種別
+ * table・cell・note）を dialect に追加する
+ */
+amark_error_t test_syntax_add_paragraph_extension(amark_dialect_t *dialect);
+
+/* 処理器 ref が登録した定義の値のうち、後片付けされた数 */
+size_t test_syntax_definitions_destroyed(void);
 
 /* ---- 契約違反をする構文 ---- */
 

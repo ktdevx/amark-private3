@@ -4,11 +4,15 @@
  */
 
 /*
- * フォールバック段落: エンジンが所有する内部の静的な構文と、段落の行の追加・閉じる準備。
+ * フォールバック段落: エンジンが所有する内部の静的な構文と、段落の行の追加・行単位の提供・段落の内容の
+ * 処理器の適用・閉じる準備。
  * 段落の内容は「各行の先頭のスペースとタブを除いた行」を \n で連結したもので、最後の行の末尾の
  * スペースとタブは閉じるときに除く（4.3）。各行の内容の中の終わりの位置を記録し、行単位の提供と
- * 引き取りに備える。行の追加（amark_paragraph_add_line / amark_paragraph_append_line）は、フォールバック段落に
- * 限らず INLINE のブロックに共通に使う（開始中の add_content と、行の残りの追加）。
+ * 引き取りに備える。行の追加（amark_paragraph_add_line / amark_paragraph_append_line）と行単位の提供は、
+ * フォールバック段落に限らず INLINE のブロックに共通に使う（開始中の add_content、行の残りの追加、遅延継続、
+ * 中断される段落の行の提供）。段落の内容の処理器はフォールバック段落にだけ適用する。
+ * 処理器が消費した先頭の行は line_start で飛ばし、閉じるときに 1 回だけ内容から除く。処理器の適用の結果は
+ * 行数とともに記録し、行が加わるまで再適用しない（15.1）。
  */
 #include "parser/parser_internal.h"
 
@@ -16,6 +20,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* 行の終わりの位置の配列の最初の容量 */
 #define AMARK_PARAGRAPH_INITIAL_LINE_CAPACITY 4u
@@ -142,16 +147,160 @@ amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t 
     return amark_paragraph_append_line(block, amark_slice_make(rest.data + start, rest.len - start));
 }
 
-amark_error_t amark_paragraph_close(amark_open_block_t *block, bool *keep)
+/* 行 line（絶対の添字）の content 内の始まりの位置 */
+static size_t amark_paragraph_line_begin(const amark_open_block_t *block, size_t line)
+{
+    return (line > 0) ? (block->line_ends[line - 1] + 1) : 0;
+}
+
+amark_slice_t amark_paragraph_lines(const amark_open_block_t *block)
+{
+    size_t begin;
+
+    if ((block->line_start >= block->line_count) || (block->content.data == NULL))
+    {
+        return amark_slice_make(NULL, 0);
+    }
+
+    begin = amark_paragraph_line_begin(block, block->line_start);
+
+    return amark_slice_make(block->content.data + begin, block->content.len - begin);
+}
+
+amark_slice_t amark_paragraph_line(const amark_open_block_t *block, size_t index)
+{
+    size_t line;
+    size_t begin;
+
+    if ((index >= (block->line_count - block->line_start)) || (block->content.data == NULL))
+    {
+        return amark_slice_make(NULL, 0);
+    }
+
+    line = block->line_start + index;
+    begin = amark_paragraph_line_begin(block, line);
+
+    return amark_slice_make(block->content.data + begin, block->line_ends[line] - begin);
+}
+
+amark_error_t amark_paragraph_process(amark_block_engine_t *engine, amark_open_block_t *block)
+{
+    const amark_dialect_t *dialect = engine->dialect;
+    amark_block_context_phase_t prev_phase = engine->ctx.phase;
+    size_t i = 0;
+    amark_error_t err = AMARK_OK;
+
+    if ((block->syntax != &amark_paragraph_syntax) || (block->processed_lines == block->line_count))
+    {
+        return AMARK_OK;
+    }
+
+    engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_PROCESS;
+
+    /* 消費があれば最初の処理器から繰り返す。各回は 1 行以上消費するか次の処理器へ進むので必ず終わる */
+    while ((i < dialect->paragraph_processor_count) && (block->line_start < block->line_count))
+    {
+        const amark_paragraph_processor_t *processor = dialect->paragraph_processors[i].part.processor;
+        size_t remaining = block->line_count - block->line_start;
+        size_t consumed = 0;
+
+        err = processor->process(&engine->ctx, amark_paragraph_lines(block), &consumed, processor->user_data);
+        if (err == AMARK_OK)
+        {
+            err = engine->context_error;
+        }
+
+        if (err != AMARK_OK)
+        {
+            break;
+        }
+
+        if (consumed == 0)
+        {
+            i++;
+            continue;
+        }
+
+        block->line_start += (consumed < remaining) ? consumed : remaining;
+        i = 0;
+    }
+
+    engine->ctx.phase = prev_phase;
+
+    if (err != AMARK_OK)
+    {
+        amark_block_engine_record_error(engine, err);
+        return err;
+    }
+
+    block->processed_lines = block->line_count;
+
+    return AMARK_OK;
+}
+
+void amark_paragraph_truncate(amark_open_block_t *block, size_t count)
+{
+    size_t lines = block->line_start + count;
+    bool processed = (block->processed_lines == block->line_count);
+
+    if (lines >= block->line_count)
+    {
+        return;
+    }
+
+    /* 行の終わりの位置は内容の長さ以下なので失敗しない */
+    (void)amark_buffer_truncate(&block->content, (lines > 0) ? block->line_ends[lines - 1] : 0);
+    block->line_count = lines;
+    if (processed)
+    {
+        block->processed_lines = lines;
+    }
+}
+
+/* 処理器が消費した先頭の行 [0, line_start) を内容から除き、行の終わりの位置を詰め直す */
+static void amark_paragraph_drop_consumed(amark_open_block_t *block)
+{
+    size_t begin;
+    size_t i;
+
+    if (block->line_start == 0)
+    {
+        return;
+    }
+
+    begin = amark_paragraph_line_begin(block, block->line_start);
+    memmove(block->content.data, block->content.data + begin, block->content.len - begin);
+    (void)amark_buffer_truncate(&block->content, block->content.len - begin); /* 短くするだけなので失敗しない */
+
+    for (i = block->line_start; i < block->line_count; i++)
+    {
+        block->line_ends[i - block->line_start] = block->line_ends[i] - begin;
+    }
+
+    block->line_count -= block->line_start;
+    block->line_start = 0;
+    block->processed_lines = block->line_count;
+}
+
+amark_error_t amark_paragraph_close(amark_block_engine_t *engine, amark_open_block_t *block, bool *keep)
 {
     size_t last_start;
     size_t len;
+    amark_error_t err;
 
-    if (block->line_count == 0)
+    err = amark_paragraph_process(engine, block);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    if (block->line_start >= block->line_count)
     {
         *keep = false;
         return AMARK_OK;
     }
+
+    amark_paragraph_drop_consumed(block);
 
     last_start = (block->line_count > 1) ? (block->line_ends[block->line_count - 2] + 1) : 0;
     len = block->content.len;

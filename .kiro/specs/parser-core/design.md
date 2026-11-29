@@ -229,7 +229,7 @@ graph TB
     Starts -->|none| Lazy{lazy paragraph continuation}
     Lazy -->|yes| AppendLazy[append line to paragraph]
     Lazy -->|no| CloseUnmatched[close unmatched blocks]
-    CloseUnmatched --> Blank[record blank flags]
+    CloseUnmatched --> Blank[record blank flags on tip and its last child]
     Blank --> AddContent[add rest of line to tip by content mode or open paragraph]
     AddContent --> CloseAfter[close blocks marked close after line]
 ```
@@ -238,6 +238,7 @@ graph TB
 - 開始判定は、未一致のブロックが残る状態で始まってよい。最初のブロックを開く直前に、未一致のブロックを内側から閉じる（新しいブロックが始まった行は遅延継続にならないため）
 - 開始判定を呼ぶ位置は「現在の位置」。構文は字下げを自分で読み飛ばす。`start_chars` を持つ構文は、現在の位置から最初の空白でない文字がその集合に含まれるときだけ呼ばれる（空行では呼ばれない）。`start_chars == NULL` の構文は毎回呼ばれる
 - **空行の定義**（4.1、7.1、8.4、8.5）: 継続判定と開始判定で読み進めた後の現在位置から行末までがスペースとタブだけである行を空行とする（BlockLine の `blank` を、その時点の位置で評価する）。構文を含まない方言では読み進めがないため、行全体がスペースとタブだけの行と一致する。例: `> - a` / `>` / `> - b` の 2 行目は、引用の `continue_line` が `>` を読み進めた後の残りが空なので空行であり、項目に空行が記録されて CommonMark どおりリストが loose になる
+- 空行の記録: 空行では、未一致のブロックを閉じた後の最も内側のブロックに構文の `record_blank`（なければ真）で記録し、そのノードの最後の子（閉じたブロック）にも無条件に「最後の行が空行」を記録し、祖先の記録を偽にする。空行でない行では最も内側のブロックとその祖先の記録を偽にする（詳細は BlockEngine）
 - 遅延継続: 新しいブロックが開かれず、未一致のブロックがあり、前の行の終わりで最も内側だったブロックが遅延継続を受け付ける（`AMARK_BLOCK_FLAG_LAZY` を持つ INLINE のブロック。フォールバック段落は常に持つ）開いたブロックで、行が空行でないとき、行の残りをそのブロックに加え、未一致のブロックを閉じない
 - 内容の追加: 未一致のブロックを閉じた後の最も内側の開いているブロック（tip）が RAW なら行の残りを蓄え、INLINE なら行として加える。BLOCKS か NONE で行が空行でなければ、子を受け入れる最も内側のブロックの下にフォールバック段落を開いて加える。空行は何も加えない
 - 文書の終わりでは、開いているすべてのブロックを内側から閉じる
@@ -751,7 +752,7 @@ typedef struct amark_paragraph_processor
 - `finalize(ctx, node, state, content, user_data)` の `content`: RAW は蓄えた行（各行の末尾に `\n`）、INLINE は蓄えた行を `\n` で連結した内容（末尾の改行なし）、BLOCKS と NONE は空
 - `set_inline_content(ctx, content)`: INLINE のブロック自身のインライン内容を置き換える（内容を複製）
 - `add_inline_target(ctx, node, content)`: クローズ中のブロックの子孫 `node`（INLINE の子を受け入れる種別）を、内容 `content`（複製）でインライン解析の対象に加える。`node` が子孫でない、子を受け入れない: `AMARK_ERROR_INVALID_ARGUMENT`。既に対象として登録されたノードを再び渡すと内容を置き換える（対象はノードごとに 1 つ、9.1）
-- `ends_with_blank(ctx, node)`: その解析で作られた任意のブロックについて、記録された「最後の行が空行」を返す（記録がなければ偽、8.4）。リストの tight 判定は、リストの `finalize` が項目と子孫を node-tree の参照関数でたどってこれを問い合わせ、`amark_node_set_list_tight` を呼んで行う
+- `ends_with_blank(ctx, node)`: その解析で作られた任意のブロックについて、記録された「最後の行が空行」を返す（記録がなければ偽、8.4）。記録の規則は BlockEngine の「空行の記録」（空行の行の最も内側のブロックと、その最後の子に記録する）。リストの tight 判定は、リストの `finalize` が項目と子孫を node-tree の参照関数でたどってこれを問い合わせ、`amark_node_set_list_tight` を呼んで行う
 
 **ブロックの状態**（6.8）: `open` に渡した `state` は、`continue_line`・`finalize`・`can_contain`・`record_blank` に渡され、ブロックを閉じた後（`finalize` の後）、または解析の失敗・リセット・パーサの破棄で閉じられずに捨てられる時に、`destroy_state(state, user_data)` が 1 回だけ呼ばれる
 
@@ -794,7 +795,7 @@ typedef struct amark_paragraph_processor
   - `CONTAINER` の後は、開いているブロックの深さ（文書を除く）が `max_nesting_depth` 未満である限り、新しい位置で最初の構文から試行を繰り返す。上限に達したら試行をやめ、行の残りを内容の追加へ回す（15.2）
   - 新しいブロックが開かれなかった行で、遅延継続の条件を満たさず、tip が BLOCKS または NONE で行が空行でなければ、追加先（最後に継続したブロック、子を受け入れなければ受け入れる祖先）にフォールバック段落を開く（4.2、4.6）
   - RAW のブロックへの追加は BlockLine の内容の取り出し（部分消費の補い、6.5）と `\n`
-- 空行の記録（8.4、8.5）: 行が空行（継続判定と開始判定の後の残りがスペースとタブだけ。「1 行の処理」の空行の定義）のとき、最も内側の開いているブロック（その行で開いたものを含む）に、構文の `record_blank(node, state, user_data)`（なければ真）の結果を `last_line_blank` として記録し、その祖先の記録を偽にする。空行でない行では最も内側のブロックの記録を偽にする（cmark の `S_set_last_line_blank` と同じ規則を、例外を構文側の宣言に移したもの）
+- 空行の記録（8.4、8.5）: 行が空行（継続判定と開始判定の後の残りがスペースとタブだけ。「1 行の処理」の空行の定義）のとき、最も内側の開いているブロック（その行で開いたものを含む。未一致のブロックを閉じた後の tip）に、構文の `record_blank(node, state, user_data)`（なければ真）の結果を `last_line_blank` として記録する。さらに、そのブロックのノードが最後の子を持ち、その子にブロック記録があれば、その子に「最後の行が空行」を記録する（子の構文の `record_blank` に関係なく真。cmark の `S_set_last_line_blank(container->last_child, true)` に相当し、`- a` / 空行 / `  b` のように空行の後に同じ項目の子が続くリストを loose と判定できるようにする）。最後に、最も内側のブロックの祖先の記録を偽にする。空行でない行では最も内側のブロックの記録を偽にし、その祖先の記録を偽にする（cmark の `S_set_last_line_blank` と同じ規則を、例外を構文側の宣言に移したもの）。遅延継続行は記録を変えない
 - ブロック記録（8.4、8.6）: ノードのポインタをキーとする ParserMap に `amark_block_record_t` を持ち、インライン段階の完了まで保つ。解析中の状態はノードに書かない
 - クローズ（6.6、6.8）: 「ブロックのクローズ」の図。`finalize` の後に `destroy_state`。クローズ済みのブロックの内容バッファは、INLINE の内容をインライン対象として記録に移した後で解放する
 - 計算量（15.1）: 1 行あたり、継続判定は一致したブロック数（行の中の記号の数で抑えられる）に比例し、閉じるブロックの総数は開いたブロックの総数以下。開始判定は位置ごとに構文数の定数回。全体は入力長に線形

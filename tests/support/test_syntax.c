@@ -29,6 +29,7 @@ static size_t ts_log_len;
 static size_t ts_states_created;
 static size_t ts_states_destroyed;
 static unsigned ts_next_trace_id;
+static size_t ts_definitions_destroyed;
 
 /* 記録の末尾に text[0, len) を追記する（容量を超える分は捨てる） */
 static void ts_log_append(const char *text, size_t len)
@@ -82,6 +83,7 @@ void test_syntax_state_reset(void)
     ts_states_created = 0;
     ts_states_destroyed = 0;
     ts_next_trace_id = 0;
+    ts_definitions_destroyed = 0;
 }
 
 size_t test_syntax_state_created(void)
@@ -92,6 +94,11 @@ size_t test_syntax_state_created(void)
 size_t test_syntax_state_destroyed(void)
 {
     return ts_states_destroyed;
+}
+
+size_t test_syntax_definitions_destroyed(void)
+{
+    return ts_definitions_destroyed;
 }
 
 /* ブロックの状態（構文ごとに使う項目が異なる） */
@@ -296,6 +303,16 @@ static amark_error_t ts_quote_continue(amark_block_context_t *ctx, amark_node_t 
     return AMARK_OK;
 }
 
+/* 空行を「最後の行が空行」として記録しない（引用とフェンス。record_blank の上書き） */
+static bool ts_no_blank(const amark_node_t *node, void *state, void *user_data)
+{
+    (void)node;
+    (void)state;
+    (void)user_data;
+
+    return false;
+}
+
 /* ---- 項目とリスト ---- */
 
 static amark_error_t ts_item_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
@@ -387,6 +404,65 @@ static amark_error_t ts_list_continue(amark_block_context_t *ctx, amark_node_t *
     *result = AMARK_BLOCK_CONTINUE_YES;
 
     return AMARK_OK;
+}
+
+/* node が空行で終わるなら true。リストと項目は最後の子をたどって調べる（深さに比例する再帰を使わない） */
+static bool ts_ends_with_blank(const amark_block_context_t *ctx, const amark_node_t *node)
+{
+    while (node != NULL)
+    {
+        amark_node_type_t type;
+
+        if (amark_block_context_ends_with_blank(ctx, node))
+        {
+            return true;
+        }
+
+        type = amark_node_get_type(node);
+        if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM))
+        {
+            return false;
+        }
+
+        node = amark_node_get_last_child(node);
+    }
+
+    return false;
+}
+
+/*
+ * リストの tight / loose: 最後でない項目が空行で終わるか、項目の子のうち（最後でない項目の子、または
+ * 最後でない子の）いずれかが空行で終われば loose
+ */
+static amark_error_t ts_list_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                      amark_slice_t content, void *user_data)
+{
+    const amark_node_t *item;
+    const amark_node_t *child;
+    bool tight = true;
+
+    (void)state;
+    (void)content;
+    (void)user_data;
+
+    for (item = amark_node_get_first_child(node); (item != NULL) && tight; item = amark_node_get_next(item))
+    {
+        if ((amark_node_get_next(item) != NULL) && amark_block_context_ends_with_blank(ctx, item))
+        {
+            tight = false;
+        }
+
+        for (child = amark_node_get_first_child(item); (child != NULL) && tight; child = amark_node_get_next(child))
+        {
+            if (((amark_node_get_next(item) != NULL) || (amark_node_get_next(child) != NULL)) &&
+                ts_ends_with_blank(ctx, child))
+            {
+                tight = false;
+            }
+        }
+    }
+
+    return amark_node_set_list_tight(node, tight);
 }
 
 /* ---- フェンス ---- */
@@ -486,7 +562,9 @@ static amark_error_t ts_indented_start(amark_block_context_t *ctx, void *user_da
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
-    if (amark_block_context_is_blank(ctx) || (amark_block_context_get_indent(ctx) < 4))
+    /* 段落を中断する位置と遅延継続の可能性がある位置では始めない（段落の継続行になる） */
+    if (amark_block_context_is_blank(ctx) || (amark_block_context_get_indent(ctx) < 4) ||
+        amark_block_context_interrupts_paragraph(ctx) || amark_block_context_maybe_lazy(ctx))
     {
         return AMARK_OK;
     }
@@ -808,6 +886,56 @@ static amark_error_t ts_record_start(amark_block_context_t *ctx, void *user_data
     return AMARK_OK;
 }
 
+/* ---- 段落の観測 ---- */
+
+static amark_error_t ts_probe_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    bool interrupts = amark_block_context_interrupts_paragraph(ctx);
+    bool lazy = amark_block_context_maybe_lazy(ctx);
+    size_t count = 0;
+    size_t again = 0;
+    size_t i;
+    amark_error_t err;
+
+    (void)user_data;
+    *result = AMARK_BLOCK_START_NONE;
+
+    /* 2 回目は処理器のキャッシュから同じ行数が返る */
+    err = amark_block_context_get_paragraph(ctx, &count);
+    if (err == AMARK_OK)
+    {
+        err = amark_block_context_get_paragraph(ctx, &again);
+    }
+
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    ts_logf("probe(i%dl%dn%lu", interrupts ? 1 : 0, lazy ? 1 : 0, (unsigned long)count);
+    if (again != count)
+    {
+        ts_logf(" again=%lu", (unsigned long)again);
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        amark_slice_t line = amark_block_context_get_paragraph_line(ctx, i);
+
+        ts_log_append((i == 0) ? ":" : "|", 1);
+        ts_log_append(line.data, line.len);
+    }
+
+    if (interrupts && !amark_block_context_interrupts_paragraph(ctx))
+    {
+        ts_log_append(" gone", 5);
+    }
+
+    ts_log_append(") ", 2);
+
+    return AMARK_OK;
+}
+
 /* ---- 記述子 ---- */
 
 #define TS_SLICE(s)        \
@@ -815,29 +943,30 @@ static amark_error_t ts_record_start(amark_block_context_t *ctx, void *user_data
         (s), sizeof(s) - 1 \
     }
 
-static const amark_block_syntax_t ts_quote = {TS_SLICE("quote"),
-                                              0,
-                                              ">",
-                                              AMARK_BLOCK_CONTENT_BLOCKS,
-                                              0,
-                                              ts_quote_start,
-                                              ts_quote_continue,
-                                              NULL,
-                                              NULL,
-                                              NULL,
-                                              NULL,
-                                              NULL};
+static const amark_block_syntax_t ts_quote = {
+    TS_SLICE("quote"), 0,    ">", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_quote_start, ts_quote_continue, NULL, NULL,
+    ts_no_blank,       NULL, NULL};
 
 static const amark_block_syntax_t ts_item = {
     TS_SLICE("item"), 0,   "-", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_item_start, ts_item_continue, NULL, NULL, NULL,
     ts_state_destroy, NULL};
 
-static const amark_block_syntax_t ts_list = {
-    TS_SLICE("list"), 0, NULL, AMARK_BLOCK_CONTENT_BLOCKS, 0, NULL, ts_list_continue, NULL, NULL, NULL, NULL, NULL};
+static const amark_block_syntax_t ts_list = {TS_SLICE("list"),
+                                             0,
+                                             NULL,
+                                             AMARK_BLOCK_CONTENT_BLOCKS,
+                                             0,
+                                             NULL,
+                                             ts_list_continue,
+                                             ts_list_finalize,
+                                             NULL,
+                                             NULL,
+                                             NULL,
+                                             NULL};
 
 static const amark_block_syntax_t ts_fence = {
-    TS_SLICE("fence"),       0,    "`",  AMARK_BLOCK_CONTENT_RAW, 0,   ts_fence_start, ts_fence_continue,
-    ts_set_literal_finalize, NULL, NULL, ts_state_destroy,        NULL};
+    TS_SLICE("fence"),       0,    "`",         AMARK_BLOCK_CONTENT_RAW, 0,   ts_fence_start, ts_fence_continue,
+    ts_set_literal_finalize, NULL, ts_no_blank, ts_state_destroy,        NULL};
 
 static const amark_block_syntax_t ts_indented = {TS_SLICE("indented"),
                                                  0,
@@ -914,11 +1043,14 @@ static const amark_block_syntax_t ts_record_d = {
     TS_SLICE("rec_d"),     -1, NULL, AMARK_BLOCK_CONTENT_NONE, 0, ts_record_start, NULL, NULL, NULL, NULL, NULL,
     (void *)&ts_records[3]};
 
+static const amark_block_syntax_t ts_probe = {
+    TS_SLICE("probe"), -10, NULL, AMARK_BLOCK_CONTENT_NONE, 0, ts_probe_start, NULL, NULL, NULL, NULL, NULL, NULL};
+
 const amark_block_syntax_t *test_syntax_block(test_block_syntax_id_t id)
 {
     static const amark_block_syntax_t *const syntaxes[TEST_BLOCK_SYNTAX_COUNT] = {
-        &ts_quote, &ts_item,  &ts_list, &ts_fence,    &ts_indented, &ts_heading,  &ts_html,
-        &ts_aside, &ts_trace, &ts_rule, &ts_record_a, &ts_record_b, &ts_record_c, &ts_record_d};
+        &ts_quote, &ts_item, &ts_list,     &ts_fence,    &ts_indented, &ts_heading,  &ts_html, &ts_aside,
+        &ts_trace, &ts_rule, &ts_record_a, &ts_record_b, &ts_record_c, &ts_record_d, &ts_probe};
 
     if (((int)id < 0) || (id >= TEST_BLOCK_SYNTAX_COUNT))
     {
@@ -1014,6 +1146,563 @@ amark_error_t test_syntax_add_block_extensions(amark_dialect_t *dialect)
     desc.block_syntax_count = 1;
 
     return ts_add(dialect, &desc, NULL);
+}
+
+/* ---- 段落の構文（拡張 test_paragraph） ---- */
+
+static const amark_block_syntax_t ts_setext;
+static const amark_block_syntax_t ts_table;
+static const amark_block_syntax_t ts_note_lazy;
+static const amark_block_syntax_t ts_note_strict;
+static const amark_block_syntax_t ts_take_bad;
+
+/* table・cell・note の種別（test_syntax_add_paragraph_extension が作った拡張のもの） */
+static const amark_node_kind_t *ts_table_kind;
+static const amark_node_kind_t *ts_cell_kind;
+static const amark_node_kind_t *ts_note_kind;
+
+/* text の文字が allowed（NUL 終端）だけからなるなら true */
+static bool ts_only(amark_slice_t text, const char *allowed)
+{
+    size_t i;
+
+    for (i = 0; i < text.len; i++)
+    {
+        if ((text.data[i] == '\0') || (strchr(allowed, text.data[i]) == NULL))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/* 段落を全部引き取る見出し相当（open_from_paragraph の first_line = 0） */
+static amark_error_t ts_setext_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    amark_slice_t line = amark_block_context_get_line(ctx);
+    size_t first = amark_block_context_get_first_nonspace(ctx);
+    size_t lines = 0;
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    *result = AMARK_BLOCK_START_NONE;
+
+    if (!ts_starts_with(ctx, '=') || !amark_block_context_interrupts_paragraph(ctx) ||
+        !ts_only(ts_trim(amark_slice_make(line.data + first, line.len - first)), "="))
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_block_context_get_paragraph(ctx, &lines);
+    if ((err != AMARK_OK) || (lines == 0))
+    {
+        return err;
+    }
+
+    err = amark_node_create(AMARK_NODE_HEADING, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_set_heading_level(node, 1);
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(node);
+        return err;
+    }
+
+    err = amark_block_context_open_from_paragraph(ctx, &ts_setext, node, NULL, 0);
+    *result = AMARK_BLOCK_START_LINE_DONE;
+
+    return err;
+}
+
+/* 段落の末尾 1 行をヘッダとして引き取るテーブル相当（open_from_paragraph の first_line = 行数 - 1） */
+static amark_error_t ts_table_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    amark_slice_t rest;
+    size_t lines = 0;
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    *result = AMARK_BLOCK_START_NONE;
+
+    rest = ts_trim(ts_rest(ctx));
+    if ((ts_table_kind == NULL) || !ts_starts_with(ctx, '|') || !amark_block_context_interrupts_paragraph(ctx) ||
+        !ts_only(rest, "|-: \t") || !ts_contains(rest, "-"))
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_block_context_get_paragraph(ctx, &lines);
+    if ((err != AMARK_OK) || (lines == 0) || !ts_contains(amark_block_context_get_paragraph_line(ctx, lines - 1), "|"))
+    {
+        return err;
+    }
+
+    err = amark_node_create_with_kind(ts_table_kind, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_block_context_open_from_paragraph(ctx, &ts_table, node, NULL, lines - 1);
+    *result = AMARK_BLOCK_START_LINE_DONE;
+
+    return err;
+}
+
+static amark_error_t ts_table_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
+                                       amark_block_continue_result_t *result)
+{
+    (void)node;
+    (void)state;
+    (void)user_data;
+
+    *result = (!amark_block_context_is_blank(ctx) && ts_contains(ts_rest(ctx), "|")) ? AMARK_BLOCK_CONTINUE_YES
+                                                                                     : AMARK_BLOCK_CONTINUE_NO;
+
+    return AMARK_OK;
+}
+
+/* 1 行 row を "|" で区切り、セルごとに cell の子を作ってインライン対象に登録する */
+static amark_error_t ts_table_add_row(amark_block_context_t *ctx, amark_node_t *table, amark_slice_t row)
+{
+    size_t start = 0;
+    size_t i;
+    amark_error_t err;
+
+    row = ts_trim(row);
+    if ((row.len > 0) && (row.data[0] == '|'))
+    {
+        start = 1;
+    }
+
+    if ((row.len > start) && (row.data[row.len - 1] == '|'))
+    {
+        row.len--;
+    }
+
+    for (i = start; i <= row.len; i++)
+    {
+        amark_node_t *cell = NULL;
+
+        if ((i < row.len) && (row.data[i] != '|'))
+        {
+            continue;
+        }
+
+        err = amark_node_create_with_kind(ts_cell_kind, &cell);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        err = amark_node_append_child(table, cell);
+        if (err != AMARK_OK)
+        {
+            amark_node_destroy(cell);
+            return err;
+        }
+
+        err = amark_block_context_add_inline_target(ctx, cell, ts_trim(amark_slice_make(row.data + start, i - start)));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        start = i + 1;
+    }
+
+    return AMARK_OK;
+}
+
+static amark_error_t ts_table_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                       amark_slice_t content, void *user_data)
+{
+    size_t rows = 0;
+    size_t start = 0;
+    size_t i;
+    amark_error_t err;
+
+    (void)state;
+    (void)user_data;
+
+    for (i = 0; i < content.len; i++)
+    {
+        if (content.data[i] != '\n')
+        {
+            continue;
+        }
+
+        err = ts_table_add_row(ctx, node, amark_slice_make(content.data + start, i - start));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        rows++;
+        start = i + 1;
+    }
+
+    ts_logf("table(%lu) ", (unsigned long)rows);
+
+    return AMARK_OK;
+}
+
+/* 記号 marker の note を開く（syntax が note_lazy か note_strict） */
+static amark_error_t ts_note_start(amark_block_context_t *ctx, const amark_block_syntax_t *syntax, char marker,
+                                   amark_block_start_result_t *result)
+{
+    amark_error_t err;
+
+    *result = AMARK_BLOCK_START_NONE;
+    if ((ts_note_kind == NULL) || !ts_container_marker(ctx, marker))
+    {
+        return AMARK_OK;
+    }
+
+    err = ts_open(ctx, syntax, AMARK_NODE_NONE, ts_note_kind, NULL, NULL);
+    *result = AMARK_BLOCK_START_LEAF;
+
+    return err;
+}
+
+static amark_error_t ts_note_lazy_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    (void)user_data;
+
+    return ts_note_start(ctx, &ts_note_lazy, '~', result);
+}
+
+static amark_error_t ts_note_strict_start(amark_block_context_t *ctx, void *user_data,
+                                          amark_block_start_result_t *result)
+{
+    (void)user_data;
+
+    return ts_note_start(ctx, &ts_note_strict, '^', result);
+}
+
+static amark_error_t ts_note_lazy_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
+                                           amark_block_continue_result_t *result)
+{
+    (void)node;
+    (void)state;
+    (void)user_data;
+
+    *result = ts_container_marker(ctx, '~') ? AMARK_BLOCK_CONTINUE_YES : AMARK_BLOCK_CONTINUE_NO;
+
+    return AMARK_OK;
+}
+
+static amark_error_t ts_note_strict_continue(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                             void *user_data, amark_block_continue_result_t *result)
+{
+    (void)node;
+    (void)state;
+    (void)user_data;
+
+    *result = ts_container_marker(ctx, '^') ? AMARK_BLOCK_CONTINUE_YES : AMARK_BLOCK_CONTINUE_NO;
+
+    return AMARK_OK;
+}
+
+/* 内容が "!set" なら差し替え、"!self" なら自分自身を対象に加えようとして（契約違反）失敗を無視する */
+static amark_error_t ts_note_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                      amark_slice_t content, void *user_data)
+{
+    amark_error_t err = AMARK_OK;
+
+    (void)state;
+    (void)user_data;
+
+    ts_log_append("note(", 5);
+    ts_log_append(content.data, content.len);
+    ts_log_append(") ", 2);
+
+    if (amark_slice_equal(content, amark_slice_from_cstr("!set")))
+    {
+        err = amark_block_context_set_inline_content(ctx, amark_slice_from_cstr("replaced"));
+    }
+    else if (amark_slice_equal(content, amark_slice_from_cstr("!self")))
+    {
+        (void)amark_block_context_add_inline_target(ctx, node, amark_slice_from_cstr("x"));
+    }
+
+    return err;
+}
+
+/*
+ * 引き取りの契約違反: "@q" は get_paragraph を呼ばずに、"@r" は行数と同じ first_line で、"@b" は子のブロックを
+ * 持つ構文（引用）で open_from_paragraph を呼ぶ。失敗は無視して NONE を返す（エンジンが解析を失敗させる）
+ */
+static amark_error_t ts_take_bad_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    amark_slice_t rest = ts_trim(ts_rest(ctx));
+    size_t lines = 0;
+    amark_node_t *node = NULL;
+
+    (void)user_data;
+    *result = AMARK_BLOCK_START_NONE;
+
+    if ((rest.len != 2) || (rest.data[0] != '@') || !amark_block_context_interrupts_paragraph(ctx))
+    {
+        return AMARK_OK;
+    }
+
+    if ((rest.data[1] != 'q') && (amark_block_context_get_paragraph(ctx, &lines) != AMARK_OK))
+    {
+        return AMARK_OK;
+    }
+
+    if (amark_node_create((rest.data[1] == 'b') ? AMARK_NODE_BLOCK_QUOTE : AMARK_NODE_HEADING, &node) != AMARK_OK)
+    {
+        return AMARK_OK;
+    }
+
+    if (rest.data[1] == 'b')
+    {
+        (void)amark_block_context_open_from_paragraph(ctx, &ts_quote, node, NULL, 0);
+    }
+    else
+    {
+        (void)amark_block_context_open_from_paragraph(ctx, &ts_setext, node, NULL, lines);
+    }
+
+    return AMARK_OK;
+}
+
+/* ---- 段落の内容の処理器 ---- */
+
+/* content の行数（\n の数 + 1） */
+static size_t ts_line_count(amark_slice_t content)
+{
+    size_t lines = 1;
+    size_t i;
+
+    for (i = 0; i < content.len; i++)
+    {
+        if (content.data[i] == '\n')
+        {
+            lines++;
+        }
+    }
+
+    return lines;
+}
+
+/* content の最初の行 */
+static amark_slice_t ts_first_line(amark_slice_t content)
+{
+    size_t i = 0;
+
+    while ((i < content.len) && (content.data[i] != '\n'))
+    {
+        i++;
+    }
+
+    return amark_slice_make(content.data, i);
+}
+
+static void ts_definition_destroy(void *value, void *user_data)
+{
+    (void)user_data;
+
+    amark_free(value);
+    ts_definitions_destroyed++;
+}
+
+/* 参照定義相当: 先頭の行 "[<鍵>]: <値>" を定義テーブルに登録して 1 行消費する */
+static amark_error_t ts_ref_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
+                                    void *user_data)
+{
+    amark_slice_t line = ts_first_line(content);
+    amark_slice_t space = amark_slice_from_cstr("test_ref");
+    amark_slice_t key;
+    amark_slice_t value;
+    size_t close = 1;
+    char *copy;
+    amark_error_t err;
+
+    (void)user_data;
+    *consumed_lines = 0;
+    ts_logf("ref(%lu) ", (unsigned long)ts_line_count(content));
+
+    if ((line.len < 4) || (line.data[0] != '['))
+    {
+        return AMARK_OK;
+    }
+
+    while (((close + 1) < line.len) && !((line.data[close] == ']') && (line.data[close + 1] == ':')))
+    {
+        close++;
+    }
+
+    if (((close + 1) >= line.len) || (close == 1))
+    {
+        return AMARK_OK;
+    }
+
+    key = amark_slice_make(line.data + 1, close - 1);
+    value = ts_trim(amark_slice_make(line.data + close + 2, line.len - close - 2));
+
+    copy = (char *)amark_malloc(value.len + 1);
+    if (copy == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    if (value.len > 0)
+    {
+        memcpy(copy, value.data, value.len);
+    }
+
+    copy[value.len] = '\0';
+
+    err = amark_definition_table_add(amark_block_context_get_definitions(ctx), space, key, copy, ts_definition_destroy,
+                                     NULL);
+    if (err == AMARK_ERROR_ALREADY_EXISTS)
+    {
+        const char *existing =
+            (const char *)amark_definition_table_find(amark_block_context_get_definitions(ctx), space, key);
+
+        amark_free(copy); /* 失敗時は所有が移らない */
+        ts_log_append("dup(", 4);
+        ts_log_append(key.data, key.len);
+        ts_logf("=%s) ", (existing != NULL) ? existing : "?");
+    }
+    else if (err != AMARK_OK)
+    {
+        amark_free(copy);
+        return err;
+    }
+    else
+    {
+        ts_log_append("def(", 4);
+        ts_log_append(key.data, key.len);
+        ts_log_append(") ", 2);
+    }
+
+    *consumed_lines = 1;
+
+    return AMARK_OK;
+}
+
+/* 先頭の行が "::" なら 1 行消費する */
+static amark_error_t ts_skip_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
+                                     void *user_data)
+{
+    (void)ctx;
+    (void)user_data;
+
+    ts_logf("skip(%lu) ", (unsigned long)ts_line_count(content));
+    *consumed_lines = amark_slice_equal(ts_first_line(content), amark_slice_from_cstr("::")) ? 1u : 0u;
+
+    return AMARK_OK;
+}
+
+static const amark_block_syntax_t ts_setext = {TS_SLICE("setext"),
+                                               0,
+                                               "=",
+                                               AMARK_BLOCK_CONTENT_INLINE,
+                                               0,
+                                               ts_setext_start,
+                                               NULL,
+                                               ts_heading_finalize,
+                                               NULL,
+                                               NULL,
+                                               NULL,
+                                               NULL};
+
+static const amark_block_syntax_t ts_table = {TS_SLICE("table"),
+                                              0,
+                                              "|",
+                                              AMARK_BLOCK_CONTENT_RAW,
+                                              0,
+                                              ts_table_start,
+                                              ts_table_continue,
+                                              ts_table_finalize,
+                                              NULL,
+                                              NULL,
+                                              NULL,
+                                              NULL};
+
+static const amark_block_syntax_t ts_note_lazy = {TS_SLICE("note_lazy"),
+                                                  0,
+                                                  "~",
+                                                  AMARK_BLOCK_CONTENT_INLINE,
+                                                  AMARK_BLOCK_FLAG_LAZY,
+                                                  ts_note_lazy_start,
+                                                  ts_note_lazy_continue,
+                                                  ts_note_finalize,
+                                                  NULL,
+                                                  NULL,
+                                                  NULL,
+                                                  NULL};
+
+static const amark_block_syntax_t ts_note_strict = {TS_SLICE("note_strict"),
+                                                    0,
+                                                    "^",
+                                                    AMARK_BLOCK_CONTENT_INLINE,
+                                                    0,
+                                                    ts_note_strict_start,
+                                                    ts_note_strict_continue,
+                                                    ts_note_finalize,
+                                                    NULL,
+                                                    NULL,
+                                                    NULL,
+                                                    NULL};
+
+static const amark_block_syntax_t ts_take_bad = {
+    TS_SLICE("take_bad"), 0, "@", AMARK_BLOCK_CONTENT_NONE, 0, ts_take_bad_start, NULL, NULL, NULL, NULL, NULL, NULL};
+
+static const amark_paragraph_processor_t ts_ref_processor = {TS_SLICE("ref"), 0, ts_ref_process, NULL};
+static const amark_paragraph_processor_t ts_skip_processor = {TS_SLICE("skip"), 1, ts_skip_process, NULL};
+
+amark_error_t test_syntax_add_paragraph_extension(amark_dialect_t *dialect)
+{
+    static const amark_block_syntax_t *const syntaxes[] = {&ts_setext, &ts_table, &ts_note_lazy, &ts_note_strict,
+                                                           &ts_take_bad};
+    static const amark_paragraph_processor_t *const processors[] = {&ts_ref_processor, &ts_skip_processor};
+    amark_node_kind_desc_t kinds[3];
+    amark_extension_desc_t desc;
+    amark_extension_t *ext = NULL;
+    amark_error_t err;
+
+    memset(kinds, 0, sizeof(kinds));
+    kinds[0].name = amark_slice_from_cstr("table");
+    kinds[0].category = AMARK_NODE_CATEGORY_BLOCK;
+    kinds[0].content = AMARK_NODE_CONTENT_BLOCKS;
+    kinds[1].name = amark_slice_from_cstr("cell");
+    kinds[1].category = AMARK_NODE_CATEGORY_BLOCK;
+    kinds[1].content = AMARK_NODE_CONTENT_INLINES;
+    kinds[2] = kinds[1];
+    kinds[2].name = amark_slice_from_cstr("note");
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr("test_paragraph");
+    desc.node_kinds = kinds;
+    desc.node_kind_count = 3;
+    desc.block_syntaxes = syntaxes;
+    desc.block_syntax_count = sizeof(syntaxes) / sizeof(syntaxes[0]);
+    desc.paragraph_processors = processors;
+    desc.paragraph_processor_count = sizeof(processors) / sizeof(processors[0]);
+
+    err = ts_add(dialect, &desc, &ext);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    ts_table_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("table"));
+    ts_cell_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("cell"));
+    ts_note_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("note"));
+
+    return AMARK_OK;
 }
 
 /* ---- 契約違反をする構文 ---- */
