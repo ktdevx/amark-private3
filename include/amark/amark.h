@@ -25,4 +25,12 @@
 #include <amark/node.h>
 #include <amark/node_iter.h>
 
+/* parser-core */
+#include <amark/parse_shared.h>
+#include <amark/block_syntax.h>
+#include <amark/inline_syntax.h>
+#include <amark/extension.h>
+#include <amark/dialect.h>
+#include <amark/parser.h>
+
 #endif /* AMARK_AMARK_H */

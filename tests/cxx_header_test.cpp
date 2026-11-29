@@ -81,6 +81,88 @@ NAOS_TEST(calls_public_api)
 
         amark_node_destroy(doc);
     }
+
+    /*
+     * parser-core: 方言の生成、テスト用でない最小の拡張（"***" だけの行を区切り線にするブロック構文。
+     * C++11 の値初期化と代入で記述子を作り、コールバックは捕捉のないラムダを関数ポインタに変換する）の追加、
+     * 一括パース、文書と方言の破棄
+     */
+    {
+        amark_block_syntax_t rule = amark_block_syntax_t();
+        const amark_block_syntax_t *blocks[1] = {&rule};
+        amark_extension_desc_t desc = amark_extension_desc_t();
+        amark_extension_t *ext = nullptr;
+        amark_dialect_t *dialect = nullptr;
+        amark_node_t *doc = nullptr;
+        static const char input[] = "a\r\n  ***\nb";
+
+        rule.name = amark_slice_from_cstr("cxx_rule");
+        rule.start_chars = "*";
+        rule.content = AMARK_BLOCK_CONTENT_NONE;
+        rule.user_data = &rule;
+        rule.start = [](amark_block_context_t *ctx, void *user_data,
+                        amark_block_start_result_t *result) -> amark_error_t
+        {
+            amark_slice_t line = amark_block_context_get_line(ctx);
+            size_t pos = amark_block_context_get_first_nonspace(ctx);
+            size_t count = 0;
+            amark_node_t *node = nullptr;
+            amark_error_t err;
+
+            *result = AMARK_BLOCK_START_NONE;
+            while (((pos + count) < line.len) && (line.data[pos + count] == '*'))
+            {
+                count++;
+            }
+
+            if ((amark_block_context_get_indent(ctx) > 3u) || (count < 3u) || ((pos + count) != line.len))
+            {
+                return AMARK_OK;
+            }
+
+            err = amark_node_create(AMARK_NODE_THEMATIC_BREAK, &node);
+            if (err != AMARK_OK)
+            {
+                return err;
+            }
+
+            amark_block_context_skip_to_nonspace(ctx);
+            amark_block_context_advance(ctx, count);
+            *result = AMARK_BLOCK_START_LEAF;
+
+            /* node の所有は成否にかかわらずエンジンに移る */
+            return amark_block_context_open(ctx, static_cast<const amark_block_syntax_t *>(user_data), node, nullptr);
+        };
+
+        desc.name = amark_slice_from_cstr("cxx_rule");
+        desc.block_syntaxes = blocks;
+        desc.block_syntax_count = 1;
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_extension_create(&desc, &ext));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+        NAOS_CHECK_TRUE(amark_dialect_find_extension(dialect, amark_slice_from_cstr("cxx_rule")) == ext);
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_parser_parse(dialect, input, sizeof(input) - 1, nullptr, &doc));
+
+        /* 段落 "a"、区切り線、段落 "b" */
+        if (doc != nullptr)
+        {
+            amark_node_t *first = amark_node_get_first_child(doc);
+            amark_node_t *second = amark_node_get_next(first);
+            amark_node_t *third = amark_node_get_next(second);
+            amark_slice_t text = amark_node_get_literal(amark_node_get_first_child(third));
+
+            NAOS_CHECK_INT_EQ(AMARK_NODE_DOCUMENT, amark_node_get_type(doc));
+            NAOS_CHECK_INT_EQ(AMARK_NODE_PARAGRAPH, amark_node_get_type(first));
+            NAOS_CHECK_INT_EQ(AMARK_NODE_THEMATIC_BREAK, amark_node_get_type(second));
+            NAOS_CHECK_INT_EQ(AMARK_NODE_PARAGRAPH, amark_node_get_type(third));
+            NAOS_CHECK_TRUE(amark_node_get_next(third) == nullptr);
+            NAOS_CHECK_TRUE((text.len == 1u) && (text.data != nullptr) && (text.data[0] == 'b'));
+        }
+
+        amark_node_destroy(doc);
+        amark_dialect_destroy(dialect);
+    }
 }
 
 /* clang-format off */

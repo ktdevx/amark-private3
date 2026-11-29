@@ -61,3 +61,20 @@ target_sources(amark PRIVATE
     tree/node_normalize.c
     tree/node_walk.c
 )
+
+# parser-core
+target_sources(amark PRIVATE
+    parser/extension.c
+    parser/dialect.c
+    parser/input_reader.c
+    parser/parser_map.c
+    parser/definition_table.c
+    parser/block_line.c
+    parser/block_context.c
+    parser/paragraph.c
+    parser/block_engine.c
+    parser/inline_engine.c
+    parser/inline_delimiter.c
+    parser/inline_bracket.c
+    parser/parser.c
+)

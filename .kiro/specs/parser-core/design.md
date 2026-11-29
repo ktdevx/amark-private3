@@ -229,7 +229,7 @@ graph TB
     Starts -->|none| Lazy{lazy paragraph continuation}
     Lazy -->|yes| AppendLazy[append line to paragraph]
     Lazy -->|no| CloseUnmatched[close unmatched blocks]
-    CloseUnmatched --> Blank[record blank flags]
+    CloseUnmatched --> Blank[record blank flags on tip and its last child]
     Blank --> AddContent[add rest of line to tip by content mode or open paragraph]
     AddContent --> CloseAfter[close blocks marked close after line]
 ```
@@ -238,6 +238,7 @@ graph TB
 - 開始判定は、未一致のブロックが残る状態で始まってよい。最初のブロックを開く直前に、未一致のブロックを内側から閉じる（新しいブロックが始まった行は遅延継続にならないため）
 - 開始判定を呼ぶ位置は「現在の位置」。構文は字下げを自分で読み飛ばす。`start_chars` を持つ構文は、現在の位置から最初の空白でない文字がその集合に含まれるときだけ呼ばれる（空行では呼ばれない）。`start_chars == NULL` の構文は毎回呼ばれる
 - **空行の定義**（4.1、7.1、8.4、8.5）: 継続判定と開始判定で読み進めた後の現在位置から行末までがスペースとタブだけである行を空行とする（BlockLine の `blank` を、その時点の位置で評価する）。構文を含まない方言では読み進めがないため、行全体がスペースとタブだけの行と一致する。例: `> - a` / `>` / `> - b` の 2 行目は、引用の `continue_line` が `>` を読み進めた後の残りが空なので空行であり、項目に空行が記録されて CommonMark どおりリストが loose になる
+- 空行の記録: 空行では、未一致のブロックを閉じた後の最も内側のブロックに構文の `record_blank`（なければ真）で記録し、そのノードの最後の子（閉じたブロック）にも無条件に「最後の行が空行」を記録し、祖先の記録を偽にする。空行でない行では最も内側のブロックとその祖先の記録を偽にする（詳細は BlockEngine）
 - 遅延継続: 新しいブロックが開かれず、未一致のブロックがあり、前の行の終わりで最も内側だったブロックが遅延継続を受け付ける（`AMARK_BLOCK_FLAG_LAZY` を持つ INLINE のブロック。フォールバック段落は常に持つ）開いたブロックで、行が空行でないとき、行の残りをそのブロックに加え、未一致のブロックを閉じない
 - 内容の追加: 未一致のブロックを閉じた後の最も内側の開いているブロック（tip）が RAW なら行の残りを蓄え、INLINE なら行として加える。BLOCKS か NONE で行が空行でなければ、子を受け入れる最も内側のブロックの下にフォールバック段落を開いて加える。空行は何も加えない
 - 文書の終わりでは、開いているすべてのブロックを内側から閉じる
@@ -394,9 +395,9 @@ stateDiagram-v2
 | `struct amark_parser` | 方言、オプション、状態（READY / FINISHED / FAILED）、入力読み取り、ブロック段階、定義テーブル、拡張ごとの解析状態の配列、未完成の文書 | 呼び出し側 |
 | `amark_open_block_t` | ノード、構文（フォールバック段落は内部の静的な構文）、状態、内容バッファ、段落の行の終わりの位置の配列、`close_after_line` | ブロック段階 |
 | `amark_block_record_t` | `last_line_blank`、インライン対象の内容（所有、なければ空） | ブロック記録の表（ノードのポインタがキー） |
-| `struct amark_definition_table` | ParserMap（名前空間 + `\0` + 鍵 → 値、後片付け関数、user_data） | パーサ |
+| `struct amark_definition_table` | ParserMap（名前空間の長さ（size_t）+ 名前空間 + 鍵 → 値。区切り文字を使わないのは NUL を含む名前空間・鍵の衝突を避けるため、後片付け関数、user_data） | パーサ |
 
-- サイズ 0 の確保の禁止（foundation の Memory のライブラリ内の規則）: 個数が 0 になりうる配列は、個数が 1 以上のときだけ確保し、空は `NULL` と個数 0 で表す。対象は、拡張の記述子の配列の複製と種別ハンドルの配列（構文・処理器・後処理・ノード種別のいずれかを宣言しない拡張。例: commonmark の各拡張は `node_kind_count = 0`）、attachment の配列、方言の拡張の配列（拡張 0 個の方言）、凍結時の呼び出し表（該当する分類の要素が 0 個の方言の開始判定の配列・処理器と後処理の配列、トリガー表の各文字の構文一覧）、拡張ごとの解析状態の配列、段落の行の終わりの位置の配列、デリミタとブラケットのスタック、openers_bottom の組の配列。伸長する配列は最初の追加で 1 以上の初期容量を確保する。確保の戻り値 `NULL` を `AMARK_ERROR_NO_MEMORY` と扱うのは、個数が 1 以上の確保に限る。開いているブロックのスタックは文書を底に常に 1 段以上、内容は foundation のバッファ（予約は常に 1 以上）、名前と定義の鍵の複製は 1 バイト以上（名前は空を拒否し、鍵は名前空間 + `\0` を含む）なので該当しない
+- サイズ 0 の確保の禁止（foundation の Memory のライブラリ内の規則）: 個数が 0 になりうる配列は、個数が 1 以上のときだけ確保し、空は `NULL` と個数 0 で表す。対象は、拡張の記述子の配列の複製と種別ハンドルの配列（構文・処理器・後処理・ノード種別のいずれかを宣言しない拡張。例: commonmark の各拡張は `node_kind_count = 0`）、attachment の配列、方言の拡張の配列（拡張 0 個の方言）、凍結時の呼び出し表（該当する分類の要素が 0 個の方言の開始判定の配列・処理器と後処理の配列、トリガー表の各文字の構文一覧）、拡張ごとの解析状態の配列、段落の行の終わりの位置の配列、デリミタとブラケットのスタック、openers_bottom の組の配列。伸長する配列は最初の追加で 1 以上の初期容量を確保する。確保の戻り値 `NULL` を `AMARK_ERROR_NO_MEMORY` と扱うのは、個数が 1 以上の確保に限る。開いているブロックのスタックは文書を底に常に 1 段以上、内容は foundation のバッファ（予約は常に 1 以上）、名前と定義の鍵の複製は 1 バイト以上（名前は空を拒否し、鍵は名前空間の長さ（size_t）を含む）なので該当しない
 
 - 内部関数の向きは Architecture の図どおり。ブロック段階（`block_line.c`、`block_context.c`、`paragraph.c`、`block_engine.c`）は 1 つの層として扱い、層の中の相互呼び出し（`block_context.c` の open が `block_engine.c` の内部関数を呼ぶ、など）だけを `parser_internal.h` の宣言で許す。層をまたぐ向きは図の矢印だけ: インライン段階のソースはブロック段階のソースを呼ばず、ブロック段階はインライン段階を呼ばない。両段階をつなぐのは `parser.c` だけである
 
@@ -597,7 +598,7 @@ AMARK_API bool amark_dialect_is_frozen(const amark_dialect_t *dialect);
 
 - 状態: 行（スライス）、バイト位置 `offset`、桁 `column`、`partial_tab`（現在位置のタブのうち未消費の桁数、0〜3）、現在位置からの最初の空白でない位置 `first_nonspace` とその桁、`blank`（`first_nonspace` が行末。つまり現在位置から行末までスペースとタブだけ）。エンジンが空行の判定（遅延継続、空行の記録、フォールバック段落の継続と開始）に使う `blank` は、継続判定と開始判定を終えた時点の位置で評価した値である
 - タブの桁: タブは次の 4 の倍数の桁へ進める（3.6）
-- `advance(bytes)`: バイト単位で進める。タブの途中にいる場合はそのタブの残りを消費してから数える。行末で止める
+- `advance(bytes)`: bytes バイト進める（`offset` はちょうど bytes だけ進む）。部分消費中のタブも 1 バイトと数え、その残りの桁を消費する。行末を越えない
 - `advance_columns(columns)`: 桁単位で進める。タブの幅が残りの桁より大きければ、`offset` をタブに置いたまま `partial_tab` に残りの桁を記録する（部分消費、3.6）
 - 内容の取り出し: 現在位置からの残りを返すとき、`partial_tab > 0` なら先頭に `partial_tab` 個のスペースを補ってからタブの次のバイト以降を続ける（6.5。例: `>\tfoo` の引用の中の字下げコード）
 - `first_nonspace` と字下げの桁は位置が変わるたびに遅延計算し、同じ位置で再計算しない（1 行の処理で各バイトを定数回だけ走査、15.1）
@@ -743,7 +744,7 @@ typedef struct amark_paragraph_processor
   3. 追加先 `get_container` から外側へ、追加先の構文の `can_contain(node_of_container, state, kind, user_data)`（なければ `amark_node_kind_can_contain(container_kind, kind)`）が真になる最初のブロックを探し、内側のブロックを閉じる（5.6、5.7）。文書まで受け入れなければ `AMARK_ERROR_INVALID_CHILD`
   4. `amark_node_append_child` で追加し、開いているブロックとして積み、ブロック記録を作る（8.4）
 - `syntax` は同じ拡張に属さなくてよい（5.8。例: 項目の開始判定がリストと項目を順に開く）
-- `open_from_paragraph(ctx, syntax, node, state, first_line)`: `interrupts_paragraph` が真で `get_paragraph` が呼ばれた後でだけ有効（それ以外、`first_line` が行数以上: `AMARK_ERROR_INVALID_ARGUMENT`）。段落の行 `[first_line, count)` を引き取り、段落を行 `[0, first_line)` だけで閉じ（`first_line == 0` なら段落ノードを取り除いて破棄し、段落の処理器も inline 対象の登録も行わない）、段落の親を追加先として `open` と同じ手順で開き、引き取った行を `\n` で連結して新しいブロックの内容の初期値とする（7.3）。Setext 見出しは `first_line = 0`、GFM テーブルは `first_line = count - 1`
+- `open_from_paragraph(ctx, syntax, node, state, first_line)`: `interrupts_paragraph` が真で `get_paragraph` が呼ばれた後でだけ有効（それ以外、`first_line` が行数以上: `AMARK_ERROR_INVALID_ARGUMENT`）。`syntax` の内容の扱いが RAW / INLINE 以外（BLOCKS / NONE）なら `AMARK_ERROR_INVALID_ARGUMENT`（契約違反）。段落の行 `[first_line, count)` を引き取り、段落を行 `[0, first_line)` だけで閉じ（`first_line == 0` なら段落ノードを取り除いて破棄し、段落の処理器も inline 対象の登録も行わない）、段落の親を追加先として `open` と同じ手順で開き、引き取った行を `\n` で連結して新しいブロックの内容の初期値とする（7.3）。Setext 見出しは `first_line = 0`、GFM テーブルは `first_line = count - 1`
 - `add_content(ctx, text)`: この開始判定で最後に開いたブロックの内容に追記する（RAW は末尾に `\n` を付けない生の追記、INLINE は 1 行として追加）。ATX 見出しの内容の設定に使う
 - `close_after_line(ctx)`: 開始・継続中のブロック（開始では最後に開いたブロック、継続では継続判定中のブロック）を、この行の内容を加えた後で閉じる（HTML ブロックの終了条件）
 
@@ -751,7 +752,7 @@ typedef struct amark_paragraph_processor
 - `finalize(ctx, node, state, content, user_data)` の `content`: RAW は蓄えた行（各行の末尾に `\n`）、INLINE は蓄えた行を `\n` で連結した内容（末尾の改行なし）、BLOCKS と NONE は空
 - `set_inline_content(ctx, content)`: INLINE のブロック自身のインライン内容を置き換える（内容を複製）
 - `add_inline_target(ctx, node, content)`: クローズ中のブロックの子孫 `node`（INLINE の子を受け入れる種別）を、内容 `content`（複製）でインライン解析の対象に加える。`node` が子孫でない、子を受け入れない: `AMARK_ERROR_INVALID_ARGUMENT`。既に対象として登録されたノードを再び渡すと内容を置き換える（対象はノードごとに 1 つ、9.1）
-- `ends_with_blank(ctx, node)`: その解析で作られた任意のブロックについて、記録された「最後の行が空行」を返す（記録がなければ偽、8.4）。リストの tight 判定は、リストの `finalize` が項目と子孫を node-tree の参照関数でたどってこれを問い合わせ、`amark_node_set_list_tight` を呼んで行う
+- `ends_with_blank(ctx, node)`: その解析で作られた任意のブロックについて、記録された「最後の行が空行」を返す（記録がなければ偽、8.4）。記録の規則は BlockEngine の「空行の記録」（空行の行の最も内側のブロックと、その最後の子に記録する）。リストの tight 判定は、リストの `finalize` が項目と子孫を node-tree の参照関数でたどってこれを問い合わせ、`amark_node_set_list_tight` を呼んで行う
 
 **ブロックの状態**（6.8）: `open` に渡した `state` は、`continue_line`・`finalize`・`can_contain`・`record_blank` に渡され、ブロックを閉じた後（`finalize` の後）、または解析の失敗・リセット・パーサの破棄で閉じられずに捨てられる時に、`destroy_state(state, user_data)` が 1 回だけ呼ばれる
 
@@ -794,10 +795,10 @@ typedef struct amark_paragraph_processor
   - `CONTAINER` の後は、開いているブロックの深さ（文書を除く）が `max_nesting_depth` 未満である限り、新しい位置で最初の構文から試行を繰り返す。上限に達したら試行をやめ、行の残りを内容の追加へ回す（15.2）
   - 新しいブロックが開かれなかった行で、遅延継続の条件を満たさず、tip が BLOCKS または NONE で行が空行でなければ、追加先（最後に継続したブロック、子を受け入れなければ受け入れる祖先）にフォールバック段落を開く（4.2、4.6）
   - RAW のブロックへの追加は BlockLine の内容の取り出し（部分消費の補い、6.5）と `\n`
-- 空行の記録（8.4、8.5）: 行が空行（継続判定と開始判定の後の残りがスペースとタブだけ。「1 行の処理」の空行の定義）のとき、最も内側の開いているブロック（その行で開いたものを含む）に、構文の `record_blank(node, state, user_data)`（なければ真）の結果を `last_line_blank` として記録し、その祖先の記録を偽にする。空行でない行では最も内側のブロックの記録を偽にする（cmark の `S_set_last_line_blank` と同じ規則を、例外を構文側の宣言に移したもの）
+- 空行の記録（8.4、8.5）: 行が空行（継続判定と開始判定の後の残りがスペースとタブだけ。「1 行の処理」の空行の定義）のとき、最も内側の開いているブロック（その行で開いたものを含む。未一致のブロックを閉じた後の tip）に、構文の `record_blank(node, state, user_data)`（なければ真）の結果を `last_line_blank` として記録する。さらに、そのブロックのノードが最後の子を持ち、その子にブロック記録があれば、その子に「最後の行が空行」を記録する（子の構文の `record_blank` に関係なく真。cmark の `S_set_last_line_blank(container->last_child, true)` に相当し、`- a` / 空行 / `  b` のように空行の後に同じ項目の子が続くリストを loose と判定できるようにする）。最後に、最も内側のブロックの祖先の記録を偽にする。空行でない行では最も内側のブロックの記録を偽にし、その祖先の記録を偽にする（cmark の `S_set_last_line_blank` と同じ規則を、例外を構文側の宣言に移したもの）。遅延継続行は記録を変えない
 - ブロック記録（8.4、8.6）: ノードのポインタをキーとする ParserMap に `amark_block_record_t` を持ち、インライン段階の完了まで保つ。解析中の状態はノードに書かない
 - クローズ（6.6、6.8）: 「ブロックのクローズ」の図。`finalize` の後に `destroy_state`。クローズ済みのブロックの内容バッファは、INLINE の内容をインライン対象として記録に移した後で解放する
-- 計算量（15.1）: 1 行あたり、継続判定は一致したブロック数（行の中の記号の数で抑えられる）に比例し、閉じるブロックの総数は開いたブロックの総数以下。開始判定は位置ごとに構文数の定数回。全体は入力長に線形
+- 計算量（15.1）: 1 行あたり、継続判定は一致したブロック数に比例する。一致したブロック数は、空行を記号なしで継続するブロック（リストの項目など）がなければ行の中の記号の数で抑えられ、空行では開いているブロックの深さ（`max_nesting_depth` 以下）で抑えられる。閉じるブロックの総数は開いたブロックの総数以下。開始判定は位置ごとに構文数の定数回。上限を固定すれば全体は入力長に線形
 
 ##### State Management
 - State model: 開いているブロックのスタック（文書が底）、前の行の終わりの tip、行ごとの一時状態（最後に継続したブロック、未一致の境界、この行で開いたブロック数）
@@ -861,14 +862,14 @@ AMARK_API const amark_extension_t *amark_inline_context_get_extension(const amar
 ```
 - 処理順（9.1）: インライン段階の開始時、`amark_node_iter` で文書を走査し、インライン対象の記録を持つノードに出会うたびにその内容を解析する。対象のノードの子として結果を追加する。対象は 1 つずつ処理し、ある対象の解析（内容の終わりのブラケットとデリミタの処理を含む）を完了してから次の対象へ進む。対象の記録はノードのポインタをキーとするため、各対象は互いに異なるノードである（同じノードを再登録すると内容が置き換わる）
 - 走査（9.2、9.3）: 内容を先頭から読み、トリガー表（凍結時に作った 256 要素の表）に構文の一覧がないバイトは保留テキストへ連続で加える（`memchr` 相当の連続走査）。一覧があるバイトでは順に `parse(ctx, user_data, &handled)` を呼び、`handled` が真で位置が進んでいれば採用、そうでなければ位置を戻して次の構文へ。どの構文も採用されなければそのバイトをテキストにする
-- 進まない処理（9.4）: `handled` が真でも位置が呼び出し前から進んでいなければ「処理しなかった」として扱い、その呼び出しの間に追加したノードとテキストを取り消す（取り消しのために、呼び出し前の追加先の最後の子と保留テキストの長さを記録する）。デリミタとブラケットの登録は必ず位置を進めるため、進まない呼び出しで取り消す対象は追加したノードとテキストだけである
+- 進まない処理（9.4）: `handled` が偽の場合と、`handled` が真でも位置が呼び出し前から進んでいない場合は「処理しなかった」として扱い、その呼び出しの間に追加したノードとテキストを取り除き、取り除いた末尾のスペースを戻し、位置を戻す。呼び出しの中の最初の確定では、呼び出し前の保留テキストのうち最後のスペースでない文字までを別の text ノードにし、取り消しでもそのノードを残す（隣接テキストのまとめの後の木は変わらない）。取り消しの手間は、その呼び出しが追加した量に比例する。呼び出しの中で積んだデリミタとブラケットの開きも取り消す（その text ノードは取り除く子に含まれ、スタックは高さを戻すだけ。ブラケットのスタックは呼び出しの間の最小の高さまで戻し、その下の要素は呼び出しの間に変わらない）。ブラケットの取り除き（`remove_bracket`）と無効化（`deactivate_brackets`）は取り消さない（一致しない閉じで開きを取り除いてから断ると、開きは除かれたまま閉じの文字がテキストになる）。ブラケットの閉じ（`close_bracket`）は木を組み替えて戻せないので、閉じた呼び出しが採用されなければ（`handled` が偽、または位置が進まない）契約違反として `AMARK_ERROR_INVALID_ARGUMENT` で解析を失敗させる（採用扱いにすると位置が進まないまま同じ位置で走査が止まるため、こちらを選ぶ）
 - 文脈（9.5）: `get_content` は内容全体（妥当な UTF-8、NUL を含まない）、`get_offset` は現在位置、`advance` は内容の終わりで止まる。直前・直後の文字は `get_content` と `get_offset` で構文自身が復号する（flanking の判定用）。`get_block` は現在解析中のインライン対象のノード。1 つの対象の解析の間（その対象に対するすべての `parse` とデリミタの `create` の呼び出し）は常に同じノードを返し、対象が変われば別のノードを返す（9.1。構文はこれを使って対象ごとの状態をノードで区別できる）
-- テキスト（9.6）: `append_text` は保留テキストのバッファに追記するだけで、ノードの追加・デリミタ・ブラケットの登録の直前と内容の終わりにだけ 1 つの text ノードとして確定する。`trim_trailing_spaces` は保留テキストの末尾の `' '` を取り除いた数を返す（保留テキストが空なら 0。ハード改行の判定用）
-- `append_node(ctx, node)`: 保留テキストを確定してから現在の追加先（対象のノード）の末尾に `amark_node_append_child` で追加する。所有は成否にかかわらず移る。受け入れられなければ `AMARK_ERROR_INVALID_CHILD`（解析の失敗）
+- テキスト（9.6）: `append_text` は text が妥当な UTF-8 で NUL を含まないことを検査し（そうでなければ追記せず `AMARK_ERROR_INVALID_ARGUMENT` を返し、解析を失敗させる）、保留テキストのバッファに追記するだけで、ノードの追加・デリミタ・ブラケットの登録の直前と内容の終わりにだけ 1 つの text ノードとして確定する。`trim_trailing_spaces` は保留テキストの末尾の `' '` を取り除いた数を返す（保留テキストが空なら 0。ハード改行の判定用）。末尾のスペースの数を保持するので定数時間
+- `append_node(ctx, node)`: 保留テキストを確定してから現在の追加先（対象のノード）の末尾に `amark_node_append_child` で追加する。所有は成否にかかわらず移る。受け入れられなければ `AMARK_ERROR_INVALID_CHILD`（解析の失敗）。例外: `node` が `NULL` なら `AMARK_ERROR_INVALID_ARGUMENT`、`node` が親を持つか解析中の文書なら、所有を引き取らず破棄もせずに `AMARK_ERROR_INVALID_ARGUMENT`（いずれも解析の失敗）
 - 構文が 1 つもない場合（4.4）: 内容全体が 1 つのテキストになる。内容が空なら子を作らない
 - 内容の終わりで、ブラケットの残り（11.6）とデリミタの処理（10.5）を行う
 - 隣接テキストのまとめ（9.6）: 全対象の解析後に ParserCore が `amark_node_normalize(doc)` を呼ぶ。デリミタの残りのテキストと隣のテキストもここでまとまる
-- 計算量（15.1、15.4）: 各バイトはトリガーでなければ 1 回、トリガーなら呼ばれる構文数の定数回。構文が読み進めた分は構文の責任（構文が処理した入力に比例すること）。再帰を使わない
+- 計算量（15.1、15.4）: 各バイトはトリガーでなければ 1 回、トリガーなら呼ばれる構文数の定数回。構文が読み進めた分は構文の責任（構文が処理した入力に比例すること）。例外として、進まない呼び出しがノードを追加すると、確定のために呼び出し前の保留テキストの末尾のスペースの長さに比例する手間がかかる（スペースをトリガーにする構文は、処理すると決めてからノードを追加すること）。子を持つノード（デリミタの create、close_bracket、子を持つ append_node のノード）を対象に置くたびに、node-tree の循環の検査（node-tree 13.2）が対象の祖先をたどるので、ノード 1 つあたり対象の深さに比例する手間がかかる（深さは `max_nesting_depth` で抑えられる）。再帰を使わない
 
 #### InlineDelimiter
 
@@ -905,15 +906,16 @@ AMARK_API amark_error_t amark_inline_context_push_delimiter(amark_inline_context
                                                             const amark_delimiter_handler_t *handler, size_t len,
                                                             bool can_open, bool can_close);
 ```
-- `push_delimiter`（10.1）: 現在位置から `len` バイトが同じ 1 文字の並びでなければ、`handler` の関数が欠けていれば `AMARK_ERROR_INVALID_ARGUMENT`。保留テキストを確定し、その並びを 1 つの text ノードとして追加し、`{handler, character, len, original_len = len, can_open, can_close, text_node}` をスタックに積み、位置を `len` 進める。`can_open` も `can_close` も偽なら積まずにテキストだけを置く
+- `push_delimiter`（10.1）: `len` が 0 または残りを超える、現在位置から `len` バイトが同じ ASCII 文字（1 バイト 0x00〜0x7F）の並びでない、`handler` の関数が欠けている場合は `AMARK_ERROR_INVALID_ARGUMENT`。非 ASCII のバイトは多バイト文字の一部で、その並びを text ノードにすると妥当な UTF-8 でなくなる（3.7）ため拒否する。保留テキストを確定し、その並びを 1 つの text ノードとして追加し、`{handler, character, len, original_len = len, can_open, can_close, text_node}` をスタックに積み、位置を `len` 進める。`can_open` も `can_close` も偽なら積まずにテキストだけを置く
 - 処理の手順（10.2〜10.5。範囲はスタックの下限 `bottom` より上。内容の終わりでは底、ブラケットの閉じではブラケットを積んだ時点のスタックの高さ）:
   1. `bottom` より上の最も古いデリミタから、`can_close` の閉じ側を順に調べる
   2. 閉じ側について、同じ `handler`・同じ `character` の `can_open` の開き側を、閉じ側の直前から下へ、`max(bottom, openers_bottom[handler, character, closer_class(closer)])` まで探し、最初に `match(opener, closer) > 0` となったものを採る（10.2）
-  3. 一致: `used = min(match の結果, opener.len, closer.len)`。`create(ctx, used, user_data, &node)` で空のノードを作り、開き側の text ノードと閉じ側の text ノードの間の兄弟を順に `node` の子へ移し、`node` を開き側の text ノードの直後に置く。両側の `len` を `used` 減らし、間のデリミタをスタックから除く。長さ 0 になった側はスタックから除き、その text ノードを取り外して破棄する。閉じ側が残っていれば同じ閉じ側で手順 2 を続ける（10.3）
+  3. 一致: `used = min(match の結果, opener.len, closer.len)`。`create(ctx, used, user_data, &node)` で空のノードを作り（下の「create の文脈と所有」）、開き側の text ノードと閉じ側の text ノードの間の兄弟を順に `node` の子へ移し、`node` を開き側の text ノードの直後に置く。両側の `len` を `used` 減らし、間のデリミタをスタックから除く。長さ 0 になった側はスタックから除き、その text ノードを取り外して破棄する。閉じ側が残っていれば同じ閉じ側で手順 2 を続ける（10.3）
   4. 不一致: `openers_bottom[handler, character, closer_class(closer)]` を閉じ側の直前の位置に更新し（10.4）、閉じ側が `can_open` でなければスタックから除く。次の閉じ側へ進む
   5. 終わりに `bottom` より上のデリミタをすべて除く。残った文字はテキストのまま（10.5）
 - テキストの確定（15.1）: デリミタの text ノードの literal は処理の間は書き換えず、デリミタを除くときに残りの `len` で 1 回だけ `amark_node_set_literal` する（並びの長さに比例する再設定の繰り返しを避ける）
-- 線形性の契約（10.4、`inline_syntax.h` に明記）: `match` は、ある分類の閉じ側と一致しなかった開き側が、同じ分類の後続の閉じ側とも一致しないように定めること。CommonMark の強調では `closer_class = (can_open ? 3 : 0) + (original_len % 3)`、`match` は rule of 3（どちらかが両用で、長さの和が 3 の倍数かつ両方が 3 の倍数でなければ 0、それ以外は両方 2 以上なら 2、そうでなければ 1）。GFM の取り消し線では分類 0、長さが等しく 1 か 2 なら長さ、それ以外 0
+- 線形性の契約（10.4、`inline_syntax.h` に明記）: `match` は、ある分類の閉じ側と一致しなかった開き側が、同じ分類の後続の閉じ側とも一致しないように定めること。CommonMark の強調では `closer_class = (can_open ? 3 : 0) + (original_len % 3)`、`match` は rule of 3（どちらかが両用で、長さの和が 3 の倍数かつ両方が 3 の倍数でなければ 0、それ以外は両方 2 以上なら 2、そうでなければ 1）。GFM の取り消し線では `closer_class = original_len`（`AMARK_DELIMITER_CLASS_COUNT - 1` で頭打ち）、`match` は長さが等しく 1 か 2 なら長さ、それ以外 0（分類を 1 つにすると、長さ 2 の両用の閉じ側が長さ 1 の開き側と一致しなかったときに下限が上がり、`~a~~b~` の外側の組が見つからなくなる。長さごとの分類なら、ある長さの閉じ側と一致しなかった開き側は同じ長さの後続の閉じ側とも一致しない）
+- create の文脈と所有: `create` はインライン文脈の CREATE の段階で呼ぶ。有効なのは問い合わせ（`get_content`、`get_offset`、`get_block`、`get_definitions`、`get_state`、`get_extension`）だけで、出力の関数（`append_text`、`append_node`、`trim_trailing_spaces`、`advance`、`push_delimiter`、`push_bracket`、`close_bracket` など）は契約違反として記録し、解析を失敗させる。parse の中から呼ばれる場合（ブラケットの閉じ）は、段階を保存して CREATE にし、呼び出しの後で復元する。`create` が `AMARK_OK` 以外を返した場合と、`create` の中で契約違反が記録された場合は、`*node` に書かれた親を持たないノードをエンジンが破棄してそのエラーを返す（`create` が自分で破棄したノードを `*node` に残してはならない）。返したノードが `NULL`、親を持つ、または解析中の文書なら、所有を引き取らず（破棄せず）に `AMARK_ERROR_INVALID_ARGUMENT` で解析を失敗させる
 - `closer_class` の戻り値が `AMARK_DELIMITER_CLASS_COUNT` 以上なら `AMARK_DELIMITER_CLASS_COUNT - 1` に丸める
 - openers_bottom は (handler, character) の組ごとに 8 要素の配列を持つ。組は 1 回の内容の解析の中で出現順に小さな配列で管理する
 
@@ -942,12 +944,12 @@ AMARK_API amark_error_t amark_inline_context_close_bracket(amark_inline_context_
 AMARK_API void amark_inline_context_remove_bracket(amark_inline_context_t *ctx, amark_inline_bracket_t *bracket);
 AMARK_API void amark_inline_context_deactivate_brackets(amark_inline_context_t *ctx, unsigned flags);
 ```
-- `push_bracket(ctx, len, flags, &pushed)`（11.1、15.3）: `len` が 0 または残りを超える、`flags` が下位 8 ビットを超える: `AMARK_ERROR_INVALID_ARGUMENT`。保留テキストを確定し、現在位置から `len` バイト（`[` や `![`）を text ノードとして置き、位置を進める。スタックの深さが `max_bracket_depth` 未満なら `{text_node, flags, content_offset = 新しい位置, delimiter_height = デリミタスタックの高さ, index}` を積んで `*pushed = true`、上限なら積まずに `*pushed = false`（テキストとしてだけ残る）
-- `get_top_bracket`: 最も上の開き、なければ `NULL`。ハンドルはそのブラケットが除かれるまで有効
+- `push_bracket(ctx, len, flags, &pushed)`（11.1、15.3）: `len` が 0 または残りを超える、`flags` が下位 8 ビットを超える、`len` バイトがそれ自体で妥当な UTF-8 でない（多バイト文字を分ける、3.7）: `AMARK_ERROR_INVALID_ARGUMENT`（解析の失敗）。`pushed` は `NULL` でもよい。保留テキストを確定し、現在位置から `len` バイト（`[` や `![`）を text ノードとして置き、位置を進める。スタックの深さが `max_bracket_depth` 未満なら `{text_node, flags, content_offset = 新しい位置, delimiter_height = デリミタスタックの高さ, index}` を積んで `*pushed = true`、上限なら積まずに `*pushed = false`（テキストとしてだけ残る）
+- `get_top_bracket`: 最も上の開き、なければ `NULL`。ハンドルはそのブラケットが除かれるまで有効。要素は 64 個ずつの塊で確保してインライン段階の後片付けまで動かさないので、後から積んでもハンドルは変わらない（塊の数は深さの上限で抑えられる）
 - `get_flags` / `is_active` / `get_content_offset`（11.2）: 有効は「どのフラグのビット b についても `index >= watermark[b]` が成り立つ（そのビットを持つ場合）」。`content_offset` は開きの直後の内容中の位置（参照リンクのラベルの取り出し用）
-- `close_bracket(ctx, bracket, node)`（11.3）: `node` の所有は成否にかかわらず移る。`bracket` がスタックにない、`node` が親を持つ: `AMARK_ERROR_INVALID_ARGUMENT`。保留テキストを確定し、開きの text ノードの後ろの兄弟を順に `node` の子へ移し（受け入れなければ `AMARK_ERROR_INVALID_CHILD`）、`node` を開きの text ノードの位置に置いて text ノードを破棄し、`delimiter_height` より上のデリミタを `node` の子の範囲で処理し（InlineDelimiter の手順、`bottom = delimiter_height`）、開きとそれより上のブラケットをスタックから除く。閉じの文字（`]` や `](url)`）は構文が `advance` で読み飛ばしておく
-- `remove_bracket(ctx, bracket)`（11.5）: 開きとそれより上のブラケットをスタックから除く。text ノードはテキストとして残る
-- `deactivate_brackets(ctx, flags)`（11.4）: `flags` の各ビット b について `watermark[b] = 現在のスタックの深さ` とする（一定時間）。CommonMark ではリンクの閉じの後に「リンク」のフラグで呼ぶ（画像の閉じでは呼ばない）
+- `close_bracket(ctx, bracket, node)`（11.3）: `node` の所有は成否にかかわらず移る。`bracket` がスタックにない、`node` が `NULL`: `AMARK_ERROR_INVALID_ARGUMENT`。例外: `node` が親を持つか解析中の文書なら、所有を引き取らず破棄もせずに `AMARK_ERROR_INVALID_ARGUMENT`（`append_node` と同じ。いずれも解析の失敗）。この呼び出しは取り消せず、採用されなければ契約違反（InlineEngine の「進まない処理」）。保留テキストを確定し、開きの text ノードの後ろの兄弟を順に `node` の子へ移し（受け入れなければ `AMARK_ERROR_INVALID_CHILD`）、`node` を開きの text ノードの位置に置いて text ノードを破棄し、`delimiter_height` より上のデリミタを `node` の子の範囲で処理し（InlineDelimiter の手順、`bottom = delimiter_height`）、開きとそれより上のブラケットをスタックから除く。閉じの文字（`]` や `](url)`）は構文が `advance` で読み飛ばしておく
+- `remove_bracket(ctx, bracket)`（11.5）: 開きとそれより上のブラケットをスタックから除く。text ノードはテキストとして残る。`bracket` がスタックになければ契約違反（`AMARK_ERROR_INVALID_ARGUMENT` を記録して解析を失敗させる）
+- `deactivate_brackets(ctx, flags)`（11.4）: `flags` の各ビット b について `watermark[b] = 現在のスタックの深さ` とする（一定時間）。`flags` が下位 8 ビットを超えれば契約違反。スタックの高さを下げる（閉じ・取り除き・取り消し・内容の終わり）ときは各 `watermark[b]` を新しい高さまでに下げ（定数時間）、後から同じ番号に積んだ開きを無効にしない。CommonMark ではリンクの閉じの後に「リンク」のフラグで呼ぶ（画像の閉じでは呼ばない）
 - 内容の終わり（11.6）: 残ったブラケットを除く。text ノードはテキストとして残る
 
 ### 制御
@@ -1051,7 +1053,7 @@ graph TB
 
 | エラー | 返す操作と条件 |
 |---|---|
-| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数が `NULL`、オプションが 0、記述子の不正、名前の形式違反、トリガー文字の範囲外、見つからない名前の取り外し・優先順位、文脈関数の誤用 |
+| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数が `NULL`、オプションが 0、記述子の不正、名前の形式違反、トリガー文字の範囲外、見つからない名前の取り外し・優先順位、文脈関数の誤用（create の中の出力の関数を含む） |
 | `AMARK_ERROR_INVALID_STATE`（foundation のエラーコード一覧表で parser-core が追加） | 終了済み・失敗済みのパーサへの供給と終了、凍結された方言の変更、所有済みの拡張の追加 |
 | `AMARK_ERROR_ALREADY_EXISTS`（node-tree） | 方言内の名前の重複、拡張内の種別名の重複、定義テーブルの鍵の重複 |
 | `AMARK_ERROR_INVALID_CHILD`（node-tree） | 構文が開いた・作ったノードを受け入れる親がない |
@@ -1067,7 +1069,7 @@ graph TB
 
 すべて公開 API だけを使う。確保失敗は foundation の `test_allocator_*` で注入する。構文の振る舞いは `tests/support/test_syntax.c` のテスト用拡張（`test_syntax_*` 関数で作る）で確かめ、結果は `tests/support/test_tree_dump.c` の `test_tree_dump_*` 関数が作る文字列（例: `(document (paragraph (text "a\nb")))`）と比較する。
 
-テスト用拡張（`test_syntax.c`、CommonMark の規則を簡略化したもの）: `>` のコンテナ（タブの部分消費、`record_blank` 偽）、`-` の項目とリスト（1 回の開始で 2 つを open、tight の設定）、```` ``` ```` の RAW 葉（`CLOSE`）、`    ` の字下げ RAW 葉（`maybe_lazy` 判定）、`#` の LINE_DONE 見出し、`=` の段落引き取り（`first_line = 0`）、`|` の末尾 1 行の引き取りとセルの `add_inline_target`、`[x]: url` の段落の内容の処理器（定義テーブルへの登録）、`<` の `close_after_line` 付き RAW、`` ` `` のコードスパン、`\n` の改行（`trim_trailing_spaces`）、`*` の強調（rule of 3 と分類）、`~` の取り消し線（分類 0）、`[` `]` のリンク（ブラケット、無効化、定義の検索）、`!` `[` の画像、記録用の構文（呼び出し順の観測）、エラーを返す構文、契約違反をする構文、後処理（呼び出し順とエラー）、解析状態を持つ拡張（生成・後片付けの回数）。
+テスト用拡張（`test_syntax.c`、CommonMark の規則を簡略化したもの）: `>` のコンテナ（タブの部分消費、`record_blank` 偽）、`-` の項目とリスト（1 回の開始で 2 つを open、tight の設定）、```` ``` ```` の RAW 葉（`CLOSE`）、`    ` の字下げ RAW 葉（`maybe_lazy` 判定）、`#` の LINE_DONE 見出し、`=` の段落引き取り（`first_line = 0`）、`|` の末尾 1 行の引き取りとセルの `add_inline_target`、`[x]: url` の段落の内容の処理器（定義テーブルへの登録）、`<` の `close_after_line` 付き RAW、`` ` `` のコードスパン、`\n` の改行（`trim_trailing_spaces`）、`*` の強調（rule of 3 と分類）、`~` の取り消し線（長さごとの分類）、`[` `]` のリンク（ブラケット、無効化、定義の検索）、`!` `[` の画像、記録用の構文（呼び出し順の観測）、エラーを返す構文、契約違反をする構文、後処理（呼び出し順とエラー）、解析状態を持つ拡張（生成・後片付けの回数）。
 
 ### Unit Tests
 - `parser_input_test.c`: LF / CR / CR LF の混在（3.1）、行末なしの最終行（3.2）、NUL の置換（3.3）、不正な UTF-8（`C0 80`、`ED A0 80`、`F4 90 80 80`、途切れ `E3 81`、孤立 `80`）が最大部分列ごとに 1 つの U+FFFD になり解析が成功する（3.4）、先頭の BOM だけが除かれる（3.5）、出力の全文字列が `amark_utf8_validate` を通る（3.7）
@@ -1103,3 +1105,4 @@ graph TB
 ## Performance & Scalability
 - 目標: 入力長に線形（構文のコールバックが線形である限り）。メモリは入力長とノード数に比例
 - 線形性を壊しうる構文側の契約（段落の内容の処理器は内容に線形、デリミタの `match` は分類内で単調、構文は自分が読んだ分に比例する時間）を公開ヘッダに明記する
+- 深さの上限との関係: 次の手間は開いているブロックの深さ D（`max_nesting_depth` 以下）に比例する。(1) 子を持つインラインのノードを置くたびの循環の検査（node-tree 13.2）。(2) 空行で継続するブロックが D 段開いているときの空行ごとの継続判定。上限を固定すれば全体は入力長に線形で、定数は上限に比例する。上限を入力長と同程度（例: 10 万）にすると最悪で入力長の二乗になる。信頼できない入力には既定値（1000）程度の上限を使う。15.4 の 10 万段は完了（スタックをあふれさせないこと）を保証し、時間の線形性は保証しない。(1) は node-tree に循環の検査を省く内部の挿入を足せば除ける（任意の後続）
