@@ -190,3 +190,11 @@ amark_target_warnings(amark_html_hook_test)
 
 naos_add_executable(amark_html_commonmark_test SOURCES html_commonmark_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_html_commonmark_test)
+
+# commonmark
+# 規則（src/syntax/）のテストと、CommonMark 方言プリセット（src/cmark/）のテスト
+naos_add_executable(amark_syntax_rule_test SOURCES syntax_rule_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_rule_test)
+
+naos_add_executable(amark_cmark_dialect_test SOURCES cmark_dialect_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_dialect_test)

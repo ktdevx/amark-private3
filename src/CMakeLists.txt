@@ -86,3 +86,26 @@ target_sources(amark PRIVATE
     html/html_renderer.c
     html/html_context.c
 )
+
+# commonmark
+# 規則の層（src/syntax/）と CommonMark 方言プリセットの層（src/cmark/）
+target_sources(amark PRIVATE
+    syntax/syntax_thematic_break.c
+    syntax/syntax_atx_heading.c
+    syntax/syntax_setext_heading.c
+    syntax/syntax_indented_code.c
+    syntax/syntax_fenced_code.c
+    syntax/syntax_html_block.c
+    syntax/syntax_link_reference_definition.c
+    syntax/syntax_block_quote.c
+    syntax/syntax_list.c
+    syntax/syntax_backslash_escape.c
+    syntax/syntax_entity.c
+    syntax/syntax_code_span.c
+    syntax/syntax_emphasis.c
+    syntax/syntax_link.c
+    syntax/syntax_autolink.c
+    syntax/syntax_html_inline.c
+    syntax/syntax_line_break.c
+    cmark/cmark_dialect.c
+)
