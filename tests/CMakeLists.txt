@@ -198,3 +198,22 @@ amark_target_warnings(amark_syntax_rule_test)
 
 naos_add_executable(amark_cmark_dialect_test SOURCES cmark_dialect_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_cmark_dialect_test)
+
+# commonmark: 適合テストの土台
+# spec.txt（tests/data/commonmark/spec-0.31.2.txt）の例の抽出器をテスト補助ライブラリへ加え、そのテストを
+# 登録する。spec.txt のパスはコンパイル定義 AMARK_CMARK_SPEC_PATH で渡す
+set(amark_cmark_spec_path "${PROJECT_SOURCE_DIR}/tests/data/commonmark/spec-0.31.2.txt")
+target_sources(amark_test_support PRIVATE support/test_spec_examples.c)
+
+naos_add_executable(amark_test_spec_examples_test SOURCES test_spec_examples_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_test_spec_examples_test)
+target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# 適合テストの実行ファイル。全 652 例をプリセットの方言で解析し、生 HTML と危険な URL を許可した HTML と
+# 期待 HTML をバイト比較して、不一致の詳細と節ごとの一致数を報告する。現時点では CTest に登録せず
+# （add_executable で作り、手動の報告として使う）、全例の一致を CTest の合格条件にするのはタスク 6.2 である。
+# 引数で別の spec.txt のパスと --summary（不一致の詳細を省く）を渡せる
+add_executable(amark_cmark_spec_test cmark_spec_test.c)
+target_link_libraries(amark_cmark_spec_test PRIVATE Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_spec_test)
+target_compile_definitions(amark_cmark_spec_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")

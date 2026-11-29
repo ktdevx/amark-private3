@@ -18,3 +18,8 @@ indent_size = 4
 [*.{yml,yaml}]
 indent_style = space
 indent_size = 2
+
+# commonmark: 固定したテストデータ（tests/data/）は上流のバイト列のまま保つ
+[tests/data/**]
+trim_trailing_whitespace = false
+insert_final_newline = unset
