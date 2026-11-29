@@ -82,4 +82,6 @@ target_sources(amark PRIVATE
 # html-renderer
 target_sources(amark PRIVATE
     html/html_escape.c
+    html/html_standard.c
+    html/html_renderer.c
 )

@@ -172,3 +172,6 @@ amark_target_warnings(amark_test_tree_test)
 
 naos_add_executable(amark_html_escape_test SOURCES html_escape_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_html_escape_test)
+
+naos_add_executable(amark_html_render_test SOURCES html_render_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_render_test)
