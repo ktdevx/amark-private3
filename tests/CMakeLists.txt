@@ -217,3 +217,19 @@ add_executable(amark_cmark_spec_test cmark_spec_test.c)
 target_link_libraries(amark_cmark_spec_test PRIVATE Amark::amark amark_test_support)
 amark_target_warnings(amark_cmark_spec_test)
 target_compile_definitions(amark_cmark_spec_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# commonmark: データと文字のテスト
+# 共有の文字分類（src/base/unicode_class.c）と規則の層の文字の共有部品（src/syntax/syntax_chars.c）は非公開で
+# export しないため、生成物の表とともにテスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて
+# base/unicode_class.h と syntax/syntax_internal.h を include する（これらのソースは公開 API だけを呼ぶ）。
+# 生成物の先頭の記録を読む検査のため、ソースディレクトリをコンパイル定義 AMARK_SOURCE_DIR で渡す
+naos_add_executable(amark_syntax_data_test
+    SOURCES syntax_data_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_chars.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_case_fold_data.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_data_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_data_test)
+target_compile_definitions(amark_syntax_data_test PRIVATE AMARK_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

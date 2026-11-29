@@ -41,7 +41,7 @@
   - _Requirements: 8.1, 8.2, 8.3, 8.5, 8.7_
 
 - [ ] 2. データと文字
-- [ ] 2.1 Unicode の表の生成器、共有の文字分類モジュール、文字の分類を実装する
+- [x] 2.1 Unicode の表の生成器、共有の文字分類モジュール、文字の分類を実装する
   - Unicode 16.0.0 の UnicodeData.txt と CaseFolding.txt から、句読点（一般カテゴリ P と S）の範囲と Zs の表を `src/base/unicode_class_data.c` に、畳み込み（状態 C と F）の表を規則の層の専用の `src/syntax/syntax_case_fold_data.c` に、それぞれ定型ヘッダ・生成物である旨・出典の URL・版・SHA-256・Unicode License の表示付きで出力する生成器を開発用ツールとして置き、生成物をコミットする
   - markdown-renderer と共有する非公開モジュール `src/base/unicode_class.{h,c}` に `amark_unicode_is_punctuation` / `amark_unicode_is_whitespace`（ASCII は表を引かず、0x80 以上は二分探索）を実装する。`include/` に置かず export しない
   - 規則の層の共有部品 CharClass（`src/syntax/syntax_chars.c`）に ASCII 句読点の判定、内容の位置の直前・直後の文字の復号（直後は foundation の `amark_utf8_decode`、直前は `amark_utf8_decode_previous` を使い独自の後方の復号を持たない。先頭と末尾は行末として扱う）、畳み込みの二分探索を実装し、Unicode の句読点・空白は共有モジュールを呼ぶ
@@ -165,3 +165,4 @@
 - 1.2: 規則の骨組みの段階のテストの期待値（`<div>` が段落のテキストになる、プリセットの木が段落とテキストだけ）は、規則を実装するタスク（4.x〜5.x）でそれぞれ更新する。`list` 構文（start なし）の優先順位は 70 とした
 - 1.3: C2（4.7 の `> - a` / `>` / `> - b` の loose）と C3（5.2 の内容ごとの記憶）の確認のコメントは、それぞれのタスクのテストに書き加える（現状は tests/cmark_dialect_test.c の冒頭に置き場所だけ記した）
 - 1.4: 固定した spec.txt は上流のタグ 0.31.2 のもの（spec.commonmark.org の版は YAML の前書きを含まない）。適合テスト amark_cmark_spec_test は現在 CTest に登録しない素の実行ファイル（引数: spec のパス、`--summary`。終了コード 0 全一致 / 1 不一致 / 2 読み込み失敗）で、6.2 で naos_add_executable に移す。各構文のタスクは `build/bin/amark_cmark_spec_test --summary` で節ごとの一致数を報告する
+- 2.1: 非公開の部品（unicode_class、CharClass、表）のテストは amark_node_walk_test の前例に従い、非公開のソースをテスト実行ファイルへ直接コンパイルし src/ を include パスに加える。表は 0x80 以上だけを持ち（ASCII はコードで判定）、テストのために extern const の表を公開しているが、markdown-renderer などの利用者は関数だけを使う。生成物が参照する THIRD_PARTY_NOTICES.md は 2.2 で作る

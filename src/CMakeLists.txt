@@ -109,3 +109,13 @@ target_sources(amark PRIVATE
     syntax/syntax_line_break.c
     cmark/cmark_dialect.c
 )
+
+# commonmark: 非公開の共有モジュール UnicodeClass（markdown-renderer と共有）と、規則の層の文字の共有部品。
+# unicode_class_data.c と syntax_case_fold_data.c は tools/generate_unicode_tables.py の生成物（コミット済み。
+# ビルドは生成器を実行しない）。宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    base/unicode_class.c
+    base/unicode_class_data.c
+    syntax/syntax_chars.c
+    syntax/syntax_case_fold_data.c
+)

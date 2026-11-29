@@ -28,8 +28,11 @@
 #include <amark/extension.h>
 #include <amark/syntax.h>
 #include <amark/utf8.h>
+#include "base/unicode_class.h"
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* 定義テーブルの名前空間（リンク参照定義） */
 #define AMARK_SYNTAX_LINK_SPACE "link"
@@ -51,5 +54,46 @@ typedef struct amark_syntax_link_definition
     char *title;      /* 所有。url と同じく解決済み。NUL 終端。なければ空文字列 */
     size_t title_len; /* title のバイト数（NUL を含まない） */
 } amark_syntax_link_definition_t;
+
+/* ---- 文字（CharClass、src/syntax/syntax_chars.c） ----
+ * Unicode の句読点・空白の判定は base/unicode_class.h の amark_unicode_is_punctuation /
+ * amark_unicode_is_whitespace を使い、ここでは同じ意味の関数を定義しない。
+ */
+
+/* 大文字小文字の畳み込みの先の最大個数 */
+#define AMARK_SYNTAX_CASE_FOLD_MAX 3
+
+/* 畳み込みの表の 1 項目（CaseFolding.txt の状態 C と F） */
+typedef struct amark_syntax_case_fold_entry
+{
+    uint32_t from;                           /* 元のコードポイント */
+    uint32_t count;                          /* 先の個数（1〜AMARK_SYNTAX_CASE_FOLD_MAX） */
+    uint32_t to[AMARK_SYNTAX_CASE_FOLD_MAX]; /* 先のコードポイント（count 個を超える分は 0） */
+} amark_syntax_case_fold_entry_t;
+
+/* 畳み込みの表（生成物 src/syntax/syntax_case_fold_data.c）。from の昇順で重複がない */
+extern const amark_syntax_case_fold_entry_t amark_syntax_case_folds[];
+extern const size_t amark_syntax_case_fold_count;
+
+/* ASCII 句読点（!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~）なら真。0x80 以上は常に偽 */
+bool amark_syntax_is_ascii_punctuation(uint32_t c);
+
+/*
+ * text の位置 offset の直前の 1 文字を amark_utf8_decode_previous で復号して返す。offset が 0（内容の先頭）
+ * なら行末として '\n' を返す。text は妥当な UTF-8 で、offset は文字の境界かつ text.len 以下とする
+ */
+uint32_t amark_syntax_char_before(amark_slice_t text, size_t offset);
+
+/*
+ * text の位置 offset から始まる 1 文字を amark_utf8_decode で復号して返す。offset が text.len 以上
+ * （内容の末尾）なら行末として '\n' を返す。text は妥当な UTF-8 で、offset は文字の境界とする
+ */
+uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset);
+
+/*
+ * c の大文字小文字の畳み込み（状態 C と F）を folded に書き、その個数（1〜AMARK_SYNTAX_CASE_FOLD_MAX）を返す。
+ * 表になければ c 自身を folded[0] に書いて 1 を返す。表は二分探索で引く
+ */
+size_t amark_syntax_case_fold(uint32_t c, uint32_t folded[AMARK_SYNTAX_CASE_FOLD_MAX]);
 
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */
