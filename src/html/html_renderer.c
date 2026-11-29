@@ -4,8 +4,8 @@
  */
 
 /*
- * HTML レンダラの入口: 設定の初期化と検証、レンダラの生成と破棄、描画と巻き戻し、訪問関数。描画は
- * コンテキストをスタック上に用意し（確保なし）、node-tree の振り分け走査（NodeWalk）を回す。訪問関数は
+ * HTML レンダラの入口: 設定の初期化と検証、レンダラの生成と破棄、フックの登録、描画と巻き戻し、訪問関数。
+ * 描画はコンテキストをスタック上に用意し（確保なし）、node-tree の振り分け走査（NodeWalk）を回す。訪問関数は
  * 走査が表から引いたフックがあればフックを、なければ組み込みの出力を呼ぶ。描画が失敗したら出力先を
  * 開始時の長さへ戻す。木は const で受け取り変更しない。可変のグローバル状態を持たない。
  */
@@ -89,6 +89,21 @@ void amark_html_renderer_destroy(amark_html_renderer_t *renderer)
 
     amark_node_walk_table_deinit(&renderer->hooks);
     amark_free(renderer);
+}
+
+/*
+ * フックの登録: 振り分け走査の表に、汎用の関数ポインタ型へ変換して保持する（型変換の 1 か所目。2 か所目は
+ * 訪問関数での呼び出し）。置き換え・解除（render == NULL）・確保失敗で表を変えないことは表の操作が保証する
+ */
+amark_error_t amark_html_renderer_set_hook(amark_html_renderer_t *renderer, const amark_node_kind_t *kind,
+                                           amark_html_render_fn_t render, void *user_data)
+{
+    if ((renderer == NULL) || (kind == NULL))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    return amark_node_walk_table_set(&renderer->hooks, kind, (amark_node_walk_hook_fn_t)render, user_data);
 }
 
 /* 訪問関数: フックがあればフックを（元の型へ戻して）、なければ組み込みの出力を呼ぶ */

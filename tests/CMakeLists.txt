@@ -184,3 +184,6 @@ amark_target_warnings(amark_html_inline_test)
 
 naos_add_executable(amark_html_options_test SOURCES html_options_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_html_options_test)
+
+naos_add_executable(amark_html_hook_test SOURCES html_hook_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_hook_test)

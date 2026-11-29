@@ -7,7 +7,8 @@
  * HTML レンダラの非公開の共有定義。レンダラとコンテキストの構造体と、html の .c が互いに呼ぶ内部関数を
  * 宣言する。宣言に AMARK_API を付けず、動的ライブラリから export しない。公開ヘッダから include しない。
  *
- * 依存の向き: html_standard.c は html_context.c に依存しない。html_renderer.c は html_standard.c を呼ぶ。
+ * 依存の向き: html_standard.c は html_context.c に依存しない。html_renderer.c と html_context.c は
+ * html_standard.c を呼ぶ。
  */
 #ifndef AMARK_HTML_HTML_INTERNAL_H
 #define AMARK_HTML_HTML_INTERNAL_H
