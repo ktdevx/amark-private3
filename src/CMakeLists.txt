@@ -65,4 +65,5 @@ target_sources(amark PRIVATE
 # parser-core
 target_sources(amark PRIVATE
     parser/extension.c
+    parser/dialect.c
 )

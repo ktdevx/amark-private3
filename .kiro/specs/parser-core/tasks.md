@@ -36,7 +36,7 @@
   - 完了状態: 拡張のテストで生成と種別の取得、各検証エラー、種別名の重複（拡張内・標準名）、トリガー文字の境界、attachment の置換・削除・後片付けの回数が確認され、失敗注入の網羅パターンで各失敗が何も残さず、破棄後に生存ブロック数が 0 になる
   - _Requirements: 9.7, 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 16.2, 16.4, 16.5_
 
-- [ ] 2.2 方言の組み立て・衝突検査・優先順位・凍結を実装する
+- [x] 2.2 方言の組み立て・衝突検査・優先順位・凍結を実装する
   - 拡張の追加（所有の移転、二重所有の拒否、拡張名・部品名（分類をまたいで 1 つの名前空間）・種別名の衝突で状態不変、拡張名と部品名の同名は許す）、名前による取り外しと破棄、拡張と種別（標準を含む）の検索、拡張の列挙を実装する
   - 優先順位の上書きと、凍結時に各分類を「実効優先順位の昇順・同順位は追加順・拡張内は配列順」に安定ソートした呼び出し表（開始判定の配列、トリガー文字ごとの構文一覧、処理器と後処理の配列）を作る
   - 凍結後の追加・取り外し・優先順位の変更を不正な状態のエラーで拒否する
@@ -163,3 +163,4 @@
 - 1.2: 公開ヘッダの getter は NULL 引数で「無い値」（空のスライス、0、NULL、false）を返すと文書化した（node.h の慣例）。実装タスクはヘッダのコメントどおりに振る舞わせ、find 系（`amark_dialect_find_extension` など）にも同じ規則を書き足す
 - 1.3: 木の比較は `char *d = test_tree_dump_create(doc); NAOS_REQUIRE_NOT_NULL(d); NAOS_CHECK_STR_EQ(expected, d); test_tree_dump_free(d);`。ダンプ形式は `tests/support/test_tree_dump.h` に記載（空の info / title は省略、順序付きリストは `ordered start=N`）。テスト実行ファイル `amark_test_tree_dump_test` が設計の 12 個に加わり 13 個になる
 - 2.1: `src/parser/parser_internal.h` の `struct amark_extension` が記述子の配列のコピー（ブロック・インライン・処理器・後処理）と個数、`state_create` / `state_destroy` / `user_data`、`owner` を持つ。方言（2.2）とパーサ（6.1）はアクセサを足さずにこれを直接読む。種別がなければ `registry` は NULL。方言に所有された拡張の destroy が何もしないことのテストは 2.2 の dialect_test.c で行う。ノードの生成は `amark_node_create_with_kind`
+- 2.2: 凍結後の呼び出し表は `struct amark_dialect` の `amark_dialect_entry_t` 配列（部品の共用体と `extension_index`）。バイト c のインライン構文は `inline_entries[inline_offsets[c] .. inline_offsets[c+1])`。開始判定の配列には `start` が NULL でないブロック構文だけが入る（NULL の構文は他の構文からだけ開かれる）。試行順の観測は 4.2 / 5.1 のテストで行う

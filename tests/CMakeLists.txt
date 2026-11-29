@@ -129,3 +129,6 @@ amark_target_warnings(amark_test_tree_dump_test)
 
 naos_add_executable(amark_extension_test SOURCES extension_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_extension_test)
+
+naos_add_executable(amark_dialect_test SOURCES dialect_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_dialect_test)
