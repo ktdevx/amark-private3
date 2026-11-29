@@ -277,6 +277,226 @@ static amark_error_t html_standard_paragraph(amark_html_context_t *ctx, const am
     return HTML_CR_WRITE_LITERAL(ctx, "<p>");
 }
 
+amark_error_t amark_html_standard_write_url(amark_html_context_t *ctx, amark_slice_t url)
+{
+    if (!ctx->opts->allow_dangerous_urls && amark_html_url_is_dangerous(url))
+    {
+        return AMARK_OK;
+    }
+
+    return amark_html_escape_url(ctx->out, url);
+}
+
+/* soft break: NEWLINE で \n、SPACE で空白、HARDBREAK で <br />\n */
+static amark_error_t html_standard_soft_break(amark_html_context_t *ctx)
+{
+    switch (ctx->opts->softbreak)
+    {
+    case AMARK_HTML_SOFTBREAK_SPACE:
+        return amark_buffer_append_char(ctx->out, ' ');
+
+    case AMARK_HTML_SOFTBREAK_HARDBREAK:
+        return HTML_WRITE_LITERAL(ctx, "<br />\n");
+
+    case AMARK_HTML_SOFTBREAK_NEWLINE:
+    default:
+        return amark_buffer_append_char(ctx->out, '\n');
+    }
+}
+
+/* code span: <code>、esc(literal)、</code> */
+static amark_error_t html_standard_code(amark_html_context_t *ctx, const amark_node_t *node)
+{
+    amark_error_t error = HTML_WRITE_LITERAL(ctx, "<code>");
+
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_escape(ctx->out, amark_node_get_literal(node));
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return HTML_WRITE_LITERAL(ctx, "</code>");
+}
+
+/* html inline: 生 HTML の許可で literal そのまま、そうでなければ省略の注記 */
+static amark_error_t html_standard_html_inline(amark_html_context_t *ctx, const amark_node_t *node)
+{
+    if (ctx->opts->allow_raw_html)
+    {
+        return amark_buffer_append_slice(ctx->out, amark_node_get_literal(node));
+    }
+
+    return HTML_WRITE_LITERAL(ctx, "<!-- raw HTML omitted -->");
+}
+
+/* タイトルが空でなければ ` title="`、esc(title)、`"` を出す */
+static amark_error_t html_standard_title(amark_html_context_t *ctx, const amark_node_t *node)
+{
+    amark_slice_t title = amark_node_get_title(node);
+    amark_error_t error;
+
+    if (title.len == 0)
+    {
+        return AMARK_OK;
+    }
+
+    error = HTML_WRITE_LITERAL(ctx, " title=\"");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_escape(ctx->out, title);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return amark_buffer_append_char(ctx->out, '"');
+}
+
+/* link: ENTER で <a href="url(url)"（タイトルがあれば title 属性）>、EXIT で </a> */
+static amark_error_t html_standard_link(amark_html_context_t *ctx, const amark_node_t *node,
+                                        amark_node_iter_event_t event)
+{
+    amark_error_t error;
+
+    if (event == AMARK_NODE_ITER_EXIT)
+    {
+        return HTML_WRITE_LITERAL(ctx, "</a>");
+    }
+
+    error = HTML_WRITE_LITERAL(ctx, "<a href=\"");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_standard_write_url(ctx, amark_node_get_url(node));
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_buffer_append_char(ctx->out, '"');
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = html_standard_title(ctx, node);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return amark_buffer_append_char(ctx->out, '>');
+}
+
+/*
+ * alt 平坦化: image を起点にした内側のイテレータで子孫の各 ENTER を見て、text・code・html_inline の
+ * literal をエスケープし、soft break・line break を空白にする。他の種別（強調、リンク、入れ子の画像、
+ * 拡張種別）は何も出さない。フック表は引かない。イテレータは確保せず、木を変更しない（node_iter の
+ * 引数の型に合わせて const を外すのは反復のためだけ）
+ */
+static amark_error_t html_standard_alt(amark_html_context_t *ctx, const amark_node_t *image)
+{
+    amark_node_iter_t iter;
+    amark_node_iter_event_t event;
+    amark_error_t error = AMARK_OK;
+
+    amark_node_iter_init(&iter, (amark_node_t *)image);
+
+    while ((error == AMARK_OK) && ((event = amark_node_iter_next(&iter)) != AMARK_NODE_ITER_DONE))
+    {
+        const amark_node_t *node = amark_node_iter_get_node(&iter);
+
+        if (event != AMARK_NODE_ITER_ENTER)
+        {
+            continue;
+        }
+
+        switch (amark_node_get_type(node))
+        {
+        case AMARK_NODE_TEXT:
+        case AMARK_NODE_CODE:
+        case AMARK_NODE_HTML_INLINE:
+            error = amark_html_escape(ctx->out, amark_node_get_literal(node));
+            break;
+
+        case AMARK_NODE_SOFT_BREAK:
+        case AMARK_NODE_LINE_BREAK:
+            error = amark_buffer_append_char(ctx->out, ' ');
+            break;
+
+        default:
+            break;
+        }
+    }
+
+    return error;
+}
+
+/*
+ * image: ENTER で <img src="url(url)" alt="alt 平坦化"（タイトルがあれば title 属性） />、外側の走査に
+ * 子の省略を要求する。EXIT では何も出さない
+ */
+static amark_error_t html_standard_image(amark_html_context_t *ctx, const amark_node_t *node,
+                                         amark_node_iter_event_t event)
+{
+    amark_error_t error;
+
+    if (event == AMARK_NODE_ITER_EXIT)
+    {
+        return AMARK_OK;
+    }
+
+    amark_node_walk_skip_children(ctx->walk);
+
+    error = HTML_WRITE_LITERAL(ctx, "<img src=\"");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_standard_write_url(ctx, amark_node_get_url(node));
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = HTML_WRITE_LITERAL(ctx, "\" alt=\"");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = html_standard_alt(ctx, node);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_buffer_append_char(ctx->out, '"');
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = html_standard_title(ctx, node);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return HTML_WRITE_LITERAL(ctx, " />");
+}
+
 amark_error_t amark_html_standard_render(amark_html_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -310,6 +530,31 @@ amark_error_t amark_html_standard_render(amark_html_context_t *ctx)
 
     case AMARK_NODE_TEXT:
         return amark_html_escape(ctx->out, amark_node_get_literal(node));
+
+    case AMARK_NODE_SOFT_BREAK:
+        return html_standard_soft_break(ctx);
+
+    case AMARK_NODE_LINE_BREAK:
+        return HTML_WRITE_LITERAL(ctx, "<br />\n");
+
+    case AMARK_NODE_CODE:
+        return html_standard_code(ctx, node);
+
+    case AMARK_NODE_HTML_INLINE:
+        return html_standard_html_inline(ctx, node);
+
+    case AMARK_NODE_EMPHASIS:
+        return (event == AMARK_NODE_ITER_EXIT) ? HTML_WRITE_LITERAL(ctx, "</em>") : HTML_WRITE_LITERAL(ctx, "<em>");
+
+    case AMARK_NODE_STRONG:
+        return (event == AMARK_NODE_ITER_EXIT) ? HTML_WRITE_LITERAL(ctx, "</strong>")
+                                               : HTML_WRITE_LITERAL(ctx, "<strong>");
+
+    case AMARK_NODE_LINK:
+        return html_standard_link(ctx, node, event);
+
+    case AMARK_NODE_IMAGE:
+        return html_standard_image(ctx, node, event);
 
     case AMARK_NODE_DOCUMENT:
     case AMARK_NODE_EXTENSION:

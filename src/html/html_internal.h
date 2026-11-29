@@ -15,6 +15,7 @@
 #include <amark/buffer.h>
 #include <amark/error.h>
 #include <amark/html.h>
+#include <amark/slice.h>
 
 #include "tree/node_walk.h"
 
@@ -51,5 +52,11 @@ amark_error_t amark_html_standard_render(amark_html_context_t *ctx);
  * 1 つ出力する。描画前からあった内容は見ない（html_standard.c）
  */
 amark_error_t amark_html_standard_newline(amark_html_context_t *ctx);
+
+/*
+ * 安全性の設定を適用した URL 出力（url(x)）: 危険な URL の出力が許可されておらず url が危険なら何も
+ * 出さない（属性値は空）。それ以外は URL として符号化して出力する（html_standard.c）
+ */
+amark_error_t amark_html_standard_write_url(amark_html_context_t *ctx, amark_slice_t url);
 
 #endif /* AMARK_HTML_HTML_INTERNAL_H */
