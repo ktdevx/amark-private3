@@ -8,6 +8,13 @@
  * 表の順に含み凍結されていないこと、後から自作の拡張を追加できること、規則の拡張名での取り外しによる
  * 部分集合、プリセットと規則の生成関数で同じ規則を並べた方言の解析結果が同一であること、生成の途中の
  * 失敗で作りかけの方言と拡張が残らず出力先が変わらないことを確かめる。
+ *
+ * parser-core に適用済みの契約（commonmark の設計の Cross-Spec Change Note）に依存する振る舞いの確認:
+ * - C1（寿命の義務の限定）: 本ファイルの standard_kind_document_outlives_dialect_and_parser で確かめる。
+ * - C2（空行は継続判定と開始判定の後の行の残りがスペースとタブだけの行）: リストの規則のテスト
+ *   （タスク 4.7）の `> - a` / `>` / `> - b` が loose になることの確認で確かめる。
+ * - C3（インライン対象は 1 つずつ最後まで解析され、対象ごとに get_block のノードが異なる）: インラインの
+ *   テスト（タスク 5.2）の内容ごとの記憶の初期化の確認で確かめる。
  */
 #include <amark/cmark.h>
 #include <amark/dialect.h>
@@ -15,6 +22,7 @@
 #include <amark/extension.h>
 #include <amark/memory.h>
 #include <amark/node.h>
+#include <amark/node_iter.h>
 #include <amark/parser.h>
 #include <amark/slice.h>
 #include <amark/syntax.h>
@@ -284,6 +292,59 @@ NAOS_TEST(preset_equals_dialect_built_from_rules)
     amark_dialect_destroy(manual);
 }
 
+/* ---- 文書の寿命（parser-core の C1） ---- */
+
+NAOS_TEST(standard_kind_document_outlives_dialect_and_parser)
+{
+    static const char input[] = "# h\n\n- a\n- b\n\n> q *e* `c` [l](u) <a> &amp; \\* x  \ny\n";
+    amark_dialect_t *dialect = NULL;
+    amark_parser_t *parser = NULL;
+    amark_node_t *doc = NULL;
+    amark_node_iter_t iter;
+    amark_node_iter_event_t event;
+    char *before;
+    char *after;
+    size_t enters = 0;
+
+    /* プリセットの方言で文書を作り、破棄前のダンプを取る */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, LIT(input)));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_finish(parser, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    before = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(before);
+
+    /* パーサと方言（とその規則の拡張）を先に破棄する */
+    amark_parser_destroy(parser);
+    amark_dialect_destroy(dialect);
+
+    /* 文書は標準種別のノードだけからなり、破棄の後も走査できて内容が変わらない */
+    amark_node_iter_init(&iter, doc);
+
+    while ((event = amark_node_iter_next(&iter)) != AMARK_NODE_ITER_DONE)
+    {
+        if (event == AMARK_NODE_ITER_ENTER)
+        {
+            amark_node_type_t type = amark_node_get_type(amark_node_iter_get_node(&iter));
+
+            NAOS_CHECK_TRUE((type != AMARK_NODE_NONE) && (type != AMARK_NODE_EXTENSION));
+            enters++;
+        }
+    }
+
+    NAOS_CHECK_UINT_GT(enters, 1u);
+    after = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(after);
+    NAOS_CHECK_STR_EQ(before, after);
+    test_tree_dump_free(before);
+    test_tree_dump_free(after);
+
+    /* 文書だけを解放すれば生存ブロックは残らない */
+    amark_node_destroy(doc);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
 /* ---- 途中の失敗（2.4） ---- */
 
 NAOS_TEST(dialect_create_failure_releases_everything)
@@ -333,6 +394,7 @@ NAOS_SUITE(dialect,
     NAOS_ADD_TEST(rules_can_be_removed_by_name),
     NAOS_ADD_TEST(all_rules_can_be_removed),
     NAOS_ADD_TEST(preset_equals_dialect_built_from_rules),
+    NAOS_ADD_TEST(standard_kind_document_outlives_dialect_and_parser),
     NAOS_ADD_TEST(dialect_create_failure_releases_everything)
 )
 
