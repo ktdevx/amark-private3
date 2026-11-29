@@ -115,6 +115,24 @@
  *   処理器のデリミタとして積む。create は "bn(<番号>) " を記録し、長さ 1 では解析中のブロック（親を持つ）を、
  *   長さ 2 では解析中の文書を AMARK_OK で返し、長さ 3 以上では新しい emphasis を *node に書いて
  *   AMARK_ERROR_INVALID_STATE を返す
+ * - TEST_INLINE_LINK_OPEN（"["、link_open）: リンク相当の開き。"[" を TEST_BRACKET_LINK のフラグで push_bracket する
+ * - TEST_INLINE_IMAGE_OPEN（"!"、image_open）: 画像相当の開き。"![" を TEST_BRACKET_IMAGE のフラグで push_bracket
+ *   する（次が "[" でなければ処理しない）
+ * - TEST_INLINE_LINK_CLOSE（"]"、link_close）: リンクと画像の閉じ。最も上の開きがなければ処理しない。無効なら
+ *   remove_bracket で取り除いて "]" をテキストにする。有効なら、後ろの "(<URL>)"（URL は空白と ")" を含まない）
+ *   か、開きの直後の位置（get_content_offset）から "]" までのラベルを名前空間 "test_ref" の定義テーブルで
+ *   探した値（"lb(<ラベル>) " を記録する。64 バイトを超えるラベルは探さない）を URL にして、開きのフラグが
+ *   TEST_BRACKET_IMAGE なら image、そうでなければ link で close_bracket し、link の後で TEST_BRACKET_LINK の
+ *   開きを無効にする。どちらもなければ remove_bracket で取り除いて処理しなかったと答える（"]" はテキスト）
+ * - TEST_INLINE_PUSH_DECLINE（"{"、push_decline）: "{" を push_bracket してから処理しなかったと答える
+ *   （取り消しの確認用）。"pd(<o / x>,<pushed の 1 / 0>) " を記録する
+ * - TEST_INLINE_CLOSE_DECLINE（"}"、close_decline）: 契約違反。最も上の開きを emphasis で close_bracket してから
+ *   位置を進めずに処理しなかったと答える。"cd(<o / x>) " を記録する（開きがなければ処理しない）
+ * - TEST_INLINE_BAD_BRACKET（"|"、bad_bracket）: 契約違反。"|r" は NULL の開きで remove_bracket、"|d" は範囲外の
+ *   フラグで deactivate_brackets を呼んで 2 バイト進める（"br " / "bz " を記録）。それ以外は、長さ 0、残りを
+ *   超える長さ、範囲外のフラグで push_bracket、NULL の開きと新しい emphasis で close_bracket、親を持つノード
+ *   （解析中のブロック）で close_bracket を呼び、1 バイト進めて、次のバイトが非 ASCII ならその 1 バイトで
+ *   push_bracket を呼び（そうでなければ "-"）、"bb(<6 文字>) " と記録する。いずれも失敗を無視して処理したと答える
  * strikethrough と wave の種別は test_syntax_add_delimiter_extension が作る拡張に属し、取り消し線相当と波線相当は
  * その拡張を含む方言でだけノードを作れる。各インライン構文の parse の呼び出し回数を
  * test_syntax_inline_call_count で、テスト用のデリミタ処理器の match の呼び出し回数を
@@ -233,8 +251,18 @@ typedef enum test_inline_syntax_id
     TEST_INLINE_BAD_DELIM,
     TEST_INLINE_BAD_CREATE,
     TEST_INLINE_BAD_NODE_CREATE,
+    TEST_INLINE_LINK_OPEN,
+    TEST_INLINE_IMAGE_OPEN,
+    TEST_INLINE_LINK_CLOSE,
+    TEST_INLINE_PUSH_DECLINE,
+    TEST_INLINE_CLOSE_DECLINE,
+    TEST_INLINE_BAD_BRACKET,
     TEST_INLINE_SYNTAX_COUNT
 } test_inline_syntax_id_t;
+
+/* テスト用のブラケットのフラグ（リンク相当の開きと画像相当の開き） */
+#define TEST_BRACKET_LINK 1u
+#define TEST_BRACKET_IMAGE 2u
 
 /* 記録を空にしてからのインライン構文の parse の呼び出し回数（test_syntax_log_reset で 0 にする） */
 size_t test_syntax_inline_call_count(void);

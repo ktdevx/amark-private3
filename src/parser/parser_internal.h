@@ -654,6 +654,26 @@ typedef struct amark_inline_delimiter_group
     size_t bottom[AMARK_DELIMITER_CLASS_COUNT];
 } amark_inline_delimiter_group_t;
 
+/* ブラケットスタックの要素を確保する単位（要素の数）。要素は塊ごとに確保し、移動しない */
+#define AMARK_INLINE_BRACKET_CHUNK 64u
+
+/*
+ * ブラケットスタックの 1 要素（inline_bracket.c）。公開の amark_inline_bracket_t の実体で、ハンドルは要素の
+ * アドレス。要素は塊（AMARK_INLINE_BRACKET_CHUNK 個）ごとに確保してインライン段階の後片付けまで動かさない
+ * ので、後から積んでもハンドルは変わらない。text は開きを置いた text ノード（解析中の木が所有し、閉じるまで
+ * 追加先の直下にある）、index はスタックの中の位置（0 が底）、delimiter_height は積んだ時点のデリミタ
+ * スタックの高さ（閉じでその上のデリミタを処理する）
+ */
+struct amark_inline_bracket
+{
+    const amark_inline_engine_t *engine;
+    amark_node_t *text;
+    unsigned flags;
+    size_t content_offset;
+    size_t delimiter_height;
+    size_t index;
+};
+
 /*
  * インライン段階（inline_engine.c）。インライン対象を 1 つずつ解析する（パーサが文書順に渡す）。
  * 1 つの対象の解析は、内容を先頭から読み、トリガー表に構文の一覧がないバイトの連続を保留テキストへ
@@ -695,6 +715,8 @@ struct amark_inline_engine
     amark_node_t *call_base; /* 最初の確定で作った、呼び出し前の保留テキストの非空白部分の text ノード */
     bool call_flushed; /* 呼び出しの間に確定したか */
     size_t call_delimiter_count; /* 呼び出し前のデリミタスタックの高さ（取り消しで積んだ分を除く） */
+    size_t call_bracket_low; /* 呼び出しの間のブラケットスタックの高さの最小値（取り消しでここまで戻す） */
+    bool call_closed_bracket; /* 呼び出しの間にブラケットを閉じたか（閉じは取り消せない） */
 
     /*
      * デリミタスタック（inline_delimiter.c）。処理の外では delimiters[0, delimiter_count) がすべて生きている
@@ -709,6 +731,19 @@ struct amark_inline_engine
     size_t process_stamp; /* デリミタ処理の回数（組の下限の遅延した初期化用） */
 
     /*
+     * ブラケットスタック（inline_bracket.c）。i 番目の要素は bracket_chunks[i / AMARK_INLINE_BRACKET_CHUNK] の
+     * i % AMARK_INLINE_BRACKET_CHUNK 番目で、[0, bracket_count) がスタック。bracket_watermarks[b] より下の
+     * 番号の要素は、フラグのビット b を持てば無効（11.4）。高さを下げるときに水位線も高さまで下げるので、
+     * 水位線は常にスタックの高さ以下で、後から積んだ要素は無効にならない
+     */
+    size_t max_bracket_depth; /* ブラケットスタックの深さの上限（解析オプション、15.3） */
+    amark_inline_bracket_t **bracket_chunks;
+    size_t bracket_chunk_count; /* 確保済みの塊の数 */
+    size_t bracket_chunk_cap;   /* bracket_chunks の容量 */
+    size_t bracket_count;
+    size_t bracket_watermarks[AMARK_BRACKET_FLAG_BITS];
+
+    /*
      * 文脈関数の失敗（契約違反、確保の失敗など）の最初のエラー。コールバックがそのエラーを無視して
      * AMARK_OK を返しても、エンジンはコールバックの後でこれを解析の結果とする
      */
@@ -717,10 +752,12 @@ struct amark_inline_engine
 
 /*
  * engine を確保なしに初期化する。dialect は凍結済み、definitions はこの解析の定義テーブル、document は
- * 解析中の文書（いずれも所有しない）。失敗しない
+ * 解析中の文書（いずれも所有しない）、max_bracket_depth はブラケットスタックの深さの上限（1 以上）。
+ * 失敗しない
  */
 void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect_t *dialect,
-                              amark_definition_table_t *definitions, const amark_node_t *document);
+                              amark_definition_table_t *definitions, const amark_node_t *document,
+                              size_t max_bracket_depth);
 
 /*
  * インライン対象のノード target に、その内容 content（妥当な UTF-8）を解析した結果を子として追加する。
@@ -742,6 +779,9 @@ amark_error_t amark_inline_engine_flush(amark_inline_engine_t *engine);
 /* 文脈関数の失敗 err を記録する（最初の 1 つだけを保つ）。コールバックの外なら記録しない */
 void amark_inline_engine_record_error(amark_inline_engine_t *engine, amark_error_t err);
 
+/* コールバックの中なら、文脈 ctx のインライン段階を返す（inline_engine.c）。それ以外（NULL の文脈を含む）は NULL */
+amark_inline_engine_t *amark_inline_context_engine(const amark_inline_context_t *ctx);
+
 /*
  * 出力の文脈関数が使えるとき（parse の中）だけ、文脈 ctx のインライン段階を返す（inline_engine.c）。
  * デリミタ処理器の create の中なら契約違反を記録して NULL、コールバックの外と NULL の文脈も NULL
@@ -761,6 +801,19 @@ amark_error_t amark_inline_delimiters_process(amark_inline_engine_t *engine, siz
 
 /* デリミタスタックと組の領域を解放する（inline_delimiter.c） */
 void amark_inline_delimiters_deinit(amark_inline_engine_t *engine);
+
+/* ブラケットスタックを空にし、水位線を 0 にする（inline_bracket.c。領域は保つ）。対象の解析の始めに呼ぶ */
+void amark_inline_brackets_reset(amark_inline_engine_t *engine);
+
+/*
+ * ブラケットスタックの高さを height にする（inline_bracket.c）。height が今の高さ以上なら何もしない。
+ * 水位線を height までに下げ、呼び出しの間の高さの最小値 call_bracket_low を更新する（定数時間）。
+ * 除いた開きの text ノードはテキストとして残る（11.5、11.6）
+ */
+void amark_inline_brackets_pop(amark_inline_engine_t *engine, size_t height);
+
+/* ブラケットスタックの領域を解放する（inline_bracket.c） */
+void amark_inline_brackets_deinit(amark_inline_engine_t *engine);
 
 /* パーサの状態（parser.c）。図「パーサの状態」の Ready / Finished / Failed */
 typedef enum amark_parser_state

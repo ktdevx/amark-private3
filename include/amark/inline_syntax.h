@@ -72,7 +72,13 @@ AMARK_BEGIN_DECLS
  * スペースも戻る）、位置は呼び出し前に戻って次の構文が試される。AMARK_OK 以外を返すと解析はそのエラーで
  * 失敗する。進まない呼び出しでノードを追加すると、確定のために、呼び出し前の保留テキストの末尾の
  * スペースの長さに比例する手間がかかる。スペースをトリガーにする構文は、処理すると決めてからノードを
- * 追加すること（そうしないと、連続するスペースに対して二乗になりうる）
+ * 追加すること（そうしないと、連続するスペースに対して二乗になりうる）。
+ * ブラケットとの関係: 処理しなかったと扱われた呼び出しで積んだデリミタとブラケットの開きは取り消される。
+ * amark_inline_context_remove_bracket と amark_inline_context_deactivate_brackets の効果は取り消されない
+ * （例: 一致しない閉じで開きを取り除いてから処理しなかったと答えると、開きは除かれたまま閉じの文字が
+ * テキストになる）。amark_inline_context_close_bracket は木を組み替えて取り消せないので、それを呼んだ
+ * 呼び出しは、handled を真にして位置を進めなければならない。そうしなければ契約違反として解析は
+ * AMARK_ERROR_INVALID_ARGUMENT で失敗する
  */
 typedef amark_error_t (*amark_inline_parse_fn_t)(amark_inline_context_t *ctx, void *user_data, bool *handled);
 
@@ -178,9 +184,11 @@ AMARK_API amark_error_t amark_inline_context_push_delimiter(amark_inline_context
 
 /*
  * 現在の位置から len バイト（"[" や "![" など）をブラケットの開きとして積む。len が 0 または残りを
- * 超える、flags が下位 AMARK_BRACKET_FLAG_BITS ビットを超える場合は AMARK_ERROR_INVALID_ARGUMENT。
+ * 超える、flags が下位 AMARK_BRACKET_FLAG_BITS ビットを超える、len バイトがそれ自体で妥当な UTF-8 でない
+ * （多バイト文字を分ける）場合は AMARK_ERROR_INVALID_ARGUMENT で、解析を失敗させる。
  * 保留テキストを確定し、len バイトを text ノードとして置き、位置を進める。スタックの深さが解析
- * オプションの上限未満なら積んで *pushed = true、上限なら積まずに *pushed = false（テキストとして残る）
+ * オプションの上限未満なら積んで *pushed = true、上限なら積まずに *pushed = false（テキストとして残る）。
+ * pushed は NULL でもよい
  */
 AMARK_API amark_error_t amark_inline_context_push_bracket(amark_inline_context_t *ctx, size_t len, unsigned flags,
                                                           bool *pushed);
@@ -201,19 +209,29 @@ AMARK_API bool amark_inline_bracket_is_active(const amark_inline_bracket_t *brac
 AMARK_API size_t amark_inline_bracket_get_content_offset(const amark_inline_bracket_t *bracket);
 
 /*
- * 開き bracket を閉じ、その後ろの兄弟を node の子へ移して、node を開きの位置に置く。node の所有は
- * 成否にかかわらずエンジンに移る。bracket がスタックにない、node が親を持つ場合は
- * AMARK_ERROR_INVALID_ARGUMENT、node が子を受け入れなければ AMARK_ERROR_INVALID_CHILD。開きより上の
- * デリミタを node の子の範囲で処理し、開きとそれより上のブラケットをスタックから除く。閉じの文字
- * （"]" や "](url)"）は構文が amark_inline_context_advance で読み飛ばしておく
+ * 開き bracket を閉じ、その後ろの兄弟を node の子へ移して、node を開きの位置に置く（開きの text ノードは
+ * 破棄される）。node の所有は成否にかかわらずエンジンに移る。bracket がスタックにない、node が NULL の場合は
+ * AMARK_ERROR_INVALID_ARGUMENT、node が子を受け入れなければ AMARK_ERROR_INVALID_CHILD。例外として、node が
+ * 既に親を持つ、または解析中の文書である場合は、所有を引き取らず（破棄せず）に AMARK_ERROR_INVALID_ARGUMENT を
+ * 返す。これらのエラーは解析を失敗させる。開きより上のデリミタを node の子の範囲で処理し（処理器のエラーも
+ * 返す）、開きとそれより上のブラケットをスタックから除く。閉じの文字（"]" や "](url)"）は構文が
+ * amark_inline_context_advance で読み飛ばしておく。閉じは取り消せないので、これを呼んだ parse は処理したと
+ * 答えて位置を進めること（amark_inline_parse_fn_t を参照）
  */
 AMARK_API amark_error_t amark_inline_context_close_bracket(amark_inline_context_t *ctx, amark_inline_bracket_t *bracket,
                                                            amark_node_t *node);
 
-/* 開き bracket とそれより上のブラケットをスタックから除く。開きの text ノードはテキストとして残る */
+/*
+ * 開き bracket とそれより上のブラケットをスタックから除く。開きの text ノードはテキストとして残る。
+ * bracket がスタックにない場合は契約違反として解析を失敗させる（AMARK_ERROR_INVALID_ARGUMENT）
+ */
 AMARK_API void amark_inline_context_remove_bracket(amark_inline_context_t *ctx, amark_inline_bracket_t *bracket);
 
-/* 現在スタックにある開きのうち、flags のいずれかのビットを持つものを無効にする（一定時間） */
+/*
+ * 現在スタックにある開きのうち、flags のいずれかのビットを持つものを無効にする（スタックの深さによらない
+ * 時間）。後から積む開きは無効にならない。flags が下位 AMARK_BRACKET_FLAG_BITS ビットを超える場合は
+ * 契約違反として解析を失敗させる（AMARK_ERROR_INVALID_ARGUMENT）
+ */
 AMARK_API void amark_inline_context_deactivate_brackets(amark_inline_context_t *ctx, unsigned flags);
 
 AMARK_END_DECLS

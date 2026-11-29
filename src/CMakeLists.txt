@@ -75,5 +75,6 @@ target_sources(amark PRIVATE
     parser/block_engine.c
     parser/inline_engine.c
     parser/inline_delimiter.c
+    parser/inline_bracket.c
     parser/parser.c
 )

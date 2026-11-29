@@ -153,3 +153,6 @@ amark_target_warnings(amark_inline_syntax_test)
 
 naos_add_executable(amark_inline_delimiter_test SOURCES inline_delimiter_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_inline_delimiter_test)
+
+naos_add_executable(amark_inline_bracket_test SOURCES inline_bracket_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_inline_bracket_test)

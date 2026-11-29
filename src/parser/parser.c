@@ -63,7 +63,8 @@ static amark_error_t amark_parser_begin(amark_parser_t *parser)
     parser->generation++;
     amark_definition_table_init(&parser->definitions, amark_parser_definition_seed(parser));
     parser->blocks.definitions = &parser->definitions;
-    amark_inline_engine_init(&parser->inlines, parser->dialect, &parser->definitions, document);
+    amark_inline_engine_init(&parser->inlines, parser->dialect, &parser->definitions, document,
+                             parser->options.max_bracket_depth);
     parser->document = document;
     parser->state = AMARK_PARSER_STATE_READY;
 

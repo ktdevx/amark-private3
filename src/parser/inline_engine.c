@@ -246,12 +246,16 @@ static void amark_inline_engine_begin_call(amark_inline_engine_t *engine)
     engine->call_base = NULL;
     engine->call_flushed = false;
     engine->call_delimiter_count = engine->delimiter_count;
+    engine->call_bracket_low = engine->bracket_count;
+    engine->call_closed_bracket = false;
 }
 
 /*
  * 採用されなかった呼び出しの取り消し: 呼び出しが追加した子（call_base があればその後ろ、なければ
- * 呼び出し前の最後の子 saved_last の後ろ）を破棄し、呼び出しが積んだデリミタ（その text ノードは破棄した
- * 子に含まれる）をスタックから除き、保留テキストを呼び出し前に戻す。呼び出し前の
+ * 呼び出し前の最後の子 saved_last の後ろ）を破棄し、呼び出しが積んだデリミタとブラケット（その text ノードは
+ * 破棄した子に含まれる）をスタックから除き、保留テキストを呼び出し前に戻す。ブラケットの取り除きと無効化は
+ * 戻さない（スタックは呼び出しの間の最小の高さまで下げるだけで、その下の要素は呼び出しの間に変わらない）。
+ * ブラケットの閉じは木を組み替えるので戻せず、閉じた呼び出しは取り消しの前に契約違反とする。呼び出し前の
  * 保留テキストのうち書き換わりうるのは、末尾のスペースの除去で短くなった後に追記で上書きされた
  * [call_low, min(call_len, call_dirty_end)) だけで、そこは元はスペースだったのでスペースで戻す
  * （手間は呼び出しが追記した量に比例する）
@@ -281,6 +285,7 @@ static void amark_inline_engine_undo(amark_inline_engine_t *engine, amark_node_t
 
     /* デリミタは積むときに末尾へ加わるだけで、parse の中では処理されないので、高さを戻せばよい */
     engine->delimiter_count = engine->call_delimiter_count;
+    amark_inline_brackets_pop(engine, engine->call_bracket_low);
 
     for (i = engine->call_low; i < end; i++)
     {
@@ -339,6 +344,12 @@ static amark_error_t amark_inline_engine_try_syntaxes(amark_inline_engine_t *eng
             return AMARK_OK;
         }
 
+        /* ブラケットを閉じた呼び出しは取り消せないので、採用されなければ契約違反として解析を失敗させる */
+        if (engine->call_closed_bracket)
+        {
+            return AMARK_ERROR_INVALID_ARGUMENT;
+        }
+
         amark_inline_engine_undo(engine, saved_last);
         engine->offset = saved_offset;
     }
@@ -394,8 +405,9 @@ static amark_error_t amark_inline_engine_scan(amark_inline_engine_t *engine)
 }
 
 /*
- * 内容の終わりの処理: 保留テキストを確定し、スタックのすべてのデリミタを処理する（10.2〜10.5）。内容の
- * 終わりに行う処理はすべてここに置き、同じ対象の解析の一部として、次の対象へ進む前に完了させる（9.1）
+ * 内容の終わりの処理: 保留テキストを確定し、残ったブラケットの開きをテキストのまま除き（11.6）、スタックの
+ * すべてのデリミタを処理する（10.2〜10.5）。内容の終わりに行う処理はすべてここに置き、同じ対象の解析の
+ * 一部として、次の対象へ進む前に完了させる（9.1）
  */
 static amark_error_t amark_inline_engine_finish_target(amark_inline_engine_t *engine)
 {
@@ -406,12 +418,17 @@ static amark_error_t amark_inline_engine_finish_target(amark_inline_engine_t *en
         return err;
     }
 
+    amark_inline_brackets_pop(engine, 0);
+
     return amark_inline_delimiters_process(engine, 0);
 }
 
 void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect_t *dialect,
-                              amark_definition_table_t *definitions, const amark_node_t *document)
+                              amark_definition_table_t *definitions, const amark_node_t *document,
+                              size_t max_bracket_depth)
 {
+    size_t i;
+
     engine->dialect = dialect;
     engine->definitions = definitions;
     engine->document = document;
@@ -433,6 +450,8 @@ void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect
     engine->call_base = NULL;
     engine->call_flushed = false;
     engine->call_delimiter_count = 0;
+    engine->call_bracket_low = 0;
+    engine->call_closed_bracket = false;
     engine->delimiters = NULL;
     engine->delimiter_count = 0;
     engine->delimiter_cap = 0;
@@ -440,6 +459,16 @@ void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect
     engine->group_count = 0;
     engine->group_cap = 0;
     engine->process_stamp = 0;
+    engine->max_bracket_depth = max_bracket_depth;
+    engine->bracket_chunks = NULL;
+    engine->bracket_chunk_count = 0;
+    engine->bracket_chunk_cap = 0;
+    engine->bracket_count = 0;
+    for (i = 0; i < AMARK_BRACKET_FLAG_BITS; i++)
+    {
+        engine->bracket_watermarks[i] = 0;
+    }
+
     engine->context_error = AMARK_OK;
 }
 
@@ -452,6 +481,7 @@ amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_nod
     engine->offset = 0;
     amark_inline_engine_clear_pending(engine);
     amark_inline_delimiters_reset(engine);
+    amark_inline_brackets_reset(engine);
     engine->context_error = AMARK_OK;
 
     err = amark_inline_engine_scan(engine);
@@ -465,6 +495,7 @@ amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_nod
     engine->offset = 0;
     amark_inline_engine_clear_pending(engine);
     amark_inline_delimiters_reset(engine);
+    amark_inline_brackets_reset(engine);
 
     return err;
 }
@@ -476,6 +507,7 @@ void amark_inline_engine_deinit(amark_inline_engine_t *engine)
     engine->pending_cap = 0;
     amark_inline_engine_clear_pending(engine);
     amark_inline_delimiters_deinit(engine);
+    amark_inline_brackets_deinit(engine);
     engine->call_base = NULL;
     engine->target = NULL;
 }
@@ -483,7 +515,7 @@ void amark_inline_engine_deinit(amark_inline_engine_t *engine)
 /* ---- インライン文脈の公開関数 ---- */
 
 /* コールバックの中なら、その文脈のインライン段階を返す。それ以外（NULL の文脈を含む）は NULL */
-static amark_inline_engine_t *amark_inline_context_engine(const amark_inline_context_t *ctx)
+amark_inline_engine_t *amark_inline_context_engine(const amark_inline_context_t *ctx)
 {
     if ((ctx == NULL) || (ctx->engine == NULL) || (ctx->phase == AMARK_INLINE_CONTEXT_PHASE_NONE))
     {

@@ -2800,6 +2800,290 @@ static amark_error_t ts_bad_node_parse(amark_inline_context_t *ctx, void *user_d
     return AMARK_OK;
 }
 
+/* ---- ブラケットの構文 ---- */
+
+/* ラベルの取り出しで定義テーブルを探すラベルの長さの上限（長いラベルを探さず、閉じの手間を定数に抑える） */
+#define TS_LABEL_MAX 64u
+
+/* リンク相当の開き: "[" を TEST_BRACKET_LINK のフラグで積む */
+static amark_error_t ts_link_open_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    err = amark_inline_context_push_bracket(ctx, 1, TEST_BRACKET_LINK, NULL);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* 画像相当の開き: "![" を TEST_BRACKET_IMAGE のフラグで積む（"!" だけなら処理しない） */
+static amark_error_t ts_image_open_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    if (((offset + 1) >= content.len) || (content.data[offset + 1] != '['))
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_inline_context_push_bracket(ctx, 2, TEST_BRACKET_IMAGE, NULL);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/*
+ * 閉じの後ろの "(<URL>)"（URL は空白と ")" を含まない）を読み、あれば URL を *url に、"](URL)" の長さを
+ * *consumed に書いて true を返す
+ */
+static bool ts_inline_destination(amark_slice_t content, size_t offset, amark_slice_t *url, size_t *consumed)
+{
+    size_t end = offset + 2;
+
+    if (((offset + 1) >= content.len) || (content.data[offset + 1] != '('))
+    {
+        return false;
+    }
+
+    while ((end < content.len) && (content.data[end] != ')') && !ts_inline_space(content.data[end]))
+    {
+        end++;
+    }
+
+    if ((end >= content.len) || (content.data[end] != ')'))
+    {
+        return false;
+    }
+
+    *url = amark_slice_make(content.data + offset + 2, end - offset - 2);
+    *consumed = end + 1 - offset;
+
+    return true;
+}
+
+/*
+ * リンクと画像の閉じ "]": 最も上の開きが無効なら取り除いて "]" をテキストにする。有効なら、後ろの
+ * "(<URL>)" か、開きの直後から "]" までのラベルを名前空間 "test_ref" の定義テーブルで探した値を URL にして
+ * 閉じる（画像の開きなら image、そうでなければ link を作り、link の後でリンクの開きを無効にする）。
+ * どちらもなければ開きを取り除いて処理しなかったと答える（"]" はテキストになり、取り除きは取り消されない）。
+ * 開きがなければ処理しない。ラベルを探すたびに "lb(<ラベル>) " を記録する
+ */
+static amark_error_t ts_link_close_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_inline_bracket_t *opener = amark_inline_context_get_top_bracket(ctx);
+    amark_slice_t url = amark_slice_make(NULL, 0);
+    size_t consumed = 0;
+    bool image;
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    if (opener == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    if (!amark_inline_bracket_is_active(opener))
+    {
+        amark_inline_context_remove_bracket(ctx, opener);
+        err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("]"));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        amark_inline_context_advance(ctx, 1);
+        *handled = true;
+        return AMARK_OK;
+    }
+
+    if (!ts_inline_destination(content, offset, &url, &consumed))
+    {
+        size_t start = amark_inline_bracket_get_content_offset(opener);
+        amark_slice_t label = amark_slice_make(content.data + start, offset - start);
+        const char *value = NULL;
+
+        ts_log_append("lb(", 3);
+        ts_log_append(label.data, (label.len <= TS_LABEL_MAX) ? label.len : TS_LABEL_MAX);
+        ts_log_append(") ", 2);
+        if (label.len <= TS_LABEL_MAX)
+        {
+            value = (const char *)amark_definition_table_find(amark_inline_context_get_definitions(ctx),
+                                                              amark_slice_from_cstr("test_ref"), label);
+        }
+
+        if (value == NULL)
+        {
+            amark_inline_context_remove_bracket(ctx, opener);
+            return AMARK_OK;
+        }
+
+        url = amark_slice_from_cstr(value);
+        consumed = 1;
+    }
+
+    image = (amark_inline_bracket_get_flags(opener) & TEST_BRACKET_IMAGE) != 0;
+    err = amark_node_create(image ? AMARK_NODE_IMAGE : AMARK_NODE_LINK, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_set_url(node, url);
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(node);
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, consumed);
+    err = amark_inline_context_close_bracket(ctx, opener, node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    /* リンクの中にリンクを作らない: リンクの後で、それより前のリンクの開きを無効にする（画像では無効にしない） */
+    if (!image)
+    {
+        amark_inline_context_deactivate_brackets(ctx, TEST_BRACKET_LINK);
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* "{" を開きとして積んでから処理しなかったと答える。"pd(<o / x>,<pushed の 1 / 0>) " を記録する */
+static amark_error_t ts_push_decline_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    bool pushed = false;
+    amark_error_t err;
+
+    (void)user_data;
+    (void)handled;
+    ts_inline_calls++;
+
+    err = amark_inline_context_push_bracket(ctx, 1, TEST_BRACKET_LINK, &pushed);
+    ts_logf("pd(%s,%d) ", (err == AMARK_OK) ? "o" : "x", pushed ? 1 : 0);
+
+    return AMARK_OK;
+}
+
+/*
+ * 最も上の開きを emphasis で閉じてから、位置を進めずに処理しなかったと答える（閉じは取り消せないので
+ * 契約違反）。"cd(<o / x>) " を記録する。開きがなければ処理しない
+ */
+static amark_error_t ts_close_decline_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_inline_bracket_t *opener = amark_inline_context_get_top_bracket(ctx);
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    (void)handled;
+    ts_inline_calls++;
+
+    if (opener == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_node_create(AMARK_NODE_EMPHASIS, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_inline_context_close_bracket(ctx, opener, node);
+    ts_logf("cd(%s) ", (err == AMARK_OK) ? "o" : "x");
+
+    return AMARK_OK;
+}
+
+/*
+ * ブラケットの契約違反: "|r" は NULL の開きで remove_bracket、"|d" は範囲外のフラグで deactivate_brackets を
+ * 呼んで 2 バイト進める（"br " / "bz " を記録）。それ以外は、長さ 0、残りを超える長さ、範囲外のフラグで
+ * push_bracket、NULL の開きで close_bracket（新しい emphasis。所有は移る）、親を持つノード（解析中の
+ * ブロック）で close_bracket を呼び、1 バイト進めて、次のバイトが非 ASCII ならその 1 バイトで push_bracket を
+ * 呼び（そうでなければ "-"）、"bb(<6 文字>) "（x は AMARK_ERROR_INVALID_ARGUMENT、o は AMARK_OK）と記録する。
+ * いずれも失敗を無視して処理したと答える
+ */
+static amark_error_t ts_bad_bracket_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    char next = ((offset + 1) < content.len) ? content.data[offset + 1] : '\0';
+    amark_node_t *node = NULL;
+    char marks[7];
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    if ((next == 'r') || (next == 'd'))
+    {
+        if (next == 'r')
+        {
+            amark_inline_context_remove_bracket(ctx, NULL);
+        }
+        else
+        {
+            amark_inline_context_deactivate_brackets(ctx, 1u << AMARK_BRACKET_FLAG_BITS);
+        }
+
+        ts_logf("b%c ", (next == 'r') ? 'r' : 'z');
+        amark_inline_context_advance(ctx, 2);
+        *handled = true;
+        return AMARK_OK;
+    }
+
+    marks[0] = ts_error_mark(amark_inline_context_push_bracket(ctx, 0, 0, NULL));
+    marks[1] = ts_error_mark(amark_inline_context_push_bracket(ctx, content.len - offset + 1, 0, NULL));
+    marks[2] = ts_error_mark(amark_inline_context_push_bracket(ctx, 1, 1u << AMARK_BRACKET_FLAG_BITS, NULL));
+    if (amark_node_create(AMARK_NODE_EMPHASIS, &node) != AMARK_OK)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    marks[3] = ts_error_mark(amark_inline_context_close_bracket(ctx, NULL, node));
+    marks[4] = ts_error_mark(amark_inline_context_close_bracket(ctx, amark_inline_context_get_top_bracket(ctx),
+                                                                amark_inline_context_get_block(ctx)));
+    amark_inline_context_advance(ctx, 1);
+    marks[5] = '-';
+    if (((offset + 1) < content.len) && (((unsigned char)content.data[offset + 1]) >= 0x80u))
+    {
+        marks[5] = ts_error_mark(amark_inline_context_push_bracket(ctx, 1, 0, NULL));
+    }
+
+    marks[6] = '\0';
+    ts_logf("bb(%s) ", marks);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
 static const amark_inline_syntax_t ts_inline_syntaxes[TEST_INLINE_SYNTAX_COUNT] = {
     {TS_SLICE("code_span"), 0, "`", ts_code_parse, NULL},
     {TS_SLICE("break"), 0, "\n", ts_break_parse, NULL},
@@ -2819,7 +3103,13 @@ static const amark_inline_syntax_t ts_inline_syntaxes[TEST_INLINE_SYNTAX_COUNT] 
     {TS_SLICE("delim_decline"), 0, "=", ts_delim_decline_parse, NULL},
     {TS_SLICE("bad_delim"), 0, "#", ts_bad_delim_parse, NULL},
     {TS_SLICE("bad_create"), 0, "'", ts_bad_create_parse, NULL},
-    {TS_SLICE("bad_node_create"), 0, "\"", ts_bad_node_parse, NULL}};
+    {TS_SLICE("bad_node_create"), 0, "\"", ts_bad_node_parse, NULL},
+    {TS_SLICE("link_open"), 0, "[", ts_link_open_parse, NULL},
+    {TS_SLICE("image_open"), 0, "!", ts_image_open_parse, NULL},
+    {TS_SLICE("link_close"), 0, "]", ts_link_close_parse, NULL},
+    {TS_SLICE("push_decline"), 0, "{", ts_push_decline_parse, NULL},
+    {TS_SLICE("close_decline"), 0, "}", ts_close_decline_parse, NULL},
+    {TS_SLICE("bad_bracket"), 0, "|", ts_bad_bracket_parse, NULL}};
 
 const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id)
 {
