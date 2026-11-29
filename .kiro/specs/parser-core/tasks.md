@@ -45,7 +45,7 @@
   - _Requirements: 14.1, 14.2, 14.5, 14.6, 14.7, 14.8, 16.4, 16.5_
 
 - [ ] 3. 解析の骨組み: 入力の前処理とフォールバック
-- [ ] 3.1 入力の前処理と行の取り出しを実装する
+- [x] 3.1 入力の前処理と行の取り出しを実装する
   - 分割された入力を連結し、LF・CR LF・単独の CR を行末として行を確定する。断片の末尾の CR、途切れた多バイト文字、先頭 3 バイトが揃わない BOM の判定は次の断片か終了まで保留する
   - NUL と不正な UTF-8 の最大部分列を U+FFFD に置き換え、先頭の BOM だけを除き、行末のない最後の行を終了時に返す
   - 確定した行の分を前詰めし、未完成の 1 行と途切れた数バイトだけを保持する
@@ -164,3 +164,4 @@
 - 1.3: 木の比較は `char *d = test_tree_dump_create(doc); NAOS_REQUIRE_NOT_NULL(d); NAOS_CHECK_STR_EQ(expected, d); test_tree_dump_free(d);`。ダンプ形式は `tests/support/test_tree_dump.h` に記載（空の info / title は省略、順序付きリストは `ordered start=N`）。テスト実行ファイル `amark_test_tree_dump_test` が設計の 12 個に加わり 13 個になる
 - 2.1: `src/parser/parser_internal.h` の `struct amark_extension` が記述子の配列のコピー（ブロック・インライン・処理器・後処理）と個数、`state_create` / `state_destroy` / `user_data`、`owner` を持つ。方言（2.2）とパーサ（6.1）はアクセサを足さずにこれを直接読む。種別がなければ `registry` は NULL。方言に所有された拡張の destroy が何もしないことのテストは 2.2 の dialect_test.c で行う。ノードの生成は `amark_node_create_with_kind`
 - 2.2: 凍結後の呼び出し表は `struct amark_dialect` の `amark_dialect_entry_t` 配列（部品の共用体と `extension_index`）。バイト c のインライン構文は `inline_entries[inline_offsets[c] .. inline_offsets[c+1])`。開始判定の配列には `start` が NULL でないブロック構文だけが入る（NULL の構文は他の構文からだけ開かれる）。試行順の観測は 4.2 / 5.1 のテストで行う
+- 3.1: 入力の前処理は `src/parser/input_reader.c`（`amark_input_reader_*`、構造体は parser_internal.h）。返る行は妥当な UTF-8 で CR / LF を含まず、NUL は U+FFFD に置換済み、NUL 終端で data は NULL にならない。feed は push の後に完成した行をすべて取り出すこと（取り出さずに push を繰り返すと前詰めの移動が繰り返される）。確保失敗の後はパーサが失敗状態になり reset でだけ戻る前提

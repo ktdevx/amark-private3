@@ -12,6 +12,7 @@
 #define AMARK_PARSER_PARSER_INTERNAL_H
 
 #include <amark/block_syntax.h>
+#include <amark/buffer.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/extension.h>
@@ -128,5 +129,47 @@ struct amark_dialect
     amark_dialect_entry_t *postprocessors;
     size_t postprocessor_count;
 };
+
+/*
+ * 入力の読み取り（input_reader.c）。分割して供給された入力を未処理バッファ pending に連結し、完成した
+ * 行を 1 つずつ正規化して line に書き出す。正規化: 行末（LF、CR LF、単独の CR）を除く、NUL と不正な
+ * UTF-8 の最大部分列を U+FFFD 1 つに置き換える、入力全体の先頭の BOM だけを除く。断片の末尾の CR、
+ * 途切れた多バイト文字、先頭 3 バイトが揃わない BOM の判定は、次の断片か終了まで保留する。
+ * pending は確定した行の分を前詰めし、未完成の 1 行だけを残す
+ */
+typedef struct amark_input_reader
+{
+    amark_buffer_t pending; /* 未処理の生の入力。[pos, pending.len) が未消費 */
+    size_t pos;             /* 次の行の先頭（pending 内の位置） */
+    size_t scanned;         /* [pos, scanned) は行末（LF、CR）がないと確認済み */
+    bool bom_checked;       /* 先頭の BOM の判定を終えたら true */
+    amark_buffer_t line;    /* 直前に返した正規化済みの行（行末を含まない） */
+} amark_input_reader_t;
+
+/* reader を確保なしに空の状態にする。失敗しない */
+void amark_input_reader_init(amark_input_reader_t *reader);
+
+/* reader が保持する領域をすべて解放し、空の状態に戻す（再利用してよい） */
+void amark_input_reader_deinit(amark_input_reader_t *reader);
+
+/* reader を新しい入力の前の状態に戻す（保持する領域を解放する） */
+void amark_input_reader_reset(amark_input_reader_t *reader);
+
+/*
+ * 断片 data[0, len) を未処理バッファへ追記する。len が 0 なら何もしない（data は NULL でよい）。
+ * 追記の前に消費済みの行の分を前詰めする。確保に失敗すれば AMARK_ERROR_NO_MEMORY、len > 0 で data が
+ * NULL なら AMARK_ERROR_INVALID_ARGUMENT を返し、未消費の入力を変えない
+ */
+amark_error_t amark_input_reader_push(amark_input_reader_t *reader, const char *data, size_t len);
+
+/*
+ * 完成した行を 1 つ正規化して取り出す。行があれば *line に行末を除いた行（data は NULL でなく
+ * NUL 終端、妥当な UTF-8。次の呼び出し・push・reset・deinit まで有効）を書き、*has_line を true に
+ * する。完成した行がなければ *has_line を false にし、消費済みの分を前詰めする。at_end が真なら
+ * 入力の終わりとして、保留中の CR と BOM の判定を確定し、行末のない最後の行も返す。
+ * 確保に失敗すれば AMARK_ERROR_NO_MEMORY を返す（パーサは失敗状態にしてリセットまで使わない）
+ */
+amark_error_t amark_input_reader_next_line(amark_input_reader_t *reader, bool at_end, amark_slice_t *line,
+                                           bool *has_line);
 
 #endif /* AMARK_PARSER_PARSER_INTERNAL_H */
