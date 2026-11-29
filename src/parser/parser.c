@@ -1,0 +1,348 @@
+/*
+ * Copyright (c) 2026 The Amark Authors
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * パーサ: 解析オプション、パーサの寿命と状態（Ready / Finished / Failed）、供給・終了・リセット・一括パース。
+ *
+ * パーサはブロック段階とインライン段階をつなぐ唯一の場所である。供給（feed）は入力を前処理に渡して、
+ * 完成した行をすべてブロック段階で処理する。終了（finish）は残りの行と文書の終わりのクローズの後、
+ * 文書を文書順に走査してブロック記録のインライン対象をインライン段階に渡し、最後に隣接テキストを
+ * まとめる。解析中に失敗したら、未完成の文書と解析の状態を解放して Failed にする（16.3）。
+ */
+#include "parser/parser_internal.h"
+
+#include <amark/memory.h>
+#include <amark/node_iter.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+
+/*
+ * 解析を始める: 子のない文書ノードを作り、それを底にブロック段階を初期化して Ready にする。
+ * 失敗時は作ったものを解放し、パーサを解析中でない状態のまま（state は変えない）エラーを返す
+ */
+static amark_error_t amark_parser_begin(amark_parser_t *parser)
+{
+    amark_node_t *document = NULL;
+    amark_error_t err;
+
+    err = amark_node_create(AMARK_NODE_DOCUMENT, &document);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_block_engine_init(&parser->blocks, parser->dialect, &parser->options, document);
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(document);
+        return err;
+    }
+
+    parser->document = document;
+    parser->state = AMARK_PARSER_STATE_READY;
+
+    return AMARK_OK;
+}
+
+/*
+ * 解析の後片付け（完了・失敗・リセット・破棄で共通）: ブロック段階（閉じられずに残ったブロックの状態、
+ * ブロック記録とインライン対象）と入力の読み取りの領域を解放する。destroy_document が真なら未完成の
+ * 文書も破棄する。解析中でなければ入力の読み取りの解放だけを行う
+ */
+static void amark_parser_end(amark_parser_t *parser, bool destroy_document)
+{
+    if (parser->document != NULL)
+    {
+        amark_block_engine_deinit(&parser->blocks);
+
+        if (destroy_document)
+        {
+            amark_node_destroy(parser->document);
+        }
+
+        parser->document = NULL;
+    }
+
+    amark_input_reader_reset(&parser->reader);
+}
+
+/* 解析中の失敗: 後片付けをして Failed にし、err をそのまま返す */
+static amark_error_t amark_parser_fail(amark_parser_t *parser, amark_error_t err)
+{
+    amark_parser_end(parser, true);
+    parser->state = AMARK_PARSER_STATE_FAILED;
+
+    return err;
+}
+
+/* 前処理が返す完成した行をすべてブロック段階で処理する。at_end が真なら行末のない最後の行も処理する */
+static amark_error_t amark_parser_process_lines(amark_parser_t *parser, bool at_end)
+{
+    amark_slice_t line;
+    bool has_line = false;
+    amark_error_t err;
+
+    for (;;)
+    {
+        err = amark_input_reader_next_line(&parser->reader, at_end, &line, &has_line);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        if (!has_line)
+        {
+            return AMARK_OK;
+        }
+
+        err = amark_block_engine_process_line(&parser->blocks, line);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+    }
+}
+
+/*
+ * インライン段階: 文書を文書順に走査し、インライン対象の記録を持つノードに出会うたびに、その内容を
+ * インライン段階で解析して子を加える（9.1）。追加した子は ENTER で報告されるが、記録を持たないため
+ * 解析されない。ブロック記録はブロック段階の後片付けまで有効なので、その前に呼ぶ
+ */
+static amark_error_t amark_parser_parse_inlines(amark_parser_t *parser)
+{
+    amark_node_iter_t iter;
+    amark_error_t err;
+
+    amark_node_iter_init(&iter, parser->document);
+
+    while (amark_node_iter_next(&iter) != AMARK_NODE_ITER_DONE)
+    {
+        amark_node_t *node = amark_node_iter_get_node(&iter);
+        const amark_block_record_t *record;
+
+        if (amark_node_iter_get_event(&iter) != AMARK_NODE_ITER_ENTER)
+        {
+            continue;
+        }
+
+        record = amark_block_engine_find_record(&parser->blocks, node);
+        if ((record == NULL) || !record->inline_target)
+        {
+            continue;
+        }
+
+        err = amark_inline_engine_parse(node, amark_buffer_as_slice(&record->inline_content));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+    }
+
+    return AMARK_OK;
+}
+
+void amark_parser_options_init(amark_parser_options_t *opts)
+{
+    if (opts == NULL)
+    {
+        return;
+    }
+
+    opts->max_nesting_depth = AMARK_PARSER_DEFAULT_MAX_NESTING_DEPTH;
+    opts->max_bracket_depth = AMARK_PARSER_DEFAULT_MAX_BRACKET_DEPTH;
+}
+
+amark_error_t amark_parser_create(amark_dialect_t *dialect, const amark_parser_options_t *opts, amark_parser_t **parser)
+{
+    amark_parser_t *created;
+    amark_error_t err;
+
+    if ((dialect == NULL) || (parser == NULL))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    if ((opts != NULL) && ((opts->max_nesting_depth == 0) || (opts->max_bracket_depth == 0)))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    err = amark_dialect_freeze(dialect);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    created = (amark_parser_t *)amark_malloc(sizeof(*created));
+    if (created == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    created->dialect = dialect;
+    if (opts != NULL)
+    {
+        created->options = *opts;
+    }
+    else
+    {
+        amark_parser_options_init(&created->options);
+    }
+
+    created->state = AMARK_PARSER_STATE_FAILED;
+    amark_input_reader_init(&created->reader);
+    created->document = NULL;
+
+    err = amark_parser_begin(created);
+    if (err != AMARK_OK)
+    {
+        amark_input_reader_deinit(&created->reader);
+        amark_free(created);
+        return err;
+    }
+
+    *parser = created;
+
+    return AMARK_OK;
+}
+
+void amark_parser_destroy(amark_parser_t *parser)
+{
+    if (parser == NULL)
+    {
+        return;
+    }
+
+    amark_parser_end(parser, true);
+    amark_input_reader_deinit(&parser->reader);
+    amark_free(parser);
+}
+
+amark_error_t amark_parser_reset(amark_parser_t *parser)
+{
+    amark_error_t err;
+
+    if (parser == NULL)
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    amark_parser_end(parser, true);
+
+    err = amark_parser_begin(parser);
+    if (err != AMARK_OK)
+    {
+        parser->state = AMARK_PARSER_STATE_FAILED;
+        return err;
+    }
+
+    return AMARK_OK;
+}
+
+amark_error_t amark_parser_feed(amark_parser_t *parser, const char *data, size_t len)
+{
+    amark_error_t err;
+
+    if ((parser == NULL) || ((len > 0) && (data == NULL)))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    if (parser->state != AMARK_PARSER_STATE_READY)
+    {
+        return AMARK_ERROR_INVALID_STATE;
+    }
+
+    if (len == 0)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_input_reader_push(&parser->reader, data, len);
+    if (err == AMARK_OK)
+    {
+        err = amark_parser_process_lines(parser, false);
+    }
+
+    if (err != AMARK_OK)
+    {
+        return amark_parser_fail(parser, err);
+    }
+
+    return AMARK_OK;
+}
+
+amark_error_t amark_parser_finish(amark_parser_t *parser, amark_node_t **doc)
+{
+    amark_node_t *document;
+    amark_error_t err;
+
+    if ((parser == NULL) || (doc == NULL))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    if (parser->state != AMARK_PARSER_STATE_READY)
+    {
+        return AMARK_ERROR_INVALID_STATE;
+    }
+
+    err = amark_parser_process_lines(parser, true);
+    if (err == AMARK_OK)
+    {
+        err = amark_block_engine_finish(&parser->blocks);
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = amark_parser_parse_inlines(parser);
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = amark_node_normalize(parser->document);
+    }
+
+    if (err != AMARK_OK)
+    {
+        return amark_parser_fail(parser, err);
+    }
+
+    document = parser->document;
+    amark_parser_end(parser, false);
+    parser->state = AMARK_PARSER_STATE_FINISHED;
+    *doc = document;
+
+    return AMARK_OK;
+}
+
+amark_error_t amark_parser_parse(amark_dialect_t *dialect, const char *data, size_t len,
+                                 const amark_parser_options_t *opts, amark_node_t **doc)
+{
+    amark_parser_t *parser = NULL;
+    amark_error_t err;
+
+    if ((dialect == NULL) || (doc == NULL) || ((len > 0) && (data == NULL)))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    err = amark_parser_create(dialect, opts, &parser);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_parser_feed(parser, data, len);
+    if (err == AMARK_OK)
+    {
+        err = amark_parser_finish(parser, doc);
+    }
+
+    amark_parser_destroy(parser);
+
+    return err;
+}

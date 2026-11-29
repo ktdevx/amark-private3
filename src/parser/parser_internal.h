@@ -349,4 +349,35 @@ amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t 
  */
 amark_error_t amark_paragraph_close(amark_open_block_t *block, bool *keep);
 
+/*
+ * インライン段階（inline_engine.c）。インライン対象のノード target に、その内容 content を解析した
+ * 結果を子として追加する。インライン構文を呼ぶ仕組みはまだ持たず、内容が空でなければ全体を 1 つの
+ * text ノードにして追加する（4.4）。内容が空なら何もしない。content は妥当な UTF-8。確保に失敗すれば
+ * AMARK_ERROR_NO_MEMORY を返し、target に何も追加しない
+ */
+amark_error_t amark_inline_engine_parse(amark_node_t *target, amark_slice_t content);
+
+/* パーサの状態（parser.c）。図「パーサの状態」の Ready / Finished / Failed */
+typedef enum amark_parser_state
+{
+    AMARK_PARSER_STATE_READY,
+    AMARK_PARSER_STATE_FINISHED,
+    AMARK_PARSER_STATE_FAILED
+} amark_parser_state_t;
+
+/*
+ * パーサ（parser.c）。1 回の解析の状態（入力の読み取り、ブロック段階、未完成の文書）を所有し、方言は
+ * 参照するだけ。document が NULL でない間だけ解析中で、blocks は初期化済み。Finished と Failed では
+ * document は NULL（文書は呼び出し側へ渡したか、破棄した）
+ */
+struct amark_parser
+{
+    amark_dialect_t *dialect; /* 凍結済み。所有しない */
+    amark_parser_options_t options;
+    amark_parser_state_t state;
+    amark_input_reader_t reader;
+    amark_block_engine_t blocks;
+    amark_node_t *document; /* 未完成の文書（所有）。解析中でなければ NULL */
+};
+
 #endif /* AMARK_PARSER_PARSER_INTERNAL_H */

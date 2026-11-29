@@ -58,7 +58,7 @@
   - 完了状態: ライブラリがビルドされ、構文なしの行の並びから段落ノードとそのインライン対象の内容が作られる内部の窓口が揃う（振る舞いは 3.4 で確認する）
   - _Requirements: 4.1, 4.2, 4.3, 4.5, 8.6_
 
-- [ ] 3.3 パーサの寿命と状態遷移を結線し、テキストのフォールバックを通す（制御の統合タスク）
+- [x] 3.3 パーサの寿命と状態遷移を結線し、テキストのフォールバックを通す（制御の統合タスク）
   - パーサの生成（オプションの検証と既定値、方言の凍結）、供給（前処理 → ブロック段階）、終了、リセット、破棄、一括パース（`amark_parser_parse`）と、準備・終了・失敗の状態遷移を実装する
   - インライン段階の最小形として、文書順の走査でインライン対象の内容を 1 つのテキストにし、終了時に隣接テキストを正規化する
   - 失敗時は未完成の文書と解析中の状態を解放して失敗状態にし、リセットまで供給と終了を拒否する
@@ -166,3 +166,4 @@
 - 2.2: 凍結後の呼び出し表は `struct amark_dialect` の `amark_dialect_entry_t` 配列（部品の共用体と `extension_index`）。バイト c のインライン構文は `inline_entries[inline_offsets[c] .. inline_offsets[c+1])`。開始判定の配列には `start` が NULL でないブロック構文だけが入る（NULL の構文は他の構文からだけ開かれる）。試行順の観測は 4.2 / 5.1 のテストで行う
 - 3.1: 入力の前処理は `src/parser/input_reader.c`（`amark_input_reader_*`、構造体は parser_internal.h）。返る行は妥当な UTF-8 で CR / LF を含まず、NUL は U+FFFD に置換済み、NUL 終端で data は NULL にならない。feed は push の後に完成した行をすべて取り出すこと（取り出さずに push を繰り返すと前詰めの移動が繰り返される）。確保失敗の後はパーサが失敗状態になり reset でだけ戻る前提
 - 3.2: ブロック段階は `src/parser/{parser_map,block_line,paragraph,block_engine}.c`。block_line.c は最小の行カーソル（text / offset）で 4.1 が拡張する。フォールバック段落は内部の静的構文 `amark_paragraph_syntax` でアドレスで識別する。ブロック記録は `amark_block_engine_deinit` でだけ解放されるため、パーサ（3.3）はその前に `amark_block_engine_find_record` でインライン対象を読む。4.2 への申し送り: 空行の判定は開始判定の後へ移すこと、finalize はスタックから外した後に呼ばれるので文脈 API 用に「クローズ中のブロック」をエンジンに持たせること
+- 3.3: parser.c が唯一のブロック段階とインライン段階の橋渡し。finish の順は 行（at_end）→ block_engine_finish → インラインの走査（ブロック記録が生きている間）→ amark_node_normalize →（6.1 の後処理はここ）→ amark_parser_end。`document != NULL` は「解析中」を表す。インライン走査はブロック記録の `inline_target` を見る。拡張の解析状態・後処理（6.1）と定義テーブル（4.3）は `amark_parser_begin` / `amark_parser_end` に差し込む。スモークの事例は scratchpad/t33/smoke.c、レビューの敵対的事例は scratchpad/rev33/adv.c（3.4 で再利用できる）
