@@ -135,8 +135,9 @@ struct amark_block_syntax
 
 /*
  * 行の問い合わせと読み進め（開始・継続の中で有効）。
- * タブは次の 4 の倍数の桁へ進める。桁単位の読み進めがタブの途中で止まると、タブを部分的に消費した
- * 状態になり、残りの桁は後の内容の先頭にスペースとして補われる
+ * 桁はタブ以外の文字（コードポイント）ごとに 1 つ数え、タブは次の 4 の倍数の桁へ進める。桁単位の
+ * 読み進めがタブの途中で止まると、タブを部分的に消費した状態になり、残りの桁は後の内容の先頭に
+ * スペースとして補われる
  */
 
 /* 正規化済みの行全体（行末を含まない） */
@@ -145,7 +146,7 @@ AMARK_API amark_slice_t amark_block_context_get_line(const amark_block_context_t
 /* 現在の位置のバイト位置 */
 AMARK_API size_t amark_block_context_get_offset(const amark_block_context_t *ctx);
 
-/* 現在の位置の桁（部分消費中のタブでは消費済みの桁を含む） */
+/* 現在の位置の桁（コードポイントごとに 1、タブは次の 4 の倍数へ。部分消費中のタブでは消費済みの桁を含む） */
 AMARK_API size_t amark_block_context_get_column(const amark_block_context_t *ctx);
 
 /* 現在の位置から最初の空白でない文字までの桁数（部分消費中のタブの残りを含む） */
@@ -160,10 +161,16 @@ AMARK_API int amark_block_context_peek(const amark_block_context_t *ctx);
 /* 現在の位置から行末までがスペースとタブだけなら true */
 AMARK_API bool amark_block_context_is_blank(const amark_block_context_t *ctx);
 
-/* bytes バイト進める。タブの途中にいる場合はそのタブの残りを消費してから数える。行末を越えない */
+/*
+ * bytes バイト進める（offset はちょうど bytes だけ進む）。部分消費中のタブも 1 バイトと数え、その残りの桁を
+ * 消費する。行末を越えない
+ */
 AMARK_API void amark_block_context_advance(amark_block_context_t *ctx, size_t bytes);
 
-/* columns 桁進める。タブの幅が残りの桁より大きければタブを部分的に消費する。行末を越えない */
+/*
+ * columns 桁進める。タブ以外は 1 文字（多バイト文字は全体）を 1 桁として進める。タブの幅が残りの桁より
+ * 大きければタブを部分的に消費する。行末を越えない
+ */
 AMARK_API void amark_block_context_advance_columns(amark_block_context_t *ctx, size_t columns);
 
 /* 最初の空白でない文字（なければ行末）まで進める */

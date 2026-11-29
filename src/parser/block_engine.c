@@ -210,7 +210,12 @@ static amark_error_t amark_block_engine_close_top(amark_block_engine_t *engine)
 
     if ((err == AMARK_OK) && keep && (block.syntax->finalize != NULL))
     {
+        /* 開始判定の中から閉じられる場合に備えて、呼び出し前の時点に戻す */
+        amark_block_context_phase_t prev_phase = engine->ctx.phase;
+
+        engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_FINALIZE;
         err = block.syntax->finalize(&engine->ctx, block.node, block.state, finalize_content, block.syntax->user_data);
+        engine->ctx.phase = prev_phase;
     }
 
     amark_block_engine_destroy_state(block.syntax, block.state);
@@ -323,6 +328,7 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     amark_parser_map_init(&engine->records, (size_t)(uintptr_t)engine);
     amark_block_line_set(&engine->line, amark_slice_make(NULL, 0));
     engine->ctx.engine = engine;
+    engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_NONE;
 
     err = amark_block_engine_reserve_stack(engine);
     if (err != AMARK_OK)
@@ -366,12 +372,16 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
     {
         const amark_open_block_t *block = &engine->stack[i];
         amark_block_continue_result_t result = AMARK_BLOCK_CONTINUE_NO;
-        size_t saved = engine->line.offset;
+        amark_block_line_t saved = engine->line; /* 位置・桁・部分消費をまとめて保存する */
 
         if (block->syntax->continue_line != NULL)
         {
+            amark_block_context_phase_t prev_phase = engine->ctx.phase;
+
+            engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_CONTINUE;
             err = block->syntax->continue_line(&engine->ctx, block->node, block->state, block->syntax->user_data,
                                                &result);
+            engine->ctx.phase = prev_phase;
             if (err != AMARK_OK)
             {
                 return err;
@@ -385,7 +395,7 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
 
         if (result != AMARK_BLOCK_CONTINUE_YES)
         {
-            engine->line.offset = saved;
+            engine->line = saved;
             break;
         }
 

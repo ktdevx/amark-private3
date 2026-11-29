@@ -235,23 +235,69 @@ typedef struct amark_block_record
 } amark_block_record_t;
 
 /*
- * 1 行の中の現在位置（block_line.c）。行は前処理済みの 1 行（行末を含まない、妥当な UTF-8）で、
- * 次の行の処理まで有効。offset は行頭からのバイト位置
+ * 行カーソル（block_line.c）。行は前処理済みの 1 行（行末を含まない、妥当な UTF-8）で、次の行の処理まで
+ * 有効。offset は行頭からのバイト位置、column は現在の位置の桁。桁はタブ以外の文字（コードポイント）
+ * ごとに 1 つ進み、タブは次の 4 の倍数の桁へ進む（3.6）。partial_tab が 0 でなければ text.data[offset]
+ * はタブで、そのタブのうち未消費の桁数（1〜3）を表し、column は消費済みの桁を含む（column + partial_tab
+ * が次のタブ位置）。first_nonspace（現在の位置から最初のスペースとタブでないバイト位置、なければ行の
+ * 長さ）とその桁 nonspace_column は遅延計算し、nonspace_valid の間は再計算しない。first_nonspace
+ * より手前への読み進めでは結果が変わらないので計算済みのまま保つ（1 行で各バイトを定数回だけ走査、15.1）。
+ * 位置の保存と復元は構造体のコピーで行う
  */
 typedef struct amark_block_line
 {
     amark_slice_t text;
     size_t offset;
+    size_t column;
+    size_t partial_tab;
+    bool nonspace_valid;
+    size_t first_nonspace;
+    size_t nonspace_column;
 } amark_block_line_t;
 
-/* line を行 text の先頭に置く */
+/* line を行 text の先頭（桁 0、部分消費なし）に置く */
 void amark_block_line_set(amark_block_line_t *line, amark_slice_t text);
 
-/* 現在の位置から行末までがスペースとタブだけ（空を含む）なら true（空行の判定、4.1） */
-bool amark_block_line_is_blank(const amark_block_line_t *line);
+/* 現在の位置から最初のスペースとタブでないバイト位置（なければ行の長さ） */
+size_t amark_block_line_first_nonspace(amark_block_line_t *line);
 
-/* 現在の位置から行末までを返す */
+/* 現在の位置から最初のスペースとタブでない文字までの桁数（部分消費中のタブの残りを含む） */
+size_t amark_block_line_indent(amark_block_line_t *line);
+
+/* 現在の位置から行末までがスペースとタブだけ（空を含む）なら true（空行の判定、4.1） */
+bool amark_block_line_is_blank(amark_block_line_t *line);
+
+/* 現在の位置のバイト（0〜255）。部分消費中はそのタブ。行末なら -1 */
+int amark_block_line_peek(const amark_block_line_t *line);
+
+/*
+ * bytes バイト進める。部分消費中のタブはその残りの桁を消費して 1 バイトと数える。bytes が 0 なら
+ * 何もしない。行末で止まる
+ */
+void amark_block_line_advance(amark_block_line_t *line, size_t bytes);
+
+/*
+ * columns 桁進める。タブの残りの幅が残りの桁より大きければ、offset をタブに置いたまま partial_tab に
+ * 未消費の桁を記録する（部分消費、3.6）。タブ以外は 1 文字（多バイト文字は全体）を 1 桁として進める。
+ * 行末で止まる
+ */
+void amark_block_line_advance_columns(amark_block_line_t *line, size_t columns);
+
+/* 最初のスペースとタブでない文字（なければ行末）まで進める。部分消費中のタブの残りも消費する */
+void amark_block_line_skip_to_nonspace(amark_block_line_t *line);
+
+/*
+ * 現在の位置から行末までの生のバイト列を返す（部分消費中はそのタブを含む）。先頭の空白を除いて使う
+ * フォールバック段落の行に用いる
+ */
 amark_slice_t amark_block_line_rest(const amark_block_line_t *line);
+
+/*
+ * 行の残りを内容として out に追記する。部分消費中なら、そのタブの未消費の桁数のスペースを補ってから
+ * タブの次のバイト以降を続ける（6.5）。確保に失敗すれば AMARK_ERROR_NO_MEMORY（大きさがあふれれば
+ * AMARK_ERROR_OVERFLOW）を返し、out を変えない
+ */
+amark_error_t amark_block_line_append_rest(const amark_block_line_t *line, amark_buffer_t *out);
 
 /*
  * 開いているブロック（ブロック段階のスタックの 1 段）。syntax が NULL なのは底の文書だけ。
@@ -272,10 +318,23 @@ typedef struct amark_open_block
 
 typedef struct amark_block_engine amark_block_engine_t;
 
+/*
+ * 文脈を渡しているコールバックの種別。文脈の公開関数は、呼び出し可能な時点かをこれで検査する
+ * （行の問い合わせと読み進めは START と CONTINUE でだけ有効）
+ */
+typedef enum amark_block_context_phase
+{
+    AMARK_BLOCK_CONTEXT_PHASE_NONE,     /* コールバックの外 */
+    AMARK_BLOCK_CONTEXT_PHASE_START,    /* 開始判定（start） */
+    AMARK_BLOCK_CONTEXT_PHASE_CONTINUE, /* 継続判定（continue_line） */
+    AMARK_BLOCK_CONTEXT_PHASE_FINALIZE  /* クローズ時の処理（finalize） */
+} amark_block_context_phase_t;
+
 /* ブロック構文のコールバックに渡す文脈。ブロック段階の内部状態への窓口 */
 struct amark_block_context
 {
     amark_block_engine_t *engine;
+    amark_block_context_phase_t phase;
 };
 
 /*

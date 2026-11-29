@@ -74,7 +74,7 @@
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 3.1, 3.2, 3.3, 3.4, 3.5, 3.7, 4.1, 4.2, 4.3, 4.4, 4.5, 13.8, 14.9_
 
 - [ ] 4. ブロック段階
-- [ ] 4.1 行カーソルと、ブロック文脈の行の問い合わせ・読み進めを実装する
+- [x] 4.1 行カーソルと、ブロック文脈の行の問い合わせ・読み進めを実装する
   - バイト位置・桁（4 桁のタブ位置）・タブの部分消費・最初の空白でない位置と字下げ（遅延計算）・空行の判定を持つ行カーソルを実装する
   - バイト単位と桁単位の読み進め、空白の読み飛ばし、行の残りの取り出し（部分消費の残りの桁を空白で補う）を実装する
   - 行・位置・桁・字下げ・最初の空白でない位置・現在のバイト・空行の問い合わせと読み進めの公開関数を、開始判定と継続判定の中でだけ有効な文脈として提供する
@@ -168,3 +168,4 @@
 - 3.2: ブロック段階は `src/parser/{parser_map,block_line,paragraph,block_engine}.c`。block_line.c は最小の行カーソル（text / offset）で 4.1 が拡張する。フォールバック段落は内部の静的構文 `amark_paragraph_syntax` でアドレスで識別する。ブロック記録は `amark_block_engine_deinit` でだけ解放されるため、パーサ（3.3）はその前に `amark_block_engine_find_record` でインライン対象を読む。4.2 への申し送り: 空行の判定は開始判定の後へ移すこと、finalize はスタックから外した後に呼ばれるので文脈 API 用に「クローズ中のブロック」をエンジンに持たせること
 - 3.3: parser.c が唯一のブロック段階とインライン段階の橋渡し。finish の順は 行（at_end）→ block_engine_finish → インラインの走査（ブロック記録が生きている間）→ amark_node_normalize →（6.1 の後処理はここ）→ amark_parser_end。`document != NULL` は「解析中」を表す。インライン走査はブロック記録の `inline_target` を見る。拡張の解析状態・後処理（6.1）と定義テーブル（4.3）は `amark_parser_begin` / `amark_parser_end` に差し込む。スモークの事例は scratchpad/t33/smoke.c、レビューの敵対的事例は scratchpad/rev33/adv.c（3.4 で再利用できる）
 - 3.4: テストは `tests/parser_{input,fallback,stream}_test.c`。各スイートの NAOS_TEARDOWN で `test_allocator_stats().live == 0` を確認する。4.6 の事例は fallback テストへ、全構文の入力・8.3・12.1 は stream テストの `test_inputs` 表へ後続タスクが追記する。テスト実行ファイルは `$B/bin/` に出る
+- 4.1: 行カーソルは `src/parser/block_line.c`、文脈の行 API は `src/parser/block_context.c`（段階 NONE / START / CONTINUE / FINALIZE で検査）。段階の切り替えは必ず「保存 → 設定 → 呼び出し → 復元」とし NONE に戻さない（開始判定の中からブロックが閉じられるため）。RAW の内容は `amark_block_line_append_rest`（部分消費のタブを空白で補う）を使う。カーソルの保存・復元は `amark_block_line_t` の構造体のコピー。桁はコードポイントごとに 1、`advance(bytes)` は cmark と同じく部分消費中のタブも 1 バイトと数える
