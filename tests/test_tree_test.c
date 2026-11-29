@@ -47,6 +47,7 @@ static amark_node_t *test_build_document(void)
 {
     amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
     amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    amark_node_t *link;
     amark_node_t *ok;
 
     if (doc == NULL)
@@ -59,9 +60,9 @@ static amark_node_t *test_build_document(void)
     ok = (ok == NULL) ? NULL : test_tree_add(paragraph, test_tree_literal(AMARK_NODE_TEXT, "a"));
     ok = (ok == NULL) ? NULL : test_tree_add(paragraph, test_tree_literal(AMARK_NODE_CODE, "c"));
     ok = (ok == NULL) ? NULL : test_tree_add(paragraph, test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
-    ok = (ok == NULL) ? NULL
-                      : test_tree_add(paragraph, test_tree_add(test_tree_link(AMARK_NODE_LINK, "u", "t"),
-                                                               test_tree_literal(AMARK_NODE_TEXT, "l")));
+    link = (ok == NULL) ? NULL : test_tree_link(AMARK_NODE_LINK, "u", "t");
+    ok = test_tree_add(paragraph, link); /* link が NULL なら NULL。先に親へ付けるので失敗しても残らない */
+    ok = (ok == NULL) ? NULL : test_tree_add(link, test_tree_literal(AMARK_NODE_TEXT, "l"));
     ok = (ok == NULL) ? NULL : test_tree_add(paragraph, test_tree_link(AMARK_NODE_IMAGE, "i.png", NULL));
     ok = (ok == NULL) ? NULL : test_tree_add(doc, test_tree_literal(AMARK_NODE_CODE_BLOCK, "x\n"));
     ok = (ok == NULL) ? NULL : test_tree_add(doc, test_tree_literal(AMARK_NODE_HTML_BLOCK, "<div>"));

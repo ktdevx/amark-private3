@@ -11,9 +11,11 @@
  * - 生成した、または test_tree_add が返したノードは呼び出し側が所有し、根を amark_node_destroy で破棄する
  * - 文字列の引数は NUL 終端文字列で、NULL は空文字列として扱う
  * - 失敗した補助は、その補助の中で生成したノードを破棄して NULL を返す
- * - test_tree_add は入れ子に呼べる。例えば test_tree_add(doc, test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH),
- *   test_tree_literal(AMARK_NODE_TEXT, "a"))) は、どこで失敗しても doc 以外のノードを残さずに NULL を返す
- *   （doc は変更されず、呼び出し側が破棄する）
+ * - test_tree_add は入れ子に呼べる。例えば test_tree_add(doc, test_tree_literal(AMARK_NODE_TEXT, "a")) や
+ *   test_tree_add(test_tree_add(doc, paragraph), text) は、どこで失敗しても doc と既存のノード以外を残さない
+ * - C の引数の評価順は未規定なので、parent と child の両方を同じ呼び出しの引数の中で生成しない
+ *   （例: test_tree_add(test_tree_node(...), test_tree_literal(...))）。parent の生成が先に成功し child が
+ *   失敗すると parent が残る。parent は先に生成して変数に持ち、失敗時は根から破棄する
  *
  * メモリはグローバルアロケータ（amark_malloc 系）で確保する。スレッドセーフでない。
  */
