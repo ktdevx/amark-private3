@@ -150,7 +150,7 @@
   - 完了状態: エラーのテストが成功し、すべての失敗の経路で未完成の文書が返らず、メモリが漏れない
   - _Requirements: 16.2, 16.3, 16.4, 16.5_
 
-- [ ] 7.2 上限と計算量を検証する
+- [x] 7.2 上限と計算量を検証する
   - ブロックの深さの上限（既定値と小さい値）で深い入れ子が止まり残りが段落のテキストになること、ブラケットの上限でテキストとして残ることを確認する
   - 深さの上限を 10 万にして 10 万段の入れ子のブロックと 10 万段の強調相当が呼び出しスタックをあふれさせずに完了することを確認する
   - 病的な入力（入れ子の後の大量の遅延継続行、強調相当の記号の大量の繰り返しと混在、大量のブラケット、大量の参照、テーブル相当の区切り行の大量、空行の多いリスト）について、入力サイズ n と 2n でコールバックの呼び出し回数と確保バイト数が 2.5 倍以下に収まることを決定的に確認する
@@ -178,3 +178,4 @@
 - 6.1: 新しいコールバックの呼び出し箇所では、エンジンの `current_extension` を `ctx.phase` と一緒に保存・設定・復元する。ブロックの拡張は open の時点で `amark_open_block_t.extension_index` に固定（文書とフォールバック段落は `AMARK_EXTENSION_INDEX_NONE`）。デリミタの create は閉じ側を積んだ構文の拡張で呼ぶ。`amark_parser_end` の順はブロックエンジン → インラインエンジン → 定義 → 拡張の状態（逆順）→ 文書。テスト補助に `test_syntax_postprocess_fail(tag)` と `test_syntax_state_fail(tag)`（7.1 用）、全構文の小さな入力 `test_state_inputs`（parser_stream_test.c）
 - 6.2: parser_stream_test.c に全構文の方言 `test_all_syntax_dialect()` と入力 `test_all_inputs`（7.1 / 7.2 で再利用できる）。動的ライブラリの公開シンボルは AMARK_API の宣言と完全に一致する（152 個）
 - 7.1: 全構文のヘルパは tests/support に移した（`test_syntax_add_all_extensions(dialect)`、`TEST_SYNTAX_ALL_INPUT_COUNT`、`test_syntax_all_input(index)`）。失敗を返すテスト拡張 `test_fail`（`test_syntax_fail_arm(point, nth, err)`）。デリミタの match は size_t を返すのでエラーを返せるのは create だけ。この環境には clang の ASan ランタイムがないので、サニタイザは gcc で行う
+- 7.2: 計算量の測定は呼び出し回数（`test_syntax_callback_count` など）と bytes_total で決定的に行う。時間だけに現れる非線形が 2 つある（design.md の Performance & Scalability に記載）: 子を持つインラインのノードを置くたびの node-tree の循環の検査（対象の深さに比例）と、空行で継続するブロックが深いときの空行ごとの継続判定。どちらも `max_nesting_depth` で抑えられる。前者は node-tree に循環の検査を省く内部の挿入を足せば除ける（任意の後続）

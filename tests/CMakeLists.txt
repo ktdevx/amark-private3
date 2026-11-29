@@ -159,3 +159,6 @@ amark_target_warnings(amark_inline_bracket_test)
 
 naos_add_executable(amark_parser_error_test SOURCES parser_error_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_parser_error_test)
+
+naos_add_executable(amark_parser_limits_test SOURCES parser_limits_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_parser_limits_test)

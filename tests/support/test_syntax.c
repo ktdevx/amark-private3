@@ -81,6 +81,12 @@ static size_t ts_inline_calls;
 /* デリミタ処理器の match の呼び出し回数（test_syntax_log_reset で 0 にする） */
 static size_t ts_delimiter_matches;
 
+/*
+ * ブロック構文のコールバック、段落の内容の処理器、後処理、デリミタ処理器の class と create の呼び出し回数
+ * （test_syntax_log_reset で 0 にする）
+ */
+static size_t ts_callbacks;
+
 void test_syntax_log_reset(void)
 {
     ts_log_len = 0;
@@ -88,6 +94,7 @@ void test_syntax_log_reset(void)
     ts_probe_block_count = 0;
     ts_inline_calls = 0;
     ts_delimiter_matches = 0;
+    ts_callbacks = 0;
 }
 
 size_t test_syntax_inline_call_count(void)
@@ -98,6 +105,11 @@ size_t test_syntax_inline_call_count(void)
 size_t test_syntax_delimiter_match_count(void)
 {
     return ts_delimiter_matches;
+}
+
+size_t test_syntax_callback_count(void)
+{
+    return ts_callbacks;
 }
 
 const char *test_syntax_log_get(void)
@@ -165,6 +177,7 @@ static ts_state_t *ts_state_create(void)
 
 static void ts_state_destroy(void *state, void *user_data)
 {
+    ts_callbacks++;
     (void)user_data;
 
     amark_free(state);
@@ -316,6 +329,7 @@ static amark_error_t ts_quote_start(amark_block_context_t *ctx, void *user_data,
 {
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
 
     if (!ts_container_marker(ctx, '>'))
@@ -333,6 +347,7 @@ static amark_error_t ts_quote_start(amark_block_context_t *ctx, void *user_data,
 static amark_error_t ts_quote_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                        amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -345,6 +360,7 @@ static amark_error_t ts_quote_continue(amark_block_context_t *ctx, amark_node_t 
 /* 空行を「最後の行が空行」として記録しない（引用とフェンス。record_blank の上書き） */
 static bool ts_no_blank(const amark_node_t *node, void *state, void *user_data)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -362,6 +378,7 @@ static amark_error_t ts_item_start(amark_block_context_t *ctx, void *user_data, 
     int next;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -412,6 +429,7 @@ static amark_error_t ts_item_continue(amark_block_context_t *ctx, amark_node_t *
 {
     const ts_state_t *item = (const ts_state_t *)state;
 
+    ts_callbacks++;
     (void)node;
     (void)user_data;
 
@@ -435,6 +453,7 @@ static amark_error_t ts_item_continue(amark_block_context_t *ctx, amark_node_t *
 static amark_error_t ts_list_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                       amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)node;
     (void)state;
@@ -480,6 +499,7 @@ static amark_error_t ts_list_finalize(amark_block_context_t *ctx, amark_node_t *
     const amark_node_t *child;
     bool tight = true;
 
+    ts_callbacks++;
     (void)state;
     (void)content;
     (void)user_data;
@@ -516,6 +536,7 @@ static amark_error_t ts_fence_start(amark_block_context_t *ctx, void *user_data,
     ts_state_t *state;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -562,6 +583,7 @@ static amark_error_t ts_fence_continue(amark_block_context_t *ctx, amark_node_t 
     size_t indent = amark_block_context_get_indent(ctx);
     size_t count;
 
+    ts_callbacks++;
     (void)node;
     (void)user_data;
 
@@ -585,6 +607,7 @@ static amark_error_t ts_fence_continue(amark_block_context_t *ctx, amark_node_t 
 static amark_error_t ts_set_literal_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                              amark_slice_t content, void *user_data)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)state;
     (void)user_data;
@@ -598,6 +621,7 @@ static amark_error_t ts_indented_start(amark_block_context_t *ctx, void *user_da
 {
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -618,6 +642,7 @@ static amark_error_t ts_indented_start(amark_block_context_t *ctx, void *user_da
 static amark_error_t ts_indented_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                           amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -644,6 +669,7 @@ static amark_error_t ts_indented_continue(amark_block_context_t *ctx, amark_node
 static amark_error_t ts_indented_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                           amark_slice_t content, void *user_data)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)state;
     (void)user_data;
@@ -666,6 +692,7 @@ static amark_error_t ts_heading_start(amark_block_context_t *ctx, void *user_dat
     amark_node_t *node = NULL;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -702,6 +729,7 @@ static amark_error_t ts_heading_start(amark_block_context_t *ctx, void *user_dat
 static amark_error_t ts_heading_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                          amark_slice_t content, void *user_data)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)node;
     (void)state;
@@ -720,6 +748,7 @@ static amark_error_t ts_html_start(amark_block_context_t *ctx, void *user_data, 
 {
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -742,6 +771,7 @@ static amark_error_t ts_html_start(amark_block_context_t *ctx, void *user_data, 
 static amark_error_t ts_html_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                       amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -762,6 +792,7 @@ static amark_error_t ts_aside_start(amark_block_context_t *ctx, void *user_data,
 {
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
 
     if ((ts_aside_kind == NULL) || !ts_container_marker(ctx, '+'))
@@ -779,6 +810,7 @@ static amark_error_t ts_aside_start(amark_block_context_t *ctx, void *user_data,
 static amark_error_t ts_aside_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                        amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -791,6 +823,7 @@ static amark_error_t ts_aside_continue(amark_block_context_t *ctx, amark_node_t 
 /* 見出しを受け入れない。それ以外は node-tree の規則に従う */
 static bool ts_aside_can_contain(const amark_node_t *node, void *state, const amark_node_kind_t *child, void *user_data)
 {
+    ts_callbacks++;
     (void)state;
     (void)user_data;
 
@@ -809,6 +842,7 @@ static amark_error_t ts_trace_start(amark_block_context_t *ctx, void *user_data,
     ts_state_t *state;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -837,6 +871,7 @@ static amark_error_t ts_trace_start(amark_block_context_t *ctx, void *user_data,
 static amark_error_t ts_trace_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                        amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)user_data;
 
@@ -856,6 +891,7 @@ static amark_error_t ts_trace_continue(amark_block_context_t *ctx, amark_node_t 
 static amark_error_t ts_trace_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                        amark_slice_t content, void *user_data)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)node;
     (void)user_data;
@@ -869,6 +905,8 @@ static amark_error_t ts_trace_finalize(amark_block_context_t *ctx, amark_node_t 
 
 static void ts_trace_destroy(void *state, void *user_data)
 {
+    ts_callbacks++;
+
     ts_logf("drop%u ", ((const ts_state_t *)state)->id);
     ts_state_destroy(state, user_data);
 }
@@ -880,6 +918,7 @@ static amark_error_t ts_rule_start(amark_block_context_t *ctx, void *user_data, 
     size_t count;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -916,6 +955,8 @@ static amark_error_t ts_record_start(amark_block_context_t *ctx, void *user_data
 {
     const ts_record_t *record = (const ts_record_t *)user_data;
 
+    ts_callbacks++;
+
     ts_logf("%s@%lu,%lu,%lu%s ", record->name, (unsigned long)amark_block_context_get_offset(ctx),
             (unsigned long)amark_block_context_get_column(ctx), (unsigned long)amark_block_context_get_indent(ctx),
             amark_block_context_is_blank(ctx) ? ",blank" : "");
@@ -936,6 +977,7 @@ static amark_error_t ts_probe_start(amark_block_context_t *ctx, void *user_data,
     size_t i;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -1225,6 +1267,7 @@ static amark_error_t ts_setext_start(amark_block_context_t *ctx, void *user_data
     amark_node_t *node = NULL;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -1267,6 +1310,7 @@ static amark_error_t ts_table_start(amark_block_context_t *ctx, void *user_data,
     amark_node_t *node = NULL;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -1298,6 +1342,7 @@ static amark_error_t ts_table_start(amark_block_context_t *ctx, void *user_data,
 static amark_error_t ts_table_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                        amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -1368,6 +1413,7 @@ static amark_error_t ts_table_finalize(amark_block_context_t *ctx, amark_node_t 
     size_t i;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)state;
     (void)user_data;
 
@@ -1413,6 +1459,7 @@ static amark_error_t ts_note_start(amark_block_context_t *ctx, const amark_block
 
 static amark_error_t ts_note_lazy_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
 {
+    ts_callbacks++;
     (void)user_data;
 
     return ts_note_start(ctx, &ts_note_lazy, '~', result);
@@ -1421,6 +1468,7 @@ static amark_error_t ts_note_lazy_start(amark_block_context_t *ctx, void *user_d
 static amark_error_t ts_note_strict_start(amark_block_context_t *ctx, void *user_data,
                                           amark_block_start_result_t *result)
 {
+    ts_callbacks++;
     (void)user_data;
 
     return ts_note_start(ctx, &ts_note_strict, '^', result);
@@ -1429,6 +1477,7 @@ static amark_error_t ts_note_strict_start(amark_block_context_t *ctx, void *user
 static amark_error_t ts_note_lazy_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
                                            amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -1441,6 +1490,7 @@ static amark_error_t ts_note_lazy_continue(amark_block_context_t *ctx, amark_nod
 static amark_error_t ts_note_strict_continue(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                              void *user_data, amark_block_continue_result_t *result)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)user_data;
@@ -1456,6 +1506,7 @@ static amark_error_t ts_note_finalize(amark_block_context_t *ctx, amark_node_t *
 {
     amark_error_t err = AMARK_OK;
 
+    ts_callbacks++;
     (void)state;
     (void)user_data;
 
@@ -1485,6 +1536,7 @@ static amark_error_t ts_take_bad_start(amark_block_context_t *ctx, void *user_da
     size_t lines = 0;
     amark_node_t *node = NULL;
 
+    ts_callbacks++;
     (void)user_data;
     *result = AMARK_BLOCK_START_NONE;
 
@@ -1517,11 +1569,20 @@ static amark_error_t ts_take_bad_start(amark_block_context_t *ctx, void *user_da
 
 /* ---- 段落の内容の処理器 ---- */
 
-/* content の行数（\n の数 + 1） */
+/*
+ * content の行数（\n の数 + 1）。記録が容量に達していれば数えずに 0 を返す（数えた結果は記録にしか使わず、
+ * 呼び出しごとに内容の全体を数えると、段落の先頭の行を 1 行ずつ消費する処理器が段落の行数の二乗の手間に
+ * なるため。記録の容量で数える回数が抑えられ、手間は内容の長さに線形になる）
+ */
 static size_t ts_line_count(amark_slice_t content)
 {
     size_t lines = 1;
     size_t i;
+
+    if (ts_log_len >= (TS_LOG_CAPACITY - 1u))
+    {
+        return 0;
+    }
 
     for (i = 0; i < content.len; i++)
     {
@@ -1567,6 +1628,7 @@ static amark_error_t ts_ref_process(amark_block_context_t *ctx, amark_slice_t co
     char *copy;
     amark_error_t err;
 
+    ts_callbacks++;
     (void)user_data;
     *consumed_lines = 0;
     ts_logf("ref(%lu) ", (unsigned long)ts_line_count(content));
@@ -1635,6 +1697,7 @@ static amark_error_t ts_ref_process(amark_block_context_t *ctx, amark_slice_t co
 static amark_error_t ts_skip_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
                                      void *user_data)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)user_data;
 
@@ -2241,24 +2304,28 @@ static amark_error_t ts_rest_parse(amark_inline_context_t *ctx, void *user_data,
     return AMARK_OK;
 }
 
+/* 参照の鍵の最大のバイト数（";" の走査を有界にし、"&" の大量の繰り返しで二乗の手間にしない） */
+#define TS_REF_KEY_MAX 64u
+
 /* 参照の構文: "&<鍵>;" の鍵を名前空間 "test_ref" の定義テーブルで探し、あれば値をテキストにする */
 static amark_error_t ts_ref_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
 {
     amark_slice_t content = amark_inline_context_get_content(ctx);
     size_t offset = amark_inline_context_get_offset(ctx);
     size_t end = offset + 1;
+    size_t limit = ((content.len - end) > TS_REF_KEY_MAX) ? (end + TS_REF_KEY_MAX + 1u) : content.len;
     const char *value;
     amark_error_t err;
 
     (void)user_data;
     ts_inline_calls++;
 
-    while ((end < content.len) && (content.data[end] != ';'))
+    while ((end < limit) && (content.data[end] != ';'))
     {
         end++;
     }
 
-    if (end >= content.len)
+    if (end >= limit)
     {
         return AMARK_OK;
     }
@@ -2439,6 +2506,7 @@ static size_t ts_emphasis_match(const amark_delimiter_info_t *opener, const amar
 /* 強調相当の閉じ側の分類: (開けるなら 3) + (積んだときの長さ % 3) */
 static unsigned ts_emphasis_class(const amark_delimiter_info_t *closer, void *user_data)
 {
+    ts_callbacks++;
     (void)user_data;
 
     return (closer->can_open ? 3u : 0u) + (unsigned)(closer->original_len % 3u);
@@ -2447,6 +2515,7 @@ static unsigned ts_emphasis_class(const amark_delimiter_info_t *closer, void *us
 /* 強調相当のノード: 1 個なら emphasis、2 個なら strong */
 static amark_error_t ts_emphasis_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)user_data;
 
@@ -2469,6 +2538,7 @@ static size_t ts_strike_match(const amark_delimiter_info_t *opener, const amark_
 /* 分類 0 だけ */
 static unsigned ts_class_zero(const amark_delimiter_info_t *closer, void *user_data)
 {
+    ts_callbacks++;
     (void)closer;
     (void)user_data;
 
@@ -2481,6 +2551,7 @@ static unsigned ts_class_zero(const amark_delimiter_info_t *closer, void *user_d
  */
 static unsigned ts_strike_class(const amark_delimiter_info_t *closer, void *user_data)
 {
+    ts_callbacks++;
     (void)user_data;
 
     return (closer->original_len < AMARK_DELIMITER_CLASS_COUNT) ? (unsigned)closer->original_len
@@ -2490,6 +2561,7 @@ static unsigned ts_strike_class(const amark_delimiter_info_t *closer, void *user
 /* 拡張種別 strikethrough のノード */
 static amark_error_t ts_strike_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
 {
+    ts_callbacks++;
     (void)ctx;
     (void)used;
     (void)user_data;
@@ -2513,6 +2585,7 @@ static amark_error_t ts_wave_create(amark_inline_context_t *ctx, size_t used, vo
 {
     amark_slice_t name = amark_node_kind_get_name(amark_node_get_kind(amark_inline_context_get_block(ctx)));
 
+    ts_callbacks++;
     (void)user_data;
     ts_logf("wv(%.*s,%lu) ", (int)name.len, (name.data != NULL) ? name.data : "", (unsigned long)used);
 
@@ -2862,25 +2935,30 @@ static amark_error_t ts_image_open_parse(amark_inline_context_t *ctx, void *user
     return AMARK_OK;
 }
 
+/* 閉じの後ろの URL の最大のバイト数（走査を有界にし、"[a](" の大量の繰り返しで二乗の手間にしない） */
+#define TS_DESTINATION_MAX 64u
+
 /*
- * 閉じの後ろの "(<URL>)"（URL は空白と ")" を含まない）を読み、あれば URL を *url に、"](URL)" の長さを
- * *consumed に書いて true を返す
+ * 閉じの後ろの "(<URL>)"（URL は空白と ")" を含まず、TS_DESTINATION_MAX バイト以下）を読み、あれば URL を *url に、
+ * "](URL)" の長さを *consumed に書いて true を返す
  */
 static bool ts_inline_destination(amark_slice_t content, size_t offset, amark_slice_t *url, size_t *consumed)
 {
     size_t end = offset + 2;
+    size_t limit;
 
     if (((offset + 1) >= content.len) || (content.data[offset + 1] != '('))
     {
         return false;
     }
 
-    while ((end < content.len) && (content.data[end] != ')') && !ts_inline_space(content.data[end]))
+    limit = ((content.len - end) > TS_DESTINATION_MAX) ? (end + TS_DESTINATION_MAX + 1u) : content.len;
+    while ((end < limit) && (content.data[end] != ')') && !ts_inline_space(content.data[end]))
     {
         end++;
     }
 
-    if ((end >= content.len) || (content.data[end] != ')'))
+    if ((end >= limit) || (content.data[end] != ')'))
     {
         return false;
     }
@@ -3289,6 +3367,8 @@ static amark_error_t ts_state_box_start(amark_block_context_t *ctx, void *user_d
     const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
     amark_error_t err;
 
+    ts_callbacks++;
+
     *result = AMARK_BLOCK_START_NONE;
     if (!ts_container_marker(ctx, slot->marker))
     {
@@ -3310,6 +3390,7 @@ static amark_error_t ts_state_box_continue(amark_block_context_t *ctx, amark_nod
 {
     const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
 
+    ts_callbacks++;
     (void)node;
     (void)state;
 
@@ -3322,6 +3403,7 @@ static amark_error_t ts_state_box_continue(amark_block_context_t *ctx, amark_nod
 static amark_error_t ts_state_box_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
                                            amark_slice_t content, void *user_data)
 {
+    ts_callbacks++;
     (void)node;
     (void)state;
     (void)content;
@@ -3343,6 +3425,7 @@ static const amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT] = {
 static amark_error_t ts_state_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
                                       void *user_data)
 {
+    ts_callbacks++;
     (void)content;
     (void)user_data;
 
@@ -3360,6 +3443,7 @@ static const amark_paragraph_processor_t ts_state_processors[TEST_STATE_EXTENSIO
 static size_t ts_state_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer,
                              void *user_data)
 {
+    ts_delimiter_matches++;
     (void)opener;
     (void)closer;
     (void)user_data;
@@ -3370,6 +3454,7 @@ static size_t ts_state_match(const amark_delimiter_info_t *opener, const amark_d
 static amark_error_t ts_state_create_node(amark_inline_context_t *ctx, size_t used, void *user_data,
                                           amark_node_t **node)
 {
+    ts_callbacks++;
     (void)used;
     (void)user_data;
 
@@ -3384,6 +3469,7 @@ static amark_error_t ts_state_mark_parse(amark_inline_context_t *ctx, void *user
 {
     amark_error_t err;
 
+    ts_inline_calls++;
     (void)user_data;
 
     ts_log_inline_state("parse", ctx);
@@ -3402,6 +3488,7 @@ static amark_error_t ts_state_open_parse(amark_inline_context_t *ctx, void *user
 {
     amark_error_t err;
 
+    ts_inline_calls++;
     (void)user_data;
 
     ts_log_inline_state("parse", ctx);
@@ -3422,6 +3509,7 @@ static amark_error_t ts_state_close_parse(amark_inline_context_t *ctx, void *use
     amark_node_t *node = NULL;
     amark_error_t err;
 
+    ts_inline_calls++;
     (void)user_data;
 
     ts_log_inline_state("parse", ctx);
@@ -3463,6 +3551,8 @@ static amark_error_t ts_state_postprocess(amark_node_t *doc, amark_definition_ta
 {
     const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
     const ts_parse_state_t *s = (const ts_parse_state_t *)state;
+
+    ts_callbacks++;
 
     ts_log_append("post(", 5);
     if (s != NULL)

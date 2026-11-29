@@ -62,6 +62,7 @@
  *   "dup(<鍵>=<既存の値>) " を記録して 1 行消費する。呼ばれるたびに先に "ref(<内容の行数>) " を記録する
  * - 段落の内容の処理器 skip（優先順位 1）: 先頭の行が "::" なら 1 行消費する。呼ばれるたびに
  *   "skip(<内容の行数>) " を記録する
+ *   （ref と skip は、記録が容量に達した後は内容の行数を数えない。手間を内容の長さに線形に保つため）
  *
  * TEST_BLOCK_ASIDE と TEST_BLOCK_TRACE のノード種別は test_syntax_add_block_extensions が作る拡張
  * "test_syntax" に属する。これらの構文は、その拡張を含む方言でだけ使える。
@@ -69,6 +70,7 @@
  * インライン構文（test_syntax_inline で得て、test_syntax_add_inline_extension で拡張にする）:
  * - TEST_INLINE_CODE（"`"、code_span）: コードスパン相当。n 個の "`" の並びから、ちょうど n 個の並びまでの
  *   間を code にする。閉じがなければ並び全体を append_text でテキストにして読み飛ばす
+ *   （閉じを毎回探すので、"`" の大量の入力では二乗の手間になる。計算量の確認には使わない）
  * - TEST_INLINE_BREAK（"\n"、break）: 改行相当。trim_trailing_spaces で直前のスペースを取り除き、2 個以上なら
  *   line_break、そうでなければ soft_break を追加する。"br(<取り除いた数>) " を記録する
  * - TEST_INLINE_DOLLAR_A（"$"、dollar_a、優先順位 0）と TEST_INLINE_DOLLAR_B（"$"、dollar_b、優先順位 1）:
@@ -81,8 +83,8 @@
  *   ノードの数> " を記録して処理しない。対象の番号は get_block のノードに、記録の後で初めて見た順に
  *   1 から振る（test_syntax_log_reset で振り直す）
  * - TEST_INLINE_REST（"^"、rest）: 大きすぎる advance で内容の終わりまで進め、"rest@<前>-><後> " を記録する
- * - TEST_INLINE_REF（"&"、ref_use）: "&<鍵>;" の鍵を名前空間 "test_ref"（段落の内容の処理器 ref が登録する）で
- *   探し、あれば値を append_text でテキストにする
+ * - TEST_INLINE_REF（"&"、ref_use）: "&<鍵>;" の鍵（64 バイト以下）を名前空間 "test_ref"（段落の内容の処理器 ref が
+ *   登録する）で探し、あれば値を append_text でテキストにする
  * - TEST_INLINE_BAD_NODE（"@"、bad_node）: 契約違反。解析中の対象自身（親を持つ）を append_node に渡し、
  *   失敗を無視して 1 バイト進めて処理したと答える
  * - TEST_INLINE_SPACE_TRIM（" "、space_trim）: trim_trailing_spaces を呼んで処理しない（handled は偽）
@@ -119,11 +121,12 @@
  * - TEST_INLINE_IMAGE_OPEN（"!"、image_open）: 画像相当の開き。"![" を TEST_BRACKET_IMAGE のフラグで push_bracket
  *   する（次が "[" でなければ処理しない）
  * - TEST_INLINE_LINK_CLOSE（"]"、link_close）: リンクと画像の閉じ。最も上の開きがなければ処理しない。無効なら
- *   remove_bracket で取り除いて "]" をテキストにする。有効なら、後ろの "(<URL>)"（URL は空白と ")" を含まない）
- *   か、開きの直後の位置（get_content_offset）から "]" までのラベルを名前空間 "test_ref" の定義テーブルで
- *   探した値（"lb(<ラベル>) " を記録する。64 バイトを超えるラベルは探さない）を URL にして、開きのフラグが
- *   TEST_BRACKET_IMAGE なら image、そうでなければ link で close_bracket し、link の後で TEST_BRACKET_LINK の
- *   開きを無効にする。どちらもなければ remove_bracket で取り除いて処理しなかったと答える（"]" はテキスト）
+ *   remove_bracket で取り除いて "]" をテキストにする。有効なら、後ろの "(<URL>)"（URL は空白と ")" を
+ *   含まない 64 バイト以下）か、開きの直後の位置（get_content_offset）から "]" までのラベルを名前空間
+ *   "test_ref" の定義テーブルで探した値（"lb(<ラベル>) " を記録する。64 バイトを超えるラベルは探さない）を
+ *   URL にして、開きのフラグが TEST_BRACKET_IMAGE なら image、そうでなければ link で close_bracket し、
+ *   link の後で TEST_BRACKET_LINK の開きを無効にする。どちらもなければ remove_bracket で取り除いて処理
+ *   しなかったと答える（"]" はテキスト）
  * - TEST_INLINE_PUSH_DECLINE（"{"、push_decline）: "{" を push_bracket してから処理しなかったと答える
  *   （取り消しの確認用）。"pd(<o / x>,<pushed の 1 / 0>) " を記録する
  * - TEST_INLINE_CLOSE_DECLINE（"}"、close_decline）: 契約違反。最も上の開きを emphasis で close_bracket してから
@@ -270,6 +273,15 @@ size_t test_syntax_inline_call_count(void);
 
 /* 記録を空にしてからのテスト用のデリミタ処理器の match の呼び出し回数（test_syntax_log_reset で 0 にする） */
 size_t test_syntax_delimiter_match_count(void);
+
+/*
+ * 記録を空にしてからの、テスト用の構文のブロックのコールバック（開始判定・継続判定・クローズ時の処理・
+ * can_contain・record_blank・destroy_state）、段落の内容の処理器、後処理、デリミタ処理器の class と create の
+ * 呼び出し回数（test_syntax_log_reset で 0 にする。契約違反をする構文と拡張 "test_fail" は、他の構文と共有する
+ * 関数の分だけを数える）。
+ * test_syntax_inline_call_count、test_syntax_delimiter_match_count と合わせてコールバックの呼び出し回数を数える
+ */
+size_t test_syntax_callback_count(void);
 
 /* id のインライン構文の記述子（静的データ）。範囲外なら NULL */
 const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id);
