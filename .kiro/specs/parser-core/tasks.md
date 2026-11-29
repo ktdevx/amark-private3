@@ -81,7 +81,7 @@
   - 完了状態: ライブラリがビルドされ、行カーソルの振る舞いは 4.2 のブロック構文のテスト（タブの部分消費を含む）で確認できる状態になる
   - _Requirements: 3.6, 5.4, 6.5_
 
-- [ ] 4.2 ブロック構文の開始・継続・クローズ・子の受け入れを実装する
+- [x] 4.2 ブロック構文の開始・継続・クローズ・子の受け入れを実装する
   - 1 行の処理を設計の順（外側からの継続判定 → RAW なら開始判定なし → 優先順位の順の開始判定と、コンテナの後の続行 → 遅延継続の判定 → 未一致のクローズ → 空行の記録 → 内容の追加 → 行の後のクローズ）で実装する。開始文字の絞り込み、開かなかった場合の位置の復元、深さの上限での試行の停止を含める
   - ブロックを開く操作（所有の引き取り、方言に含まれる任意の構文での open、受け入れる祖先までのクローズ、1 回の開始で開ける数の制限、契約違反の検出）、開始中の内容の追加、行の後のクローズの指示を実装する
   - 4 種の内容の扱い、RAW への行の追加、継続判定の「閉じる」結果、クローズ時処理への内容の受け渡し、ブロックの状態の後片付けを 1 回だけ呼ぶ規則（正常・失敗・リセット・破棄）を実装する
@@ -169,3 +169,4 @@
 - 3.3: parser.c が唯一のブロック段階とインライン段階の橋渡し。finish の順は 行（at_end）→ block_engine_finish → インラインの走査（ブロック記録が生きている間）→ amark_node_normalize →（6.1 の後処理はここ）→ amark_parser_end。`document != NULL` は「解析中」を表す。インライン走査はブロック記録の `inline_target` を見る。拡張の解析状態・後処理（6.1）と定義テーブル（4.3）は `amark_parser_begin` / `amark_parser_end` に差し込む。スモークの事例は scratchpad/t33/smoke.c、レビューの敵対的事例は scratchpad/rev33/adv.c（3.4 で再利用できる）
 - 3.4: テストは `tests/parser_{input,fallback,stream}_test.c`。各スイートの NAOS_TEARDOWN で `test_allocator_stats().live == 0` を確認する。4.6 の事例は fallback テストへ、全構文の入力・8.3・12.1 は stream テストの `test_inputs` 表へ後続タスクが追記する。テスト実行ファイルは `$B/bin/` に出る
 - 4.1: 行カーソルは `src/parser/block_line.c`、文脈の行 API は `src/parser/block_context.c`（段階 NONE / START / CONTINUE / FINALIZE で検査）。段階の切り替えは必ず「保存 → 設定 → 呼び出し → 復元」とし NONE に戻さない（開始判定の中からブロックが閉じられるため）。RAW の内容は `amark_block_line_append_rest`（部分消費のタブを空白で補う）を使う。カーソルの保存・復元は `amark_block_line_t` の構造体のコピー。桁はコードポイントごとに 1、`advance(bytes)` は cmark と同じく部分消費中のタブも 1 バイトと数える
+- 4.2: エンジンは粘着する `context_error` を持つ。エラーを返す文脈関数（契約違反、open / add_content の確保失敗など）は `amark_block_engine_record_error` を呼び、構文が戻り値を無視しても解析を失敗させる（4.3 / 4.4 / 5.x の文脈関数も同様にする）。INLINE のブロックは段落と同じ `amark_paragraph_append_line` / `add_line` と line_ends を共有するので、4.4 の遅延継続と引き取りは LAZY フラグの INLINE ブロックを段落と同様に扱える。`engine->closing` は finalize の間のクローズ中のブロック（4.4 の set_inline_content / add_inline_target 用）。4.4 で TEST_BLOCK_INDENTED の開始に「段落を中断する位置でも遅延継続の可能性もない」条件を、引用・フェンスのテスト構文に空行の記録の上書きを加える。深さの上限は試行だけを止めるため、1 回の開始で最大 OPEN_MAX_PER_START - 1 段超えうる（research.md で許容）

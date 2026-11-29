@@ -339,9 +339,11 @@ struct amark_block_context
 
 /*
  * ブロック段階（block_engine.c）。開いているブロックのスタック（文書が底、常に 1 段以上）と、
- * ノードのポインタをキーとするブロック記録の表を持つ。1 行ごとに、外側から継続判定、継続しなかった
- * ブロックのクローズ、内容の追加（行が空行でなく、tip が子のブロックを持つならフォールバック段落を開く）を
- * 行う。文書は所有しない（パーサが所有する）
+ * ノードのポインタをキーとするブロック記録の表を持つ。1 行ごとに、外側から継続判定 → 最後に継続した
+ * ブロックが RAW でなければ優先順位の順の開始判定（コンテナが開けば同じ行で続ける）→ 未一致のブロックの
+ * クローズ → 内容の追加（tip の内容の扱いに従う。tip が子のブロックを持ち行が空行でなければフォールバック
+ * 段落を開く）→ 行の後のクローズの順に行う。文書は所有しない（パーサが所有する）。
+ * スタックの添字はブロックの深さ（文書が 0）と一致し、閉じるまで変わらない
  */
 struct amark_block_engine
 {
@@ -357,6 +359,26 @@ struct amark_block_engine
 
     amark_block_line_t line; /* 処理中の行 */
     amark_block_context_t ctx;
+
+    /* 1 行の処理の一時状態 */
+    size_t matched;   /* 最後に継続したブロックの添字（文書は常に継続する） */
+    size_t container; /* 開くブロックの追加先の添字（get_container） */
+    bool unmatched_closed; /* この行で未一致のブロックを閉じ終えた（最初の open の直前に閉じる） */
+    size_t continuing;       /* 継続判定中のブロックの添字（CONTINUE の間だけ有効） */
+    size_t close_after_from; /* close_after_line が指示されたブロックの最小の添字。なければ SIZE_MAX */
+
+    /* 開始判定 1 回（start の 1 回の呼び出し）の一時状態 */
+    size_t start_opened; /* この開始判定で開いたブロックの数 */
+    size_t last_opened; /* この開始判定で最後に開いたブロックの添字（start_opened > 0 のとき有効） */
+
+    /*
+     * 文脈関数の失敗（契約違反、確保の失敗など）の最初のエラー。コールバックがそのエラーを無視して
+     * AMARK_OK を返しても、エンジンはコールバックの後でこれを解析の結果とする
+     */
+    amark_error_t context_error;
+
+    /* クローズ時の処理（finalize）の間、閉じているブロック（スタックから外した写し）。それ以外は NULL */
+    const amark_open_block_t *closing;
 };
 
 /*
@@ -375,6 +397,36 @@ amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amar
 
 /* 文書の終わり: 開いているブロックを内側から閉じる（文書は開いたまま）。エラーは process_line と同じ扱い */
 amark_error_t amark_block_engine_finish(amark_block_engine_t *engine);
+
+/*
+ * 開始判定の中の open（block_context.c から呼ぶ。文脈の段階、syntax と node が NULL でないこと、node が
+ * 親を持たず文書でないことは呼び出し側が検査済み）。syntax が方言に含まれない、この開始判定で既に
+ * AMARK_BLOCK_OPEN_MAX_PER_START 個開いた、葉を開いた後にさらに開く場合は AMARK_ERROR_INVALID_ARGUMENT。
+ * 最初の open の直前に未一致のブロックを閉じ、追加先から外側へ node の種別を受け入れる最初のブロックを
+ * 探して内側のブロックを閉じ（文書まで受け入れなければ AMARK_ERROR_INVALID_CHILD）、node を子として
+ * 追加して積む。node と state の所有は成否にかかわらず引き取り、失敗は context_error に記録する
+ */
+amark_error_t amark_block_engine_open(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
+                                      amark_node_t *node, void *state);
+
+/*
+ * 開始判定の中の add_content: この開始判定で最後に開いたブロックの内容に text を追記する（RAW は生の
+ * 追記、INLINE は 1 行として追加）。何も開いていない、最後に開いたブロックが BLOCKS か NONE、text の
+ * data が NULL で len が 1 以上なら AMARK_ERROR_INVALID_ARGUMENT。失敗は context_error に記録する
+ */
+amark_error_t amark_block_engine_add_start_content(amark_block_engine_t *engine, amark_slice_t text);
+
+/*
+ * close_after_line: 開始判定の中では最後に開いたブロックを、継続判定の中では継続判定中のブロックを、
+ * この行の内容を加えた後で閉じるよう印を付ける。開始判定で何も開いていなければ何もしない
+ */
+void amark_block_engine_close_after_line(amark_block_engine_t *engine);
+
+/*
+ * 文脈関数の失敗 err を記録する（最初の 1 つだけを保つ）。文脈がコールバックの外（段階 NONE）なら
+ * 記録しない
+ */
+void amark_block_engine_record_error(amark_block_engine_t *engine, amark_error_t err);
 
 /*
  * node のブロック記録を返す。なければ NULL。インライン対象は inline_target が true の記録で、
@@ -396,11 +448,18 @@ void amark_block_engine_deinit(amark_block_engine_t *engine);
 extern const amark_block_syntax_t amark_paragraph_syntax;
 
 /*
- * 段落 block に行の残り rest を 1 行として加える: 先頭のスペースとタブを除き、2 行目以降は前に \n を
- * 置き、行の終わりの位置を記録する（4.3）。確保に失敗すれば AMARK_ERROR_NO_MEMORY を返し、block を
+ * INLINE のブロック block（フォールバック段落を含む）に行の残り rest を 1 行として加える: 先頭のスペースとタブを除き、2
+ * 行目以降は前に \n を 置き、行の終わりの位置を記録する（4.3）。確保に失敗すれば AMARK_ERROR_NO_MEMORY を返し、block を
  * 変えない
  */
 amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t rest);
+
+/*
+ * INLINE のブロック block に text をそのまま 1 行として加える（先頭の空白を除かない）。2 行目以降は前に
+ * \n を置き、行の終わりの位置を記録する。確保に失敗すれば AMARK_ERROR_NO_MEMORY を返し、block を
+ * 変えない
+ */
+amark_error_t amark_paragraph_append_line(amark_open_block_t *block, amark_slice_t text);
 
 /*
  * 段落 block を閉じる準備をする。行が残らなければ *keep を false にする（呼び出し側がノードを取り除く）。

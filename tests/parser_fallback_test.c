@@ -7,7 +7,8 @@
  * 構文を登録しない場合の解析（フォールバック）のテスト。構文を含まない方言で、空行で区切られた行の並びが
  * それぞれ 1 つの段落になること、スペースとタブだけの行が空行になること、各行の先頭の空白と最後の行の
  * 末尾の空白が除かれ行が改行文字 1 つで連結されること、各段落の子がテキスト 1 つであること、空入力と
- * 空行だけの入力で子のない文書になることを確かめる。
+ * 空行だけの入力で子のない文書になること、ブロック構文を登録していてもどの構文も始まらず、どのブロックにも
+ * 受け入れられない行が段落の継続か新しい段落になることを確かめる。
  */
 #include <amark/dialect.h>
 #include <amark/error.h>
@@ -20,6 +21,7 @@
 #include <naos/naos.h>
 
 #include "support/test_allocator.h"
+#include "support/test_syntax.h"
 #include "support/test_tree_dump.h"
 
 #include <stddef.h>
@@ -210,6 +212,56 @@ NAOS_TEST(many_paragraphs)
     amark_free(input);
 }
 
+/* ---- ブロック構文が登録されている場合（4.6） ---- */
+
+/* dialect で data を一括パースしたダンプが expected と一致することを確かめる */
+static void test_expect_with(amark_dialect_t *dialect, const char *data, size_t len, const char *expected)
+{
+    amark_node_t *doc = NULL;
+    char *dump;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data, len, NULL, &doc));
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(lines_no_syntax_takes_become_paragraphs)
+{
+    amark_dialect_t *dialect = NULL;
+    const amark_block_syntax_t *records[2];
+
+    /* 開始判定を持つが何も開かない構文だけの方言 */
+    records[0] = test_syntax_block(TEST_BLOCK_RECORD_A);
+    records[1] = test_syntax_block(TEST_BLOCK_RECORD_B);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_extension(dialect, "records", records, 2));
+    test_expect_with(dialect, LIT("  a  \nb\n\n\tc"),
+                     "(document (paragraph (text \"a  \\nb\")) (paragraph (text \"c\")))");
+    test_expect_with(dialect, LIT(" \n\t\n"), "(document)");
+    amark_dialect_destroy(dialect);
+
+    /* 構文の記号で始まらない行は段落の継続か新しい段落になる */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_block_extensions(dialect));
+    test_expect_with(dialect, LIT("plain\n  text  \n\nmore"),
+                     "(document (paragraph (text \"plain\\ntext\")) (paragraph (text \"more\")))");
+
+    /* 開いているブロックに受け入れられない行（ブロックが閉じた後の行）は文書の下の新しい段落になる */
+    test_expect_with(dialect, LIT("> q\n\nb\nc"),
+                     "(document (block_quote (paragraph (text \"q\"))) (paragraph (text \"b\\nc\")))");
+    test_expect_with(dialect, LIT("```\nx\n```\ny\nz"),
+                     "(document (code_block \"x\\n\") (paragraph (text \"y\\nz\")))");
+    test_expect_with(dialect, LIT("# h\ny"), "(document (heading level=1 (text \"h\")) (paragraph (text \"y\")))");
+
+    /* 子のブロックを持つブロックの中では、その中の段落になる */
+    test_expect_with(dialect, LIT("> q\n>\n> r"),
+                     "(document (block_quote (paragraph (text \"q\")) (paragraph (text \"r\"))))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(parser_fallback,
     NAOS_SET_SETUP(install_allocator),
@@ -218,7 +270,8 @@ NAOS_SUITE(parser_fallback,
     NAOS_ADD_TEST(whitespace_is_stripped_and_lines_are_joined),
     NAOS_ADD_TEST(each_paragraph_has_one_text),
     NAOS_ADD_TEST(empty_and_blank_only_input),
-    NAOS_ADD_TEST(many_paragraphs)
+    NAOS_ADD_TEST(many_paragraphs),
+    NAOS_ADD_TEST(lines_no_syntax_takes_become_paragraphs)
 )
 
 NAOS_MAIN(

@@ -5,9 +5,10 @@
 
 /*
  * 分割供給と状態遷移のテスト。前処理とフォールバックの代表的な入力（行末の混在、CR LF の途中、多バイト
- * 文字の途中、不正なバイト、BOM、NUL、空白だけの行）を全分割点の 2 分割と 1 バイトずつの供給で与えて、
- * 一括パースと同じダンプになること、一括パースが生成・供給・終了・破棄と同じ木を返すこと、長さ 0 の
- * 供給、参照先のない入力、終了後の拒否、リセット後の再利用、オプションの既定値と範囲外、パーサの破棄と
+ * 文字の途中、不正なバイト、BOM、NUL、空白だけの行）とテスト用のブロック構文を通る入力を全分割点の
+ * 2 分割と 1
+ * バイトずつの供給で与えて、一括パースと同じダンプになること、一括パースが生成・供給・終了・破棄と同じ木を返すこと、長さ
+ * 0 の 供給、参照先のない入力、終了後の拒否、リセット後の再利用、オプションの既定値と範囲外、パーサの破棄と
  * リセットが返した文書に影響しないこと、標準種別だけの文書がパーサと方言の破棄の後も走査・破棄できる
  * こと、確保の失敗注入の網羅パターン（各回で NO_MEMORY か成功、後片付けの後に生存ブロック 0）を確かめる。
  */
@@ -24,6 +25,7 @@
 #include <naos/naos.h>
 
 #include "support/test_allocator.h"
+#include "support/test_syntax.h"
 #include "support/test_tree_dump.h"
 
 #include <stddef.h>
@@ -69,6 +71,16 @@ static const test_input_t test_inputs[] = {
 };
 
 #define TEST_INPUT_COUNT (sizeof(test_inputs) / sizeof(test_inputs[0]))
+
+/* テスト用のブロック構文（support/test_syntax.h）を通る入力（CR LF、タブの部分消費、多バイト文字、不正バイトを含む） */
+static const test_input_t test_block_inputs[] = {
+    TEST_INPUT("> a\r\n> > b\r\n>\tc\r\n\r\nd"),
+    TEST_INPUT("- a\n- b\n\n  c\n- ```x\n  y\r  ```\n# h #\r\n+ # z\n+ \xE3\x81\x82\xC0"),
+    TEST_INPUT(">\t\tfoo\n-\t\tbar\n    code\n\n\tmore\n"),
+    TEST_INPUT("<div>\r\n<p>\r\n-->\r\nafter\n<!-- x -->\n%% q\n% r\n%"),
+};
+
+#define TEST_BLOCK_INPUT_COUNT (sizeof(test_block_inputs) / sizeof(test_block_inputs[0]))
 
 /* 代表の入力とその一括パースのダンプ */
 static const char test_basic_input[] = "a\n  b  \n\n \t\nc\t \r\nd\re  ";
@@ -130,18 +142,17 @@ NAOS_TEARDOWN(restore_default)
 
 /* ---- 分割供給（2.1、2.2、2.3、2.4） ---- */
 
-NAOS_TEST(every_two_way_split_matches_one_shot)
+/* inputs[0, count) を dialect で全分割点の 2 分割で供給し、一括パースと同じダンプになることを確かめる */
+static void test_check_two_way_splits(amark_dialect_t *dialect, const test_input_t *inputs, size_t count)
 {
-    amark_dialect_t *dialect = NULL;
     amark_parser_t *parser = NULL;
     size_t k;
 
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
 
-    for (k = 0; k < TEST_INPUT_COUNT; k++)
+    for (k = 0; k < count; k++)
     {
-        const test_input_t *in = &test_inputs[k];
+        const test_input_t *in = &inputs[k];
         char *expected = test_parse_dump(dialect, in->data, in->len);
         size_t cut;
 
@@ -159,21 +170,19 @@ NAOS_TEST(every_two_way_split_matches_one_shot)
     }
 
     amark_parser_destroy(parser);
-    amark_dialect_destroy(dialect);
 }
 
-NAOS_TEST(byte_at_a_time_matches_one_shot)
+/* inputs[0, count) を dialect で 1 バイトずつ供給し、一括パースと同じダンプになることを確かめる */
+static void test_check_byte_feeds(amark_dialect_t *dialect, const test_input_t *inputs, size_t count)
 {
-    amark_dialect_t *dialect = NULL;
     amark_parser_t *parser = NULL;
     size_t k;
 
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
 
-    for (k = 0; k < TEST_INPUT_COUNT; k++)
+    for (k = 0; k < count; k++)
     {
-        const test_input_t *in = &test_inputs[k];
+        const test_input_t *in = &inputs[k];
         char *expected = test_parse_dump(dialect, in->data, in->len);
         size_t i;
 
@@ -190,6 +199,34 @@ NAOS_TEST(byte_at_a_time_matches_one_shot)
     }
 
     amark_parser_destroy(parser);
+}
+
+NAOS_TEST(every_two_way_split_matches_one_shot)
+{
+    amark_dialect_t *dialect = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    test_check_two_way_splits(dialect, test_inputs, TEST_INPUT_COUNT);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(byte_at_a_time_matches_one_shot)
+{
+    amark_dialect_t *dialect = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    test_check_byte_feeds(dialect, test_inputs, TEST_INPUT_COUNT);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(block_syntax_inputs_split_match_one_shot)
+{
+    amark_dialect_t *dialect = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_block_extensions(dialect));
+    test_check_two_way_splits(dialect, test_block_inputs, TEST_BLOCK_INPUT_COUNT);
+    test_check_byte_feeds(dialect, test_block_inputs, TEST_BLOCK_INPUT_COUNT);
     amark_dialect_destroy(dialect);
 }
 
@@ -789,6 +826,7 @@ NAOS_SUITE(parser_stream,
     NAOS_SET_TEARDOWN(restore_default),
     NAOS_ADD_TEST(every_two_way_split_matches_one_shot),
     NAOS_ADD_TEST(byte_at_a_time_matches_one_shot),
+    NAOS_ADD_TEST(block_syntax_inputs_split_match_one_shot),
     NAOS_ADD_TEST(one_shot_parse_matches_create_feed_finish),
     NAOS_ADD_TEST(zero_length_feed_does_nothing),
     NAOS_ADD_TEST(null_data_is_rejected_without_state_change),

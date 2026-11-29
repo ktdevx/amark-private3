@@ -7,7 +7,8 @@
  * フォールバック段落: エンジンが所有する内部の静的な構文と、段落の行の追加・閉じる準備。
  * 段落の内容は「各行の先頭のスペースとタブを除いた行」を \n で連結したもので、最後の行の末尾の
  * スペースとタブは閉じるときに除く（4.3）。各行の内容の中の終わりの位置を記録し、行単位の提供と
- * 引き取りに備える。
+ * 引き取りに備える。行の追加（amark_paragraph_add_line / amark_paragraph_append_line）は、フォールバック段落に
+ * 限らず INLINE のブロックに共通に使う（開始中の add_content と、行の残りの追加）。
  */
 #include "parser/parser_internal.h"
 
@@ -90,19 +91,10 @@ static amark_error_t amark_paragraph_reserve_line(amark_open_block_t *block)
     return AMARK_OK;
 }
 
-amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t rest)
+amark_error_t amark_paragraph_append_line(amark_open_block_t *block, amark_slice_t text)
 {
-    size_t start = 0;
-    size_t len;
     size_t sep = (block->line_count > 0) ? 1 : 0;
     amark_error_t err;
-
-    while ((start < rest.len) && amark_paragraph_is_space_or_tab(rest.data[start]))
-    {
-        start++;
-    }
-
-    len = rest.len - start;
 
     /* 確保を先に済ませ、追記は失敗しないようにする（失敗時に block を変えない） */
     err = amark_paragraph_reserve_line(block);
@@ -111,12 +103,12 @@ amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t 
         return err;
     }
 
-    if (len > (SIZE_MAX - sep))
+    if (text.len > (SIZE_MAX - sep))
     {
         return AMARK_ERROR_OVERFLOW;
     }
 
-    err = amark_buffer_reserve(&block->content, sep + len);
+    err = amark_buffer_reserve(&block->content, sep + text.len);
     if (err != AMARK_OK)
     {
         return err;
@@ -127,15 +119,27 @@ amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t 
         (void)amark_buffer_append_char(&block->content, '\n');
     }
 
-    if (len > 0)
+    if (text.len > 0)
     {
-        (void)amark_buffer_append(&block->content, rest.data + start, len);
+        (void)amark_buffer_append(&block->content, text.data, text.len);
     }
 
     block->line_ends[block->line_count] = block->content.len;
     block->line_count++;
 
     return AMARK_OK;
+}
+
+amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t rest)
+{
+    size_t start = 0;
+
+    while ((start < rest.len) && amark_paragraph_is_space_or_tab(rest.data[start]))
+    {
+        start++;
+    }
+
+    return amark_paragraph_append_line(block, amark_slice_make(rest.data + start, rest.len - start));
 }
 
 amark_error_t amark_paragraph_close(amark_open_block_t *block, bool *keep)

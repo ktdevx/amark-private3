@@ -141,3 +141,6 @@ amark_target_warnings(amark_parser_fallback_test)
 
 naos_add_executable(amark_parser_stream_test SOURCES parser_stream_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_parser_stream_test)
+
+naos_add_executable(amark_block_syntax_test SOURCES block_syntax_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_block_syntax_test)
