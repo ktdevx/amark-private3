@@ -98,3 +98,4 @@
 ## Implementation Notes
 - 空のスライスは `amark_slice_make(NULL, 0)` でありうる。`data + offset` の演算の前に `len == 0` で早期に返す（NULL + 0 は C99 で未定義動作。clang の `-fsanitize=undefined -fsanitize-trap=undefined` で検出できる）
 - `test_tree_add(親の生成, 子の生成)` のように同じ呼び出しの引数で親と子を両方生成しない（評価順が未規定で、clang では親が残ってリークする）。親を先に付けてから子を足す
+- `tree/node_walk.h` は `src/html/html_internal.h` だけが include する（他の html の .c は html_internal.h 経由で使う）
