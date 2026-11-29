@@ -49,7 +49,7 @@
   - 完了状態: データのテストで `!` と `£` と `、` が句読点で `a` が句読点でないこと、U+3000 が空白であること、多バイト文字の直後の位置で直前の文字が正しく復号されること、`ẞ` の畳み込みが `ss` であること、表が昇順で重複がないこと、両方の生成物の先頭に出典と SHA-256 があることが確認され、動的ライブラリが `amark_unicode_*` を export せず、ビルドが Python を必要としない。共有モジュールは markdown-renderer が使うため、その変更は markdown-renderer の再検証を伴う
   - _Requirements: 7.1, 7.7, 10.2, 10.3, 10.4, 10.5_
 
-- [ ] 2.2 エンティティ表の生成器、文字参照の復号、エスケープの解決を実装する
+- [x] 2.2 エンティティ表の生成器、文字参照の復号、エスケープの解決を実装する
   - entities.json から `;` で終わる名前だけを名前の昇順に並べた表を、出典・取得日・SHA-256・CC BY 4.0 の帰属付きで出力する生成器を置き、生成物をコミットする
   - 規則の層の共有部品（`src/syntax/syntax_entity_decode.c`）に、名前付き・10 進（1〜7 桁）・16 進（1〜6 桁）の文字参照の照合と復号（0、サロゲート、範囲外は U+FFFD）と、バックスラッシュエスケープと文字参照をまとめて解決する処理を実装する
   - 第三者のライセンス表記の一覧に、エンティティ表（`src/syntax/syntax_entity_data.c`）と Unicode データ（`src/base/unicode_class_data.c`、`src/syntax/syntax_case_fold_data.c`）の対象ファイル・出典・ライセンスを記し、インストール対象に加える
@@ -166,3 +166,4 @@
 - 1.3: C2（4.7 の `> - a` / `>` / `> - b` の loose）と C3（5.2 の内容ごとの記憶）の確認のコメントは、それぞれのタスクのテストに書き加える（現状は tests/cmark_dialect_test.c の冒頭に置き場所だけ記した）
 - 1.4: 固定した spec.txt は上流のタグ 0.31.2 のもの（spec.commonmark.org の版は YAML の前書きを含まない）。適合テスト amark_cmark_spec_test は現在 CTest に登録しない素の実行ファイル（引数: spec のパス、`--summary`。終了コード 0 全一致 / 1 不一致 / 2 読み込み失敗）で、6.2 で naos_add_executable に移す。各構文のタスクは `build/bin/amark_cmark_spec_test --summary` で節ごとの一致数を報告する
 - 2.1: 非公開の部品（unicode_class、CharClass、表）のテストは amark_node_walk_test の前例に従い、非公開のソースをテスト実行ファイルへ直接コンパイルし src/ を include パスに加える。表は 0x80 以上だけを持ち（ASCII はコードで判定）、テストのために extern const の表を公開しているが、markdown-renderer などの利用者は関数だけを使う。生成物が参照する THIRD_PARTY_NOTICES.md は 2.2 で作る
+- 2.2: `amark_syntax_unescape` は確保失敗のとき out に途中までの内容を残す（非公開の部品）。利用側（4.4 の info、4.6 の定義、5.4 の宛先と title）は一時バッファに解決するか、失敗を解析の失敗として返す。エンティティ生成器は取得日を `--retrieved` で受け取る

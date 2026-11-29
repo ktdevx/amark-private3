@@ -89,3 +89,8 @@ if(AMARK_INSTALL)
 
     install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 endif()
+
+# commonmark: 第三者のライセンス表記（エンティティ表と Unicode データ）を LICENSE と同じ場所へインストールする
+if(AMARK_INSTALL)
+    install(FILES "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+endif()

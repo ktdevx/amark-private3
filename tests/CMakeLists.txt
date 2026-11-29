@@ -222,6 +222,7 @@ target_compile_definitions(amark_cmark_spec_test PRIVATE AMARK_CMARK_SPEC_PATH="
 # 共有の文字分類（src/base/unicode_class.c）と規則の層の文字の共有部品（src/syntax/syntax_chars.c）は非公開で
 # export しないため、生成物の表とともにテスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて
 # base/unicode_class.h と syntax/syntax_internal.h を include する（これらのソースは公開 API だけを呼ぶ）。
+# 名前付き文字参照の表（src/syntax/syntax_entity_data.c）も同じく直接コンパイルして検査する。
 # 生成物の先頭の記録を読む検査のため、ソースディレクトリをコンパイル定義 AMARK_SOURCE_DIR で渡す
 naos_add_executable(amark_syntax_data_test
     SOURCES syntax_data_test.c
@@ -229,7 +230,24 @@ naos_add_executable(amark_syntax_data_test
         ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_chars.c
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_case_fold_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_data.c
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_data_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_data_test)
 target_compile_definitions(amark_syntax_data_test PRIVATE AMARK_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+# commonmark: インライン構文の境界のテスト
+# 規則の層の共有部品（文字参照の復号とエスケープの解決 src/syntax/syntax_entity_decode.c と、その依存の文字の
+# 共有部品・共有の文字分類・生成物の表）は非公開で export しないため、テスト実行ファイルへ直接コンパイルし、
+# src/ を include パスに加えて syntax/syntax_internal.h を include する（これらのソースは公開 API だけを呼ぶ）
+naos_add_executable(amark_syntax_inline_test
+    SOURCES syntax_inline_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_chars.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_case_fold_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_decode.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_inline_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_inline_test)

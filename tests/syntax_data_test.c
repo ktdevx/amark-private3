@@ -14,6 +14,9 @@
  * - 内容の位置の直前・直後の文字の復号（多バイト文字の直後を含む）と、先頭・末尾の行末の扱い
  * - `ẞ` の畳み込みが `ss`（要件 7.7、10.2）
  * - 2 つの生成物の先頭に出典の URL・版・SHA-256・ライセンスの記録がある（ソースを読む検査、要件 10.3、10.5）
+ * - 名前付き文字参照の表（src/syntax/syntax_entity_data.c）が名前の昇順で重複がなく、`amp`・2 コードポイントの
+ *   `ngE`・最長の `CounterClockwiseContourIntegral` を持ち、`;` で終わる名前だけ（2125 項目）からなる。生成物の
+ *   先頭に出典の URL・取得日・SHA-256・CC BY 4.0 の帰属がある（要件 10.1、10.3、10.5）
  * 生成物のパスはコンパイル定義 AMARK_SOURCE_DIR からたどる。
  */
 #include "base/unicode_class.h"
@@ -228,6 +231,121 @@ NAOS_TEST(case_fold_every_entry_found)
     }
 }
 
+/* ---- 名前付き文字参照の表 ---- */
+
+/* 表の名前 name を探し、見つかればその項目を返す（線形探索。表の検査用） */
+static const amark_syntax_entity_t *test_find_entity(const char *name)
+{
+    size_t len = strlen(name);
+    size_t i;
+
+    for (i = 0; i < amark_syntax_entity_count; i++)
+    {
+        const amark_syntax_entity_t *entity = &amark_syntax_entities[i];
+
+        if ((entity->name_len == len) && (memcmp(entity->name, name, len) == 0))
+        {
+            return entity;
+        }
+    }
+
+    return NULL;
+}
+
+/* 名前のバイト順の比較（a が b より前なら負） */
+static int test_compare_names(const amark_syntax_entity_t *a, const amark_syntax_entity_t *b)
+{
+    size_t common = (a->name_len < b->name_len) ? a->name_len : b->name_len;
+    int order = memcmp(a->name, b->name, common);
+
+    if (order != 0)
+    {
+        return order;
+    }
+
+    return (a->name_len < b->name_len) ? -1 : ((a->name_len > b->name_len) ? 1 : 0);
+}
+
+NAOS_TEST(entity_table_ascending_without_duplicates)
+{
+    size_t i;
+
+    /* entities.json の 2231 個の名前のうち `;` で終わる 2125 個（`;` なしの旧来の 106 個は採らない） */
+    NAOS_REQUIRE_UINT_EQ(2125u, amark_syntax_entity_count);
+
+    for (i = 0; i < amark_syntax_entity_count; i++)
+    {
+        const amark_syntax_entity_t *entity = &amark_syntax_entities[i];
+        uint32_t k;
+
+        /* 名前は `&` と `;` を含まない [A-Za-z][A-Za-z0-9]{0,31} */
+        NAOS_REQUIRE_TRUE((entity->name_len >= 1u) && (entity->name_len <= AMARK_SYNTAX_ENTITY_MAX_NAME));
+        NAOS_CHECK_UINT_EQ(entity->name_len, strlen(entity->name));
+        NAOS_CHECK_TRUE(((entity->name[0] >= 'A') && (entity->name[0] <= 'Z')) ||
+                        ((entity->name[0] >= 'a') && (entity->name[0] <= 'z')));
+        for (k = 0; k < entity->name_len; k++)
+        {
+            char c = entity->name[k];
+
+            NAOS_CHECK_TRUE(((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')) || ((c >= '0') && (c <= '9')));
+        }
+
+        /* コードポイントは妥当な Unicode のスカラー値。2 個目は 0（なし）か妥当な値 */
+        NAOS_CHECK_TRUE((entity->code_points[0] > 0) && (entity->code_points[0] <= 0x10FFFFu));
+        NAOS_CHECK_FALSE((entity->code_points[0] >= 0xD800u) && (entity->code_points[0] <= 0xDFFFu));
+        NAOS_CHECK_TRUE(entity->code_points[1] <= 0x10FFFFu);
+        NAOS_CHECK_FALSE((entity->code_points[1] >= 0xD800u) && (entity->code_points[1] <= 0xDFFFu));
+
+        if (i > 0)
+        {
+            NAOS_CHECK_TRUE(test_compare_names(&amark_syntax_entities[i - 1], entity) < 0);
+        }
+    }
+}
+
+NAOS_TEST(entity_table_representatives)
+{
+    const amark_syntax_entity_t *entity;
+
+    entity = test_find_entity("amp");
+    NAOS_REQUIRE_NOT_NULL(entity);
+    NAOS_CHECK_UINT_EQ('&', entity->code_points[0]);
+    NAOS_CHECK_UINT_EQ(0u, entity->code_points[1]);
+
+    /* 2 コードポイント: ≧（U+2267）と結合用の斜線（U+0338） */
+    entity = test_find_entity("ngE");
+    NAOS_REQUIRE_NOT_NULL(entity);
+    NAOS_CHECK_UINT_EQ(0x2267u, entity->code_points[0]);
+    NAOS_CHECK_UINT_EQ(0x0338u, entity->code_points[1]);
+
+    /* 最長の名前（31 文字） */
+    entity = test_find_entity("CounterClockwiseContourIntegral");
+    NAOS_REQUIRE_NOT_NULL(entity);
+    NAOS_CHECK_UINT_EQ(31u, entity->name_len);
+    NAOS_CHECK_UINT_EQ(0x2233u, entity->code_points[0]);
+
+    /* `&` や `;` を含む名前、大文字小文字の違う名前はない */
+    NAOS_CHECK_NULL(test_find_entity("amp;"));
+    NAOS_CHECK_NULL(test_find_entity("&amp;"));
+    NAOS_CHECK_NULL(test_find_entity("Amp"));
+}
+
+NAOS_TEST(entity_table_longest_name)
+{
+    size_t longest = 0;
+    size_t i;
+
+    for (i = 0; i < amark_syntax_entity_count; i++)
+    {
+        if (amark_syntax_entities[i].name_len > longest)
+        {
+            longest = amark_syntax_entities[i].name_len;
+        }
+    }
+
+    NAOS_CHECK_UINT_EQ(31u, longest);
+}
+
 /* ---- 前後の文字 ---- */
 
 NAOS_TEST(char_before_and_at)
@@ -328,6 +446,23 @@ static void test_check_generated_head(const char *path, const char *source_url)
     NAOS_CHECK_NOT_NULL(strstr(head, "Unicode, Inc."));
 }
 
+NAOS_TEST(entity_table_records_provenance)
+{
+    static const char test_copyright_header[] =
+        "/*\n * Copyright (c) 2026 The Amark Authors\n * SPDX-License-Identifier: MIT\n */\n";
+    static char head[TEST_HEAD_SIZE + 1u];
+
+    NAOS_REQUIRE_TRUE(test_read_head("src/syntax/syntax_entity_data.c", head) > 0);
+    NAOS_CHECK_TRUE(strncmp(head, test_copyright_header, strlen(test_copyright_header)) == 0);
+    NAOS_CHECK_NOT_NULL(strstr(head, "tools/generate_entity_table.py"));
+    NAOS_CHECK_NOT_NULL(strstr(head, "DO NOT EDIT"));
+    NAOS_CHECK_NOT_NULL(strstr(head, "https://html.spec.whatwg.org/entities.json"));
+    NAOS_CHECK_NOT_NULL(strstr(head, "Retrieved"));
+    NAOS_CHECK_TRUE(test_has_sha256(head));
+    NAOS_CHECK_NOT_NULL(strstr(head, "CC BY 4.0"));
+    NAOS_CHECK_NOT_NULL(strstr(head, "WHATWG"));
+}
+
 NAOS_TEST(generated_files_record_provenance)
 {
     test_check_generated_head("src/base/unicode_class_data.c",
@@ -346,9 +481,13 @@ NAOS_SUITE(syntax_data,
     NAOS_ADD_TEST(case_fold_table_ascending_without_duplicates),
     NAOS_ADD_TEST(case_fold_representatives),
     NAOS_ADD_TEST(case_fold_every_entry_found),
+    NAOS_ADD_TEST(entity_table_ascending_without_duplicates),
+    NAOS_ADD_TEST(entity_table_representatives),
+    NAOS_ADD_TEST(entity_table_longest_name),
     NAOS_ADD_TEST(char_before_and_at),
     NAOS_ADD_TEST(char_before_and_at_empty_text),
-    NAOS_ADD_TEST(generated_files_record_provenance)
+    NAOS_ADD_TEST(generated_files_record_provenance),
+    NAOS_ADD_TEST(entity_table_records_provenance)
 )
 
 NAOS_MAIN(

@@ -119,3 +119,11 @@ target_sources(amark PRIVATE
     syntax/syntax_chars.c
     syntax/syntax_case_fold_data.c
 )
+
+# commonmark: 名前付き文字参照の表と、規則の層の文字参照の復号・エスケープの解決の共有部品。
+# syntax_entity_data.c は tools/generate_entity_table.py の生成物（コミット済み。ビルドは生成器を実行しない）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_entity_data.c
+    syntax/syntax_entity_decode.c
+)

@@ -96,4 +96,38 @@ uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset);
  */
 size_t amark_syntax_case_fold(uint32_t c, uint32_t folded[AMARK_SYNTAX_CASE_FOLD_MAX]);
 
+/* ---- 文字参照とエスケープ（EntityAndEscape、src/syntax/syntax_entity_decode.c） ---- */
+
+/* 名前付き文字参照の名前（`&` と `;` を除く）の最大バイト数（`[A-Za-z][A-Za-z0-9]{0,31}`） */
+#define AMARK_SYNTAX_ENTITY_MAX_NAME 32
+
+/* 名前付き文字参照の表の 1 項目 */
+typedef struct amark_syntax_entity
+{
+    const char *name;        /* 名前（`&` と `;` を除く。ASCII。NUL 終端） */
+    uint32_t name_len;       /* name のバイト数 */
+    uint32_t code_points[2]; /* 復号した文字（2 個目がなければ 0） */
+} amark_syntax_entity_t;
+
+/* 名前付き文字参照の表（生成物 src/syntax/syntax_entity_data.c）。名前のバイト順の昇順で重複がない */
+extern const amark_syntax_entity_t amark_syntax_entities[];
+extern const size_t amark_syntax_entity_count;
+
+/*
+ * text の位置 offset が '&' のとき、そこから成立する文字参照（名前付き `&name;`、10 進 `&#` + 1〜7 桁 + `;`、
+ * 16 進 `&#x` / `&#X` + 1〜6 桁 + `;`）を照合し、成立すれば復号した文字を UTF-8 で out に追記して、参照の
+ * バイト数を *consumed に書く。数値の値が 0、サロゲート（0xD800〜0xDFFF）、0x10FFFF 超なら U+FFFD を追記する
+ * （要件 6.2）。成立しなければ *consumed を 0 にして out を変えない（要件 6.3）。走査は '&' から高々
+ * AMARK_SYNTAX_ENTITY_MAX_NAME + 2 バイトで終わる。引数が不正なら AMARK_ERROR_INVALID_ARGUMENT、追記に
+ * 失敗すればそのエラー（*consumed は 0）
+ */
+amark_error_t amark_syntax_decode_entity(amark_slice_t text, size_t offset, amark_buffer_t *out, size_t *consumed);
+
+/*
+ * text のバックスラッシュエスケープ（ASCII 句読点の前の `\` を除く）と文字参照を解決して out に追記する。
+ * リンクの宛先・title、フェンスコードの info 文字列に使う。それ以外のバイトはそのまま写す（text が妥当な
+ * UTF-8 なら出力も妥当な UTF-8）。追記に失敗すればそのエラー（out には途中までが残る）
+ */
+amark_error_t amark_syntax_unescape(amark_slice_t text, amark_buffer_t *out);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */
