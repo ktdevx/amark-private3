@@ -187,6 +187,7 @@ amark_error_t amark_paragraph_process(amark_block_engine_t *engine, amark_open_b
 {
     const amark_dialect_t *dialect = engine->dialect;
     amark_block_context_phase_t prev_phase = engine->ctx.phase;
+    size_t prev_extension = engine->current_extension;
     size_t i = 0;
     amark_error_t err = AMARK_OK;
 
@@ -204,6 +205,7 @@ amark_error_t amark_paragraph_process(amark_block_engine_t *engine, amark_open_b
         size_t remaining = block->line_count - block->line_start;
         size_t consumed = 0;
 
+        engine->current_extension = dialect->paragraph_processors[i].extension_index;
         err = processor->process(&engine->ctx, amark_paragraph_lines(block), &consumed, processor->user_data);
         if (err == AMARK_OK)
         {
@@ -225,6 +227,7 @@ amark_error_t amark_paragraph_process(amark_block_engine_t *engine, amark_open_b
         i = 0;
     }
 
+    engine->current_extension = prev_extension;
     engine->ctx.phase = prev_phase;
 
     if (err != AMARK_OK)

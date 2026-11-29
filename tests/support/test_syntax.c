@@ -105,12 +105,24 @@ const char *test_syntax_log_get(void)
     return ts_log;
 }
 
+/* 解析状態の生成と後片付けの数、最後に振った番号、失敗させる拡張の文字（test_syntax_state_reset で戻す） */
+static size_t ts_parse_states_created;
+static size_t ts_parse_states_destroyed;
+static unsigned ts_parse_state_serial;
+static char ts_state_fail_tag;
+static char ts_post_fail_tag;
+
 void test_syntax_state_reset(void)
 {
     ts_states_created = 0;
     ts_states_destroyed = 0;
     ts_next_trace_id = 0;
     ts_definitions_destroyed = 0;
+    ts_parse_states_created = 0;
+    ts_parse_states_destroyed = 0;
+    ts_parse_state_serial = 0;
+    ts_state_fail_tag = '\0';
+    ts_post_fail_tag = '\0';
 }
 
 size_t test_syntax_state_created(void)
@@ -3166,4 +3178,354 @@ amark_error_t test_syntax_add_delimiter_extension(amark_dialect_t *dialect, cons
     ts_wave_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("wave"));
 
     return AMARK_OK;
+}
+
+/* ---- 解析状態と後処理（拡張 state_a・state_b・state_c） ---- */
+
+/* 拡張ごとの区別（部品の user_data） */
+typedef struct ts_state_slot
+{
+    char tag;    /* 'a'、'b'、'c' */
+    char marker; /* ブロック構文の記号 */
+} ts_state_slot_t;
+
+/* 解析ごとの状態 */
+typedef struct ts_parse_state
+{
+    char tag;
+    unsigned serial;
+} ts_parse_state_t;
+
+static ts_state_slot_t ts_state_slots[TEST_STATE_EXTENSION_COUNT] = {{'a', ':'}, {'b', ';'}, {'c', ','}};
+
+void test_syntax_state_fail(char tag)
+{
+    ts_state_fail_tag = tag;
+}
+
+void test_syntax_postprocess_fail(char tag)
+{
+    ts_post_fail_tag = tag;
+}
+
+size_t test_syntax_parse_states_created(void)
+{
+    return ts_parse_states_created;
+}
+
+size_t test_syntax_parse_states_destroyed(void)
+{
+    return ts_parse_states_destroyed;
+}
+
+static amark_error_t ts_parse_state_create(void **state, void *user_data)
+{
+    const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
+    ts_parse_state_t *created;
+
+    if (slot->tag == ts_state_fail_tag)
+    {
+        ts_logf("new(%c!) ", slot->tag);
+        return AMARK_ERROR_INVALID_STATE;
+    }
+
+    created = (ts_parse_state_t *)amark_malloc(sizeof(*created));
+    if (created == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    created->tag = slot->tag;
+    created->serial = ++ts_parse_state_serial;
+    ts_parse_states_created++;
+    ts_logf("new(%c%u) ", created->tag, created->serial);
+    *state = created;
+
+    return AMARK_OK;
+}
+
+static void ts_parse_state_destroy(void *state, void *user_data)
+{
+    ts_parse_state_t *destroyed = (ts_parse_state_t *)state;
+
+    (void)user_data;
+    ts_parse_states_destroyed++;
+    ts_logf("del(%c%u) ", destroyed->tag, destroyed->serial);
+    amark_free(destroyed);
+}
+
+/* "<event>(<拡張名>:<状態>) " を記録する（拡張がなければ拡張名は "?"、状態がなければ "-"） */
+static void ts_log_state(const char *event, const amark_extension_t *ext, const void *state)
+{
+    amark_slice_t name = (ext != NULL) ? amark_extension_get_name(ext) : amark_slice_from_cstr("?");
+    const ts_parse_state_t *s = (const ts_parse_state_t *)state;
+
+    ts_logf("%s(", event);
+    ts_log_append(name.data, name.len);
+    if (s != NULL)
+    {
+        ts_logf(":%c%u) ", s->tag, s->serial);
+    }
+    else
+    {
+        ts_log_append(":-) ", 4);
+    }
+}
+
+static void ts_log_block_state(const char *event, amark_block_context_t *ctx)
+{
+    ts_log_state(event, amark_block_context_get_extension(ctx), amark_block_context_get_state(ctx));
+}
+
+static void ts_log_inline_state(const char *event, amark_inline_context_t *ctx)
+{
+    ts_log_state(event, amark_inline_context_get_extension(ctx), amark_inline_context_get_state(ctx));
+}
+
+static const amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT];
+
+static amark_error_t ts_state_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
+    amark_error_t err;
+
+    *result = AMARK_BLOCK_START_NONE;
+    if (!ts_container_marker(ctx, slot->marker))
+    {
+        return AMARK_OK;
+    }
+
+    ts_log_block_state("start", ctx);
+    err = ts_open(ctx, &ts_state_boxes[slot - ts_state_slots], AMARK_NODE_BLOCK_QUOTE, NULL, NULL, NULL);
+    *result = AMARK_BLOCK_START_CONTAINER;
+
+    /* open の中で閉じられたブロックの finalize と処理器の後も、文脈は自分の拡張を返す */
+    ts_log_block_state("opened", ctx);
+
+    return err;
+}
+
+static amark_error_t ts_state_box_continue(amark_block_context_t *ctx, amark_node_t *node, void *state, void *user_data,
+                                           amark_block_continue_result_t *result)
+{
+    const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
+
+    (void)node;
+    (void)state;
+
+    ts_log_block_state("cont", ctx);
+    *result = ts_container_marker(ctx, slot->marker) ? AMARK_BLOCK_CONTINUE_YES : AMARK_BLOCK_CONTINUE_NO;
+
+    return AMARK_OK;
+}
+
+static amark_error_t ts_state_box_finalize(amark_block_context_t *ctx, amark_node_t *node, void *state,
+                                           amark_slice_t content, void *user_data)
+{
+    (void)node;
+    (void)state;
+    (void)content;
+    (void)user_data;
+
+    ts_log_block_state("fin", ctx);
+
+    return AMARK_OK;
+}
+
+static const amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT] = {
+    {TS_SLICE("a_box"), 0, ":", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_state_box_start, ts_state_box_continue,
+     ts_state_box_finalize, NULL, NULL, NULL, &ts_state_slots[0]},
+    {TS_SLICE("b_box"), 0, ";", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_state_box_start, ts_state_box_continue,
+     ts_state_box_finalize, NULL, NULL, NULL, &ts_state_slots[1]},
+    {TS_SLICE("c_box"), 0, ",", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_state_box_start, ts_state_box_continue,
+     ts_state_box_finalize, NULL, NULL, NULL, &ts_state_slots[2]}};
+
+static amark_error_t ts_state_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
+                                      void *user_data)
+{
+    (void)content;
+    (void)user_data;
+
+    ts_log_block_state("proc", ctx);
+    *consumed_lines = 0;
+
+    return AMARK_OK;
+}
+
+static const amark_paragraph_processor_t ts_state_processors[TEST_STATE_EXTENSION_COUNT] = {
+    {TS_SLICE("a_proc"), 0, ts_state_process, NULL},
+    {TS_SLICE("b_proc"), 0, ts_state_process, NULL},
+    {TS_SLICE("c_proc"), 0, ts_state_process, NULL}};
+
+static size_t ts_state_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer,
+                             void *user_data)
+{
+    (void)opener;
+    (void)closer;
+    (void)user_data;
+
+    return 1;
+}
+
+static amark_error_t ts_state_create_node(amark_inline_context_t *ctx, size_t used, void *user_data,
+                                          amark_node_t **node)
+{
+    (void)used;
+    (void)user_data;
+
+    ts_log_inline_state("create", ctx);
+
+    return amark_node_create(AMARK_NODE_EMPHASIS, node);
+}
+
+static const amark_delimiter_handler_t ts_state_handler = {ts_state_match, ts_class_zero, ts_state_create_node, NULL};
+
+static amark_error_t ts_state_mark_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_error_t err;
+
+    (void)user_data;
+
+    ts_log_inline_state("parse", ctx);
+    err = amark_inline_context_push_delimiter(ctx, &ts_state_handler, 1, true, true);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+static amark_error_t ts_state_open_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_error_t err;
+
+    (void)user_data;
+
+    ts_log_inline_state("parse", ctx);
+    err = amark_inline_context_push_bracket(ctx, 1, 0, NULL);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+static amark_error_t ts_state_close_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_inline_bracket_t *opener = amark_inline_context_get_top_bracket(ctx);
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+
+    ts_log_inline_state("parse", ctx);
+    if (opener == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_node_create(AMARK_NODE_EMPHASIS, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, 1);
+    err = amark_inline_context_close_bracket(ctx, opener, node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    /* 閉じの中のデリミタ処理の create の後も、文脈は自分の拡張を返す */
+    ts_log_inline_state("closed", ctx);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+static const amark_inline_syntax_t ts_state_marks[TEST_STATE_EXTENSION_COUNT] = {
+    {TS_SLICE("a_mark"), 0, "+", ts_state_mark_parse, NULL},
+    {TS_SLICE("b_mark"), 0, "=", ts_state_mark_parse, NULL},
+    {TS_SLICE("c_mark"), 0, "/", ts_state_mark_parse, NULL}};
+
+static const amark_inline_syntax_t ts_state_open = {TS_SLICE("b_open"), 0, "(", ts_state_open_parse, NULL};
+static const amark_inline_syntax_t ts_state_close = {TS_SLICE("b_close"), 0, ")", ts_state_close_parse, NULL};
+
+static amark_error_t ts_state_postprocess(amark_node_t *doc, amark_definition_table_t *definitions, void *state,
+                                          void *user_data)
+{
+    const ts_state_slot_t *slot = (const ts_state_slot_t *)user_data;
+    const ts_parse_state_t *s = (const ts_parse_state_t *)state;
+
+    ts_log_append("post(", 5);
+    if (s != NULL)
+    {
+        ts_logf("%c%u", s->tag, s->serial);
+    }
+    else
+    {
+        ts_log_append("-", 1);
+    }
+
+    ts_logf(",t%lu,d%d) ", ts_count_texts(doc), (definitions != NULL) ? 1 : 0);
+    if (slot->tag == ts_post_fail_tag)
+    {
+        ts_log_append("! ", 2);
+        return AMARK_ERROR_INVALID_STATE;
+    }
+
+    return AMARK_OK;
+}
+
+static const amark_postprocessor_t ts_state_posts[TEST_STATE_EXTENSION_COUNT] = {
+    {TS_SLICE("a_post"), 0, ts_state_postprocess, &ts_state_slots[0]},
+    {TS_SLICE("b_post"), 0, ts_state_postprocess, &ts_state_slots[1]},
+    {TS_SLICE("c_post"), 0, ts_state_postprocess, &ts_state_slots[2]}};
+
+amark_error_t test_syntax_add_state_extension(amark_dialect_t *dialect, test_state_extension_id_t id)
+{
+    static const char *const names[TEST_STATE_EXTENSION_COUNT] = {"state_a", "state_b", "state_c"};
+    const amark_block_syntax_t *blocks[1];
+    const amark_paragraph_processor_t *processors[1];
+    const amark_inline_syntax_t *inlines[3];
+    const amark_postprocessor_t *posts[1];
+    amark_extension_desc_t desc;
+
+    if (((int)id < 0) || (id >= TEST_STATE_EXTENSION_COUNT))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    blocks[0] = &ts_state_boxes[id];
+    processors[0] = &ts_state_processors[id];
+    inlines[0] = &ts_state_marks[id];
+    inlines[1] = &ts_state_open;
+    inlines[2] = &ts_state_close;
+    posts[0] = &ts_state_posts[id];
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr(names[id]);
+    desc.block_syntaxes = blocks;
+    desc.block_syntax_count = 1;
+    desc.paragraph_processors = processors;
+    desc.paragraph_processor_count = 1;
+    desc.inline_syntaxes = inlines;
+    desc.inline_syntax_count = (id == TEST_STATE_B) ? 3u : 1u;
+    desc.postprocessors = posts;
+    desc.postprocessor_count = 1;
+    if (id != TEST_STATE_PLAIN)
+    {
+        desc.state_create = ts_parse_state_create;
+        desc.state_destroy = ts_parse_state_destroy;
+        desc.user_data = &ts_state_slots[id];
+    }
+
+    return ts_add(dialect, &desc, NULL);
 }

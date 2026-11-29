@@ -11,6 +11,8 @@
  * 0 の 供給、参照先のない入力、終了後の拒否、リセット後の再利用、オプションの既定値と範囲外、パーサの破棄と
  * リセットが返した文書に影響しないこと、標準種別だけの文書がパーサと方言の破棄の後も走査・破棄できる
  * こと、確保の失敗注入の網羅パターン（各回で NO_MEMORY か成功、後片付けの後に生存ブロック 0）を確かめる。
+ * 拡張ごとの解析状態（生成と後片付けの順と回数、両段階の文脈からの取得、生成の失敗の後片付け）と後処理
+ * （凍結時の順、優先順位の変更、エラーの伝播）も確かめる。
  */
 #include <amark/dialect.h>
 #include <amark/error.h>
@@ -824,6 +826,441 @@ NAOS_TEST(parse_failure_injection)
     NAOS_CHECK_UINT_GT(failures, 0u);
 }
 
+/* ---- 拡張ごとの解析状態と後処理（8.3、12.1、12.2、14.3、14.4） ---- */
+
+/* 解析状態を持つ拡張 state_a・state_b と持たない state_c をこの順に追加した方言を *dialect に作る */
+static void test_state_dialect(amark_dialect_t **dialect)
+{
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_state_extension(*dialect, TEST_STATE_A));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_state_extension(*dialect, TEST_STATE_B));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_state_extension(*dialect, TEST_STATE_PLAIN));
+}
+
+/* 記録と状態の数を空にする */
+static void test_state_reset_log(void)
+{
+    test_syntax_state_reset();
+    test_syntax_log_reset();
+}
+
+/* 解析状態の生成と後片付けの数が created と destroyed であることを確かめる */
+static void test_check_state_counts(size_t created, size_t destroyed)
+{
+    NAOS_CHECK_UINT_EQ(created, test_syntax_parse_states_created());
+    NAOS_CHECK_UINT_EQ(destroyed, test_syntax_parse_states_destroyed());
+}
+
+/* 解析状態を持つ拡張の構文を通る入力（CR LF、多バイト文字、不正バイトを含む） */
+static const test_input_t test_state_inputs[] = {
+    TEST_INPUT(": x+y+ (z+w+)\r\n; m=n=/o/\r\n"),
+    TEST_INPUT("a+\xE3\x81\x82+\n\n: (b=c=)\xC0\n:\n, d/e/ (+f+"),
+};
+
+#define TEST_STATE_INPUT_COUNT (sizeof(test_state_inputs) / sizeof(test_state_inputs[0]))
+
+NAOS_TEST(parse_states_follow_parse_lifetime)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_parser_t *parser = NULL;
+    amark_node_t *doc = (amark_node_t *)&doc;
+    amark_node_t *sentinel = doc;
+
+    test_state_reset_log();
+    test_state_dialect(&dialect);
+
+    /* 生成: 解析の開始で追加順に生成する（状態を宣言しない state_c には何もしない） */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    NAOS_CHECK_STR_EQ("new(a1) new(b2) ", test_syntax_log_get());
+    test_check_state_counts(2, 0);
+
+    /* 完了: 後処理の後に追加順の逆に 1 回ずつ後片付けする */
+    test_syntax_log_reset();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "x\n", 2));
+    test_finish_and_check(parser, "(document (paragraph (text \"x\")))");
+    NAOS_CHECK_STR_EQ("proc(state_a:a1) proc(state_b:b2) proc(state_c:-) post(a1,t1,d1) post(b2,t1,d1) "
+                      "post(-,t1,d1) del(b2) del(a1) ",
+                      test_syntax_log_get());
+    test_check_state_counts(2, 2);
+
+    /* 完了の後のリセット: 後片付け済みなので生成だけ */
+    test_syntax_log_reset();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_reset(parser));
+    NAOS_CHECK_STR_EQ("new(a3) new(b4) ", test_syntax_log_get());
+    test_check_state_counts(4, 2);
+
+    /* 解析中のリセット: 後片付けしてから生成し直す */
+    test_syntax_log_reset();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "y", 1));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_reset(parser));
+    NAOS_CHECK_STR_EQ("del(b4) del(a3) new(a5) new(b6) ", test_syntax_log_get());
+    test_check_state_counts(6, 4);
+
+    /* 失敗（後処理のエラー）: 以降の後処理を呼ばず、後片付けして Failed にする */
+    test_syntax_log_reset();
+    test_syntax_postprocess_fail('b');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "z", 1));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_finish(parser, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    NAOS_CHECK_STR_EQ("proc(state_a:a5) proc(state_b:b6) proc(state_c:-) post(a5,t1,d1) post(b6,t1,d1) ! "
+                      "del(b6) del(a5) ",
+                      test_syntax_log_get());
+    test_check_state_counts(6, 6);
+
+    /* 失敗状態では供給・終了を拒否し、後片付けを繰り返さない */
+    test_syntax_log_reset();
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_feed(parser, "w", 1));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_finish(parser, &doc));
+    NAOS_CHECK_STR_EQ("", test_syntax_log_get());
+
+    /* 失敗の後のリセットと、解析中の破棄 */
+    test_syntax_postprocess_fail('\0');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_reset(parser));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "v", 1));
+    amark_parser_destroy(parser);
+    NAOS_CHECK_STR_EQ("new(a7) new(b8) del(b8) del(a7) ", test_syntax_log_get());
+    test_check_state_counts(8, 8);
+
+    /* 完了後の破棄は後片付けを繰り返さない */
+    test_syntax_log_reset();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    test_finish_and_check(parser, "(document)");
+    amark_parser_destroy(parser);
+    NAOS_CHECK_STR_EQ("new(a9) new(b10) post(a9,t0,d1) post(b10,t0,d1) post(-,t0,d1) del(b10) del(a9) ",
+                      test_syntax_log_get());
+    test_check_state_counts(10, 10);
+
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(parse_state_creation_failure_rolls_back)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_parser_t *parser = NULL;
+    amark_parser_t *parser_sentinel = (amark_parser_t *)&parser_sentinel;
+    amark_parser_t *created = parser_sentinel;
+    amark_node_t *doc = NULL;
+
+    test_state_reset_log();
+    test_state_dialect(&dialect);
+
+    /* 生成の失敗: 作成済みの状態を逆順に後片付けし、エラーをそのまま返してパーサを返さない */
+    test_syntax_state_fail('b');
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_create(dialect, NULL, &created));
+    NAOS_CHECK_PTR_EQ(parser_sentinel, created);
+    NAOS_CHECK_STR_EQ("new(a1) new(b!) del(a1) ", test_syntax_log_get());
+    test_check_state_counts(1, 1);
+
+    /* リセットでの失敗: Failed のままエラーを返す */
+    test_syntax_state_fail('\0');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "x", 1));
+    test_syntax_log_reset();
+    test_syntax_state_fail('a');
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_reset(parser));
+    NAOS_CHECK_STR_EQ("del(b3) del(a2) new(a!) ", test_syntax_log_get());
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_feed(parser, "x", 1));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_finish(parser, &doc));
+    NAOS_CHECK_NULL(doc);
+    test_check_state_counts(3, 3);
+
+    test_syntax_log_reset();
+    test_syntax_state_fail('b');
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_reset(parser));
+    NAOS_CHECK_STR_EQ("new(a4) new(b!) del(a4) ", test_syntax_log_get());
+    test_check_state_counts(4, 4);
+
+    /* 失敗の後の破棄は何も後片付けしない。成功するリセットで戻る */
+    test_syntax_log_reset();
+    test_syntax_state_fail('\0');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_reset(parser));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "q", 1));
+    test_finish_and_check(parser, "(document (paragraph (text \"q\")))");
+    amark_parser_destroy(parser);
+    test_check_state_counts(6, 6);
+
+    /* 一括パースも同じ（失敗時は文書を返さない） */
+    test_syntax_log_reset();
+    test_syntax_state_fail('a');
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_parse(dialect, "x", 1, NULL, &doc));
+    NAOS_CHECK_NULL(doc);
+    NAOS_CHECK_STR_EQ("new(a!) ", test_syntax_log_get());
+    test_check_state_counts(6, 6);
+    test_syntax_state_fail('\0');
+
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(parse_state_is_shared_by_both_stages)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_parser_t *parser = NULL;
+
+    test_state_reset_log();
+    test_state_dialect(&dialect);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+
+    /*
+     * ブロック段階（開始判定・継続判定・クローズ時の処理・段落の内容の処理器）とインライン段階（parse、
+     * 内容の終わりのデリミタ処理の create、他の拡張の parse の中のブラケットの閉じから呼ばれる create）の
+     * どこでも、呼ばれた部品を含む拡張とその拡張の状態が返る
+     */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, test_state_inputs[0].data, test_state_inputs[0].len));
+    test_finish_and_check(parser, "(document (block_quote (paragraph (text \"x\") (emphasis (text \"y\")) (text \" \") "
+                                  "(emphasis (text \"z\") (emphasis (text \"w\"))))) (block_quote (paragraph (text "
+                                  "\"m\") (emphasis (text \"n\")) (emphasis (text \"o\")))))");
+    NAOS_CHECK_STR_EQ("new(a1) new(b2) "
+                      /* 1 行目 */
+                      "start(state_a:a1) opened(state_a:a1) "
+                      /* 2 行目: 引用 a の継続の失敗、b の開始（open の中で段落と a を閉じる） */
+                      "cont(state_a:a1) start(state_b:b2) proc(state_a:a1) proc(state_b:b2) proc(state_c:-) "
+                      "fin(state_a:a1) opened(state_b:b2) "
+                      /* 終わり */
+                      "proc(state_a:a1) proc(state_b:b2) proc(state_c:-) fin(state_b:b2) "
+                      /* インライン段階 */
+                      "parse(state_a:a1) parse(state_a:a1) parse(state_b:b2) parse(state_a:a1) parse(state_a:a1) "
+                      "parse(state_b:b2) create(state_a:a1) closed(state_b:b2) create(state_a:a1) "
+                      "parse(state_b:b2) parse(state_b:b2) parse(state_c:-) parse(state_c:-) create(state_b:b2) "
+                      "create(state_c:-) "
+                      /* 後処理と後片付け */
+                      "post(a1,t8,d1) post(b2,t8,d1) post(-,t8,d1) del(b2) del(a1) ",
+                      test_syntax_log_get());
+    test_check_state_counts(2, 2);
+
+    /* NULL の文脈は無い値を返す */
+    NAOS_CHECK_NULL(amark_block_context_get_state(NULL));
+    NAOS_CHECK_NULL(amark_block_context_get_extension(NULL));
+    NAOS_CHECK_NULL(amark_inline_context_get_state(NULL));
+    NAOS_CHECK_NULL(amark_inline_context_get_extension(NULL));
+
+    amark_parser_destroy(parser);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(postprocessors_run_in_frozen_order)
+{
+    static const struct
+    {
+        const char *name; /* 優先順位を変える後処理（NULL なら変えない） */
+        int priority;
+        const char *name2;
+        int priority2;
+        const char *expected;
+    } cases[] = {
+        {NULL, 0, NULL, 0, "post(a1,t1,d1) post(b2,t1,d1) post(-,t1,d1) "},
+        {"a_post", 1, NULL, 0, "post(b2,t1,d1) post(-,t1,d1) post(a1,t1,d1) "},
+        {"a_post", 1, "c_post", -1, "post(-,t1,d1) post(b2,t1,d1) post(a1,t1,d1) "},
+    };
+    size_t k;
+
+    for (k = 0; k < sizeof(cases) / sizeof(cases[0]); k++)
+    {
+        amark_dialect_t *dialect = NULL;
+        amark_node_t *doc = NULL;
+        const char *log;
+        const char *post;
+
+        NAOS_TRACE_PUSH("case %u", (unsigned)k);
+        test_state_reset_log();
+        test_state_dialect(&dialect);
+        if (cases[k].name != NULL)
+        {
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK, amark_dialect_set_priority(dialect, amark_slice_from_cstr(cases[k].name), cases[k].priority));
+        }
+        if (cases[k].name2 != NULL)
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_set_priority(dialect, amark_slice_from_cstr(cases[k].name2),
+                                                                     cases[k].priority2));
+        }
+
+        /* 後処理はインライン段階と隣接テキストのまとめの後（"x"、"+"、"y" は 1 つの text ノード） */
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, "x+y", 3, NULL, &doc));
+        test_check_dump("(document (paragraph (text \"x+y\")))", doc);
+        amark_node_destroy(doc);
+
+        log = test_syntax_log_get();
+        post = strstr(log, "post(");
+        NAOS_REQUIRE_NOT_NULL(post);
+        NAOS_CHECK_UINT_EQ(strlen(cases[k].expected) + strlen("del(b2) del(a1) "), strlen(post));
+        NAOS_CHECK_INT_EQ(0, strncmp(cases[k].expected, post, strlen(cases[k].expected)));
+        NAOS_CHECK_STR_EQ("del(b2) del(a1) ", post + strlen(cases[k].expected));
+        /* インライン段階は後処理より前 */
+        NAOS_REQUIRE_NOT_NULL(strstr(log, "parse(state_a:a1) "));
+        NAOS_CHECK_TRUE(strstr(log, "parse(state_a:a1) ") < post);
+
+        amark_dialect_destroy(dialect);
+        NAOS_TRACE_POP();
+    }
+}
+
+NAOS_TEST(postprocessor_error_stops_later_ones)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_parser_t *parser = NULL;
+    amark_node_t *sentinel = (amark_node_t *)&sentinel;
+    amark_node_t *doc = sentinel;
+
+    test_state_reset_log();
+    test_state_dialect(&dialect);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+
+    /* 最初の後処理のエラーで以降を呼ばず、そのエラーで失敗し、文書を返さない */
+    test_syntax_postprocess_fail('a');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "x+y", 3));
+    test_syntax_log_reset();
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_finish(parser, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    NAOS_CHECK_NULL(strstr(test_syntax_log_get(), "post(b2"));
+    NAOS_CHECK_NULL(strstr(test_syntax_log_get(), "post(-"));
+    NAOS_CHECK_NOT_NULL(strstr(test_syntax_log_get(), "post(a1,t1,d1) ! del(b2) del(a1) "));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_feed(parser, "x", 1));
+    test_check_state_counts(2, 2);
+
+    /* 最後の後処理のエラーも同じ */
+    test_syntax_postprocess_fail('c');
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_reset(parser));
+    test_syntax_log_reset();
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_finish(parser, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    NAOS_CHECK_STR_EQ("post(a3,t0,d1) post(b4,t0,d1) post(-,t0,d1) ! del(b4) del(a3) ", test_syntax_log_get());
+    test_check_state_counts(4, 4);
+    test_syntax_postprocess_fail('\0');
+
+    /* 一括パースもそのエラーを返し、文書を返さない */
+    test_syntax_postprocess_fail('b');
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_parser_parse(dialect, "x", 1, NULL, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    test_check_state_counts(6, 6);
+    test_syntax_postprocess_fail('\0');
+
+    amark_parser_destroy(parser);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(state_inputs_split_match_one_shot)
+{
+    amark_dialect_t *dialect = NULL;
+
+    test_state_reset_log();
+    test_state_dialect(&dialect);
+    test_check_two_way_splits(dialect, test_state_inputs, TEST_STATE_INPUT_COUNT);
+    test_check_byte_feeds(dialect, test_state_inputs, TEST_STATE_INPUT_COUNT);
+
+    /* どの解析でも状態は 1 回ずつ後片付けされる */
+    NAOS_CHECK_UINT_GT(test_syntax_parse_states_created(), 0u);
+    test_check_state_counts(test_syntax_parse_states_created(), test_syntax_parse_states_created());
+    amark_dialect_destroy(dialect);
+}
+
+/* 解析状態の生成の確保失敗の注入: 作成済みの状態を逆順に後片付けし、NO_MEMORY を返す */
+NAOS_TEST(parse_state_allocation_failure_injection)
+{
+    amark_parser_t *sentinel = (amark_parser_t *)&sentinel;
+    size_t successes;
+    size_t rolled_back = 0;
+
+    for (successes = 0;; successes++)
+    {
+        amark_dialect_t *dialect = NULL;
+        amark_parser_t *parser = sentinel;
+        amark_error_t err;
+
+        test_allocator_install();
+        test_state_reset_log();
+        test_state_dialect(&dialect);
+
+        test_allocator_fail_after(successes);
+        err = amark_parser_create(dialect, NULL, &parser);
+        test_allocator_never_fail();
+
+        NAOS_NOTE("successes %u", (unsigned)successes);
+        if (err == AMARK_OK)
+        {
+            test_check_state_counts(2, 0);
+        }
+        else
+        {
+            /* 失敗時は作成済みの状態をすべて後片付けしている */
+            test_check_state_counts(test_syntax_parse_states_created(), test_syntax_parse_states_created());
+        }
+        if (err == AMARK_OK)
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, "x+y", 3));
+            test_finish_and_check(parser, "(document (paragraph (text \"x+y\")))");
+            amark_parser_destroy(parser);
+            amark_dialect_destroy(dialect);
+            test_check_state_counts(2, 2);
+            NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_PTR_EQ(sentinel, parser);
+        if (test_syntax_parse_states_created() > 0)
+        {
+            /* 2 つ目の状態の生成の失敗: 1 つ目を後片付けした */
+            NAOS_CHECK_STR_EQ("new(a1) del(a1) ", test_syntax_log_get());
+            rolled_back++;
+        }
+
+        amark_dialect_destroy(dialect);
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+        if (successes > 1000u)
+        {
+            NAOS_FAIL("失敗注入が終わらない");
+            break;
+        }
+    }
+
+    NAOS_CHECK_UINT_EQ(1u, rolled_back);
+
+    /* 供給・終了・リセットの失敗注入でも、状態は 1 回ずつ後片付けされる */
+    for (successes = 0;; successes++)
+    {
+        amark_dialect_t *dialect = NULL;
+        amark_parser_t *parser = NULL;
+        amark_node_t *doc = NULL;
+        amark_error_t err;
+
+        test_allocator_install();
+        test_state_reset_log();
+        test_state_dialect(&dialect);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+
+        test_allocator_fail_after(successes);
+        err = amark_parser_feed(parser, test_state_inputs[0].data, test_state_inputs[0].len);
+        if (err == AMARK_OK)
+        {
+            err = amark_parser_finish(parser, &doc);
+        }
+        if (err == AMARK_OK)
+        {
+            amark_node_destroy(doc);
+            err = amark_parser_reset(parser);
+        }
+        test_allocator_never_fail();
+
+        NAOS_NOTE("successes %u", (unsigned)successes);
+        amark_parser_destroy(parser);
+        amark_dialect_destroy(dialect);
+        test_check_state_counts(test_syntax_parse_states_created(), test_syntax_parse_states_created());
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+        if (err == AMARK_OK)
+        {
+            test_check_state_counts(4, 4);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        if (successes > 10000u)
+        {
+            NAOS_FAIL("失敗注入が終わらない");
+            break;
+        }
+    }
+}
+
 /* clang-format off */
 NAOS_SUITE(parser_stream,
     NAOS_SET_SETUP(install_allocator),
@@ -843,7 +1280,14 @@ NAOS_SUITE(parser_stream,
     NAOS_ADD_TEST(create_failure_injection),
     NAOS_ADD_TEST(feed_finish_failure_injection),
     NAOS_ADD_TEST(reset_failure_injection),
-    NAOS_ADD_TEST(parse_failure_injection)
+    NAOS_ADD_TEST(parse_failure_injection),
+    NAOS_ADD_TEST(parse_states_follow_parse_lifetime),
+    NAOS_ADD_TEST(parse_state_creation_failure_rolls_back),
+    NAOS_ADD_TEST(parse_state_is_shared_by_both_stages),
+    NAOS_ADD_TEST(postprocessors_run_in_frozen_order),
+    NAOS_ADD_TEST(postprocessor_error_stops_later_ones),
+    NAOS_ADD_TEST(state_inputs_split_match_one_shot),
+    NAOS_ADD_TEST(parse_state_allocation_failure_injection)
 )
 
 NAOS_MAIN(

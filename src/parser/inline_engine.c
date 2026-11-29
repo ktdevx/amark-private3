@@ -320,7 +320,9 @@ static amark_error_t amark_inline_engine_try_syntaxes(amark_inline_engine_t *eng
         amark_inline_engine_begin_call(engine);
 
         engine->ctx.phase = AMARK_INLINE_CONTEXT_PHASE_PARSE;
+        engine->current_extension = engine->dialect->inline_entries[i].extension_index;
         err = syntax->parse(&engine->ctx, syntax->user_data, &handled);
+        engine->current_extension = AMARK_EXTENSION_INDEX_NONE;
         engine->ctx.phase = AMARK_INLINE_CONTEXT_PHASE_NONE;
 
         if (err == AMARK_OK)
@@ -460,6 +462,8 @@ void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect
     engine->group_cap = 0;
     engine->process_stamp = 0;
     engine->max_bracket_depth = max_bracket_depth;
+    engine->extension_states = NULL;
+    engine->current_extension = AMARK_EXTENSION_INDEX_NONE;
     engine->bracket_chunks = NULL;
     engine->bracket_chunk_count = 0;
     engine->bracket_chunk_cap = 0;
@@ -678,4 +682,28 @@ amark_definition_table_t *amark_inline_context_get_definitions(amark_inline_cont
     amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
 
     return (engine == NULL) ? NULL : engine->definitions;
+}
+
+void *amark_inline_context_get_state(amark_inline_context_t *ctx)
+{
+    const amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+
+    if (engine == NULL)
+    {
+        return NULL;
+    }
+
+    return amark_parser_extension_state(engine->extension_states, engine->current_extension);
+}
+
+const amark_extension_t *amark_inline_context_get_extension(const amark_inline_context_t *ctx)
+{
+    const amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+
+    if ((engine == NULL) || (engine->current_extension >= engine->dialect->extension_count))
+    {
+        return NULL;
+    }
+
+    return engine->dialect->extensions[engine->current_extension];
 }

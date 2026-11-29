@@ -171,7 +171,8 @@ const char *test_syntax_log_get(void);
 
 /*
  * ブロックの状態の生成と後片付けの数を 0 にする（TEST_BLOCK_TRACE の番号も 1 から振り直し、処理器 ref の
- * 定義の値の後片付けの数も 0 にする）
+ * 定義の値の後片付けの数と、解析状態の生成と後片付けの数と番号も 0 にし、状態の生成と後処理の失敗の指定を
+ * 解除する）
  */
 void test_syntax_state_reset(void);
 
@@ -286,6 +287,50 @@ amark_error_t test_syntax_add_inline_extension(amark_dialect_t *dialect, const c
  */
 amark_error_t test_syntax_add_delimiter_extension(amark_dialect_t *dialect, const char *name,
                                                   const amark_inline_syntax_t *const *syntaxes, size_t count);
+
+/* ---- 解析状態と後処理 ---- */
+
+/*
+ * 解析状態を持つ拡張（test_syntax_add_state_extension で方言に追加する）。拡張 "state_<t>"（t は a・b・c）は
+ * 次の部品を持つ（部品名は "<t>_" で始まる）。<状態> は呼ばれた文脈の get_extension の拡張名と get_state の
+ * 状態を "<拡張名>:<状態>" と書いたもの（状態は "<t><番号>"、なければ "-"、拡張がなければ拡張名は "?"）:
+ * - ブロック構文 <t>_box（a は ":"、b は ";"、c は ","）: 引用と同じ形のコンテナ。開始判定・継続判定・
+ *   クローズ時の処理で "start(<状態>) "、"cont(<状態>) "、"fin(<状態>) " を記録する。開始判定は open の後に
+ *   もう一度 "opened(<状態>) " を記録する（open の中で他のブロックが閉じられた後の文脈の確認用）
+ * - 段落の内容の処理器 <t>_proc: 何も消費せず "proc(<状態>) " を記録する
+ * - インライン構文 <t>_mark（a は "+"、b は "="、c は "/"）: 1 文字を開けて閉じられるデリミタとして積み、
+ *   "parse(<状態>) " を記録する。処理器は常に 1 個で一致し、create で "create(<状態>) " を記録して emphasis を作る
+ * - b だけ、インライン構文 b_open（"("）と b_close（")"）: "(" をブラケットとして積み、")" で最も上の開きを
+ *   emphasis で閉じる（開きがなければ処理しない）。どちらも "parse(<状態>) " を記録し、閉じは閉じた後に
+ *   "closed(<状態>) " も記録する。閉じは範囲のデリミタを処理するので、他の拡張のデリミタの create が
+ *   b_close の parse の中から呼ばれる
+ * - 後処理 <t>_post（優先順位 0）: "post(<状態>,t<文書の text ノードの数>,d<定義テーブルがあれば 1>) " を
+ *   記録する。test_syntax_postprocess_fail で指定された拡張なら、記録の後に "!" を加えて
+ *   AMARK_ERROR_INVALID_STATE を返す
+ * a と b は解析ごとの状態を宣言する（c は宣言しない）。状態の生成は amark_malloc で確保し（失敗は
+ * AMARK_ERROR_NO_MEMORY）、番号を 1 から振って "new(<t><番号>) " を、後片付けは "del(<t><番号>) " を記録する。
+ * test_syntax_state_fail で指定された拡張の生成は "new(<t>!) " を記録して AMARK_ERROR_INVALID_STATE を返す
+ */
+typedef enum test_state_extension_id
+{
+    TEST_STATE_A,     /* "state_a" */
+    TEST_STATE_B,     /* "state_b" */
+    TEST_STATE_PLAIN, /* "state_c"（解析状態なし） */
+    TEST_STATE_EXTENSION_COUNT
+} test_state_extension_id_t;
+
+/* id の解析状態を持つ拡張を作って dialect に追加する。失敗時は作った拡張を破棄してエラーを返す */
+amark_error_t test_syntax_add_state_extension(amark_dialect_t *dialect, test_state_extension_id_t id);
+
+/* 解析状態の生成を失敗させる拡張の文字（'a'、'b'。'\0' で失敗させない） */
+void test_syntax_state_fail(char tag);
+
+/* エラーを返す後処理の拡張の文字（'a'、'b'、'c'。'\0' でエラーを返さない） */
+void test_syntax_postprocess_fail(char tag);
+
+/* 解析状態の生成と後片付けの数（test_syntax_state_reset で 0 にし、番号も 1 から振り直す） */
+size_t test_syntax_parse_states_created(void);
+size_t test_syntax_parse_states_destroyed(void);
 
 /* ---- 契約違反をする構文 ---- */
 

@@ -190,13 +190,19 @@ static amark_error_t amark_inline_delimiter_wrap(amark_inline_engine_t *engine, 
 {
     const amark_delimiter_handler_t *handler = closer->handler;
     amark_inline_context_phase_t saved_phase = engine->ctx.phase;
+    size_t saved_extension = engine->current_extension;
     amark_node_t *node = NULL;
     amark_node_t *child;
     amark_error_t err;
 
-    /* 保存 → 設定 → 呼び出し → 復元（ブラケットの閉じでは parse の中から呼ばれる） */
+    /*
+     * 保存 → 設定 → 呼び出し → 復元（ブラケットの閉じでは parse の中から呼ばれる）。create の文脈の拡張は、
+     * 閉じ側のデリミタを積んだ構文の拡張（処理器は閉じ側のもの）
+     */
     engine->ctx.phase = AMARK_INLINE_CONTEXT_PHASE_CREATE;
+    engine->current_extension = closer->extension_index;
     err = handler->create(&engine->ctx, used, handler->user_data, &node);
+    engine->current_extension = saved_extension;
     engine->ctx.phase = saved_phase;
 
     if ((err == AMARK_OK) && (engine->context_error != AMARK_OK))
@@ -535,6 +541,7 @@ amark_error_t amark_inline_context_push_delimiter(amark_inline_context_t *ctx, c
         d->info.can_close = can_close;
         d->text = text;
         d->offset = engine->offset;
+        d->extension_index = engine->current_extension;
         d->group = group;
         d->prev = AMARK_INLINE_DELIMITER_NONE;
         d->next = AMARK_INLINE_DELIMITER_NONE;

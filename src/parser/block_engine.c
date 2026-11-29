@@ -128,11 +128,12 @@ static amark_error_t amark_block_engine_reserve_stack(amark_block_engine_t *engi
 }
 
 /*
- * 連結されていない node を tip の子として追加し、syntax のブロックとして積み、ブロック記録を作る。
- * node と state の所有は成否にかかわらず引き取る（失敗時は状態の後片付けを呼んでからノードを破棄する）
+ * 連結されていない node を tip の子として追加し、syntax（方言の extension_index 番目の拡張の構文）の
+ * ブロックとして積み、ブロック記録を作る。node と state の所有は成否にかかわらず引き取る（失敗時は状態の
+ * 後片付けを呼んでからノードを破棄する）
  */
 static amark_error_t amark_block_engine_push(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
-                                             amark_node_t *node, void *state)
+                                             size_t extension_index, amark_node_t *node, void *state)
 {
     amark_open_block_t *block;
     amark_block_record_t *record = NULL;
@@ -165,6 +166,7 @@ static amark_error_t amark_block_engine_push(amark_block_engine_t *engine, const
     block->node = node;
     block->syntax = syntax;
     block->state = state;
+    block->extension_index = extension_index;
     block->record = record;
     amark_buffer_init(&block->content);
     block->line_ends = NULL;
@@ -229,10 +231,13 @@ static amark_error_t amark_block_engine_close_top(amark_block_engine_t *engine)
         /* 開始判定の中から閉じられる場合に備えて、呼び出し前の時点に戻す */
         amark_block_context_phase_t prev_phase = engine->ctx.phase;
         const amark_open_block_t *prev_closing = engine->closing;
+        size_t prev_extension = engine->current_extension;
 
         engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_FINALIZE;
         engine->closing = &block;
+        engine->current_extension = block.extension_index;
         err = block.syntax->finalize(&engine->ctx, block.node, block.state, finalize_content, block.syntax->user_data);
+        engine->current_extension = prev_extension;
         engine->closing = prev_closing;
         engine->ctx.phase = prev_phase;
         if (err == AMARK_OK)
@@ -304,7 +309,7 @@ static amark_error_t amark_block_engine_open_paragraph(amark_block_engine_t *eng
         return err;
     }
 
-    err = amark_block_engine_push(engine, &amark_paragraph_syntax, node, NULL);
+    err = amark_block_engine_push(engine, &amark_paragraph_syntax, AMARK_EXTENSION_INDEX_NONE, node, NULL);
     if (err != AMARK_OK)
     {
         return err;
@@ -348,8 +353,11 @@ static amark_error_t amark_block_engine_add_content(amark_block_engine_t *engine
     return amark_block_engine_open_paragraph(engine, amark_block_line_rest(&engine->line));
 }
 
-/* 構文 syntax が方言のいずれかの拡張に含まれるなら true（start を持たない構文を含む） */
-static bool amark_block_engine_dialect_has(const amark_dialect_t *dialect, const amark_block_syntax_t *syntax)
+/*
+ * 構文 syntax（start を持たない構文を含む）を含む方言の拡張の添字。どの拡張にも含まれなければ
+ * AMARK_EXTENSION_INDEX_NONE
+ */
+static size_t amark_block_engine_syntax_extension(const amark_dialect_t *dialect, const amark_block_syntax_t *syntax)
 {
     size_t i;
     size_t j;
@@ -362,12 +370,12 @@ static bool amark_block_engine_dialect_has(const amark_dialect_t *dialect, const
         {
             if (ext->block_syntaxes[j] == syntax)
             {
-                return true;
+                return i;
             }
         }
     }
 
-    return false;
+    return AMARK_EXTENSION_INDEX_NONE;
 }
 
 void amark_block_engine_record_error(amark_block_engine_t *engine, amark_error_t err)
@@ -392,7 +400,7 @@ static amark_error_t amark_block_engine_reject_open(amark_block_engine_t *engine
 /* open の契約: 方言に含まれる構文、1 回の開始判定で開ける数、葉を開いた後には開かない（5.8、15.2） */
 static bool amark_block_engine_open_allowed(const amark_block_engine_t *engine, const amark_block_syntax_t *syntax)
 {
-    return amark_block_engine_dialect_has(engine->dialect, syntax) &&
+    return (amark_block_engine_syntax_extension(engine->dialect, syntax) != AMARK_EXTENSION_INDEX_NONE) &&
            (engine->start_opened < (size_t)AMARK_BLOCK_OPEN_MAX_PER_START) &&
            ((engine->start_opened == 0) ||
             (amark_block_engine_content_of(&engine->stack[engine->last_opened]) == AMARK_BLOCK_CONTENT_BLOCKS));
@@ -447,7 +455,8 @@ amark_error_t amark_block_engine_open(amark_block_engine_t *engine, const amark_
     engine->container = target;
 
     /* push は失敗時に state と node を後片付けする */
-    err = amark_block_engine_push(engine, syntax, node, state);
+    err = amark_block_engine_push(engine, syntax, amark_block_engine_syntax_extension(engine->dialect, syntax), node,
+                                  state);
     if (err != AMARK_OK)
     {
         amark_block_engine_record_error(engine, err);
@@ -828,11 +837,14 @@ static amark_error_t amark_block_engine_continue_blocks(amark_block_engine_t *en
         if (block->syntax->continue_line != NULL)
         {
             amark_block_context_phase_t prev_phase = engine->ctx.phase;
+            size_t prev_extension = engine->current_extension;
 
             engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_CONTINUE;
             engine->continuing = i;
+            engine->current_extension = block->extension_index;
             err = block->syntax->continue_line(&engine->ctx, block->node, block->state, block->syntax->user_data,
                                                &result);
+            engine->current_extension = prev_extension;
             engine->ctx.phase = prev_phase;
             if (err == AMARK_OK)
             {
@@ -886,14 +898,16 @@ static bool amark_block_engine_start_applies(amark_block_engine_t *engine, const
 }
 
 /*
- * 構文 syntax の開始判定を 1 回呼び、結果と開いたブロックの整合を検査する（契約違反は
+ * 開始判定の要素 entry の構文の開始判定を 1 回呼び、結果と開いたブロックの整合を検査する（契約違反は
  * AMARK_ERROR_INVALID_ARGUMENT）。NONE なら判定前の位置に戻す（5.5）
  */
-static amark_error_t amark_block_engine_call_start(amark_block_engine_t *engine, const amark_block_syntax_t *syntax,
+static amark_error_t amark_block_engine_call_start(amark_block_engine_t *engine, const amark_dialect_entry_t *entry,
                                                    amark_block_start_result_t *result)
 {
+    const amark_block_syntax_t *syntax = entry->part.block;
     amark_block_line_t saved = engine->line;
     amark_block_context_phase_t prev_phase = engine->ctx.phase;
+    size_t prev_extension = engine->current_extension;
     bool valid;
     amark_error_t err;
 
@@ -902,7 +916,9 @@ static amark_error_t amark_block_engine_call_start(amark_block_engine_t *engine,
     engine->paragraph_queried = false;
 
     engine->ctx.phase = AMARK_BLOCK_CONTEXT_PHASE_START;
+    engine->current_extension = entry->extension_index;
     err = syntax->start(&engine->ctx, syntax->user_data, result);
+    engine->current_extension = prev_extension;
     engine->ctx.phase = prev_phase;
     if (err == AMARK_OK)
     {
@@ -966,7 +982,7 @@ static amark_error_t amark_block_engine_try_starts(amark_block_engine_t *engine,
                 continue;
             }
 
-            err = amark_block_engine_call_start(engine, syntax, &result);
+            err = amark_block_engine_call_start(engine, &dialect->block_starts[i], &result);
             if (err != AMARK_OK)
             {
                 return err;
@@ -1069,6 +1085,8 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     engine->paragraph_queried = false;
     engine->context_error = AMARK_OK;
     engine->closing = NULL;
+    engine->extension_states = NULL;
+    engine->current_extension = AMARK_EXTENSION_INDEX_NONE;
 
     err = amark_block_engine_reserve_stack(engine);
     if (err != AMARK_OK)
@@ -1087,6 +1105,7 @@ amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_
     bottom->node = document;
     bottom->syntax = NULL;
     bottom->state = NULL;
+    bottom->extension_index = AMARK_EXTENSION_INDEX_NONE;
     bottom->record = record;
     amark_buffer_init(&bottom->content);
     bottom->line_ends = NULL;

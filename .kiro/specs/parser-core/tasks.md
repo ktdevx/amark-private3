@@ -129,7 +129,7 @@
   - _Requirements: 8.1, 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 15.3_
 
 - [ ] 6. 統合: 解析状態、後処理、言語間の確認
-- [ ] 6.1 拡張ごとの解析状態と後処理を結線する
+- [x] 6.1 拡張ごとの解析状態と後処理を結線する
   - 解析の開始で方言の拡張の追加順に解析状態を生成し（失敗時は作成済みを逆順に後片付け）、ブロック文脈とインライン文脈から自分の拡張の状態を返し、完了・失敗・リセット・破棄で逆順に後片付けを 1 回ずつ呼ぶ
   - 終了処理で、インライン段階と正規化の後に後処理を凍結時の順に呼び、エラーなら以降を呼ばず失敗状態にする
   - テスト用拡張に、解析状態を持つ拡張と呼び出し順を記録する後処理・エラーを返す後処理を加え、分割供給のテストに解析状態と後処理の確認を追加する
@@ -175,3 +175,4 @@
 - 5.1: インラインエンジンは `parser->inlines`（`amark_parser_begin` で初期化、`amark_parser_end` で後片付け）。5.2 / 5.3 は内容の終わりの処理を `amark_inline_engine_finish_target` に置き、文脈関数の失敗は `amark_inline_engine_record_error`、確定は `amark_inline_engine_flush` だけで行い、保留テキストへの書き込みは必ず `amark_inline_engine_append_pending` を通す（`pending_spaces` と `call_dirty_end` を保つ）。コールバック中に保留テキストを消さない。7.2 への申し送り: スペースをトリガーにしてノードを追加してから断る構文は二乗になりうるので病的入力の構文はこれを避ける。テストのコードスパン相当は閉じを毎回探すため二乗になりうるのでバッククォートの大量入力に使わない。取り消しの線形性のテストは確保量と呼び出し回数だけを見るので、7.2 で手間の指標を補う
 - 5.2: デリミタは `src/parser/inline_delimiter.c`。ブラケットの閉じ（5.3）は `amark_inline_delimiters_process(engine, bracket の delimiter の高さ)` で範囲を処理する（デリミタの text ノードは対象の直下の兄弟で、ブラケットも兄弟を保つこと）。取り消しはデリミタスタックの高さを戻すだけなので、parse の中で close_bracket した後に断る呼び出しは戻せない。5.3 で「close_bracket を呼んだ呼び出しは位置が進まなくても採用」か「契約違反」のどちらかに決めて文書化する。create の CREATE 段階と所有の規則は push_bracket / close_bracket の作成にも適用し、出力の関数は `amark_inline_context_output_engine` で段階を検査する。6.1: create の中の get_state / get_extension のためにデリミタの要素へ積んだ構文の拡張を持たせる。取り消し線相当の分類は長さ（分類内で照合が単調）
 - 5.3: ブラケットは `src/parser/inline_bracket.c`（64 個ずつの塊で確保しハンドルは動かない）。採用されない呼び出し（handled 偽か位置が進まない）の中の close_bracket は契約違反（INVALID_ARGUMENT）。その呼び出しで積んだブラケットは取り消すが、remove / deactivate は戻さない。`amark_inline_engine_init` は末尾に max_bracket_depth を取る。7.2 への申し送り: テスト用の `ts_inline_destination` は `)` か空白まで走査するので `[a](`×n などで時間が二乗になる（呼び出し回数と確保量は線形）。病的入力に使う前に走査を有界にするか避ける。再利用できる測定の雛形は inline_bracket_test.c の `test_measure` / `test_expect_linear`
+- 6.1: 新しいコールバックの呼び出し箇所では、エンジンの `current_extension` を `ctx.phase` と一緒に保存・設定・復元する。ブロックの拡張は open の時点で `amark_open_block_t.extension_index` に固定（文書とフォールバック段落は `AMARK_EXTENSION_INDEX_NONE`）。デリミタの create は閉じ側を積んだ構文の拡張で呼ぶ。`amark_parser_end` の順はブロックエンジン → インラインエンジン → 定義 → 拡張の状態（逆順）→ 文書。テスト補助に `test_syntax_postprocess_fail(tag)` と `test_syntax_state_fail(tag)`（7.1 用）、全構文の小さな入力 `test_state_inputs`（parser_stream_test.c）

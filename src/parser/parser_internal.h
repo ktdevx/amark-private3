@@ -68,6 +68,9 @@ struct amark_extension
     amark_dialect_t *owner; /* 所有する方言。なければ NULL（呼び出し側が所有する） */
 };
 
+/* 部品を含む拡張がないこと（フォールバック段落、文書、コールバックの外）を表す拡張の添字 */
+#define AMARK_EXTENSION_INDEX_NONE SIZE_MAX
+
 /* 部品名に対する優先順位の上書き。名前は複製して持ち、拡張の取り外し後も残る */
 typedef struct amark_dialect_priority
 {
@@ -361,7 +364,9 @@ typedef struct amark_open_block
 {
     amark_node_t *node; /* 文書の木に連結済み */
     const amark_block_syntax_t *syntax;
-    void *state;                  /* 構文の状態（destroy_state で 1 回だけ後片付けする） */
+    void *state; /* 構文の状態（destroy_state で 1 回だけ後片付けする） */
+    /* 構文を含む拡張の方言内の添字（文書とフォールバック段落は AMARK_EXTENSION_INDEX_NONE） */
+    size_t extension_index;
     amark_block_record_t *record; /* node のブロック記録（records が所有） */
     amark_buffer_t content;       /* INLINE: 行を \n で連結した内容 */
     size_t *line_ends;            /* 段落の各行の content 内の終わりの位置。0 件の間は NULL */
@@ -446,7 +451,22 @@ struct amark_block_engine
      * 成功の直後に設定する
      */
     amark_definition_table_t *definitions;
+
+    /*
+     * 拡張ごとの解析状態（パーサが所有する。添字は方言内の拡張の添字）と、呼び出し中のコールバックの部品を
+     * 含む拡張の添字（コールバックの外と、拡張に属さない部品では AMARK_EXTENSION_INDEX_NONE）。
+     * amark_block_engine_init は extension_states を NULL にし、パーサが init の成功の直後に設定する。
+     * current_extension はコールバックの呼び出しごとに「保存 → 設定 → 呼び出し → 復元」する
+     */
+    void *const *extension_states;
+    size_t current_extension;
 };
+
+/*
+ * 拡張ごとの解析状態の配列 states の extension_index 番目の状態（parser.c）。文脈の get_state と後処理が使う。
+ * states が NULL か extension_index が AMARK_EXTENSION_INDEX_NONE なら NULL
+ */
+void *amark_parser_extension_state(void *const *states, size_t extension_index);
 
 /*
  * engine を初期化し、文書 document（子を持たない文書ノード、所有しない）を底に積み、文書のブロック記録を
@@ -635,7 +655,8 @@ typedef struct amark_inline_delimiter
     const amark_delimiter_handler_t *handler;
     amark_delimiter_info_t info;
     amark_node_t *text;
-    size_t offset; /* 並びの内容中の位置（確定する literal の出どころ） */
+    size_t offset;          /* 並びの内容中の位置（確定する literal の出どころ） */
+    size_t extension_index; /* 積んだ構文を含む拡張の添字（create の中の get_state / get_extension 用） */
     size_t group;
     size_t prev;
     size_t next;
@@ -748,6 +769,14 @@ struct amark_inline_engine
      * AMARK_OK を返しても、エンジンはコールバックの後でこれを解析の結果とする
      */
     amark_error_t context_error;
+
+    /*
+     * 拡張ごとの解析状態（パーサが所有する。添字は方言内の拡張の添字）と、呼び出し中のコールバックの部品を
+     * 含む拡張の添字（BlockEngine と同じ）。amark_inline_engine_init は extension_states を NULL にし、
+     * パーサが init の直後に設定する
+     */
+    void *const *extension_states;
+    size_t current_extension;
 };
 
 /*
@@ -837,8 +866,10 @@ struct amark_parser
     amark_block_engine_t blocks;
     amark_inline_engine_t inlines;
     amark_definition_table_t definitions; /* 解析中だけ有効。解析の後片付けで空にする */
-    size_t generation;                    /* 解析を始めた回数。定義テーブルの種に混ぜる */
-    amark_node_t *document;               /* 未完成の文書（所有）。解析中でなければ NULL */
+    void **extension_states; /* 拡張ごとの解析状態（方言の拡張の追加順）。拡張 0 個なら NULL。生成時に確保 */
+    size_t extension_count; /* 方言の拡張の数（凍結済みなので変わらない） */
+    size_t generation;      /* 解析を始めた回数。定義テーブルの種に混ぜる */
+    amark_node_t *document; /* 未完成の文書（所有）。解析中でなければ NULL */
 };
 
 #endif /* AMARK_PARSER_PARSER_INTERNAL_H */

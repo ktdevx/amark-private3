@@ -330,3 +330,38 @@ bool amark_block_context_ends_with_blank(const amark_block_context_t *ctx, const
 
     return (record != NULL) && record->last_line_blank;
 }
+
+/* 解析状態と拡張の問い合わせ: すべてのブロック側コールバックで有効。コールバックの外と NULL の文脈では無い値 */
+static const amark_block_engine_t *amark_block_context_shared_engine(const amark_block_context_t *ctx)
+{
+    if ((ctx == NULL) || (ctx->engine == NULL) || (ctx->phase == AMARK_BLOCK_CONTEXT_PHASE_NONE))
+    {
+        return NULL;
+    }
+
+    return ctx->engine;
+}
+
+void *amark_block_context_get_state(amark_block_context_t *ctx)
+{
+    const amark_block_engine_t *engine = amark_block_context_shared_engine(ctx);
+
+    if (engine == NULL)
+    {
+        return NULL;
+    }
+
+    return amark_parser_extension_state(engine->extension_states, engine->current_extension);
+}
+
+const amark_extension_t *amark_block_context_get_extension(const amark_block_context_t *ctx)
+{
+    const amark_block_engine_t *engine = amark_block_context_shared_engine(ctx);
+
+    if ((engine == NULL) || (engine->current_extension >= engine->dialect->extension_count))
+    {
+        return NULL;
+    }
+
+    return engine->dialect->extensions[engine->current_extension];
+}
