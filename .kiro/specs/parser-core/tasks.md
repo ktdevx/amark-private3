@@ -65,7 +65,7 @@
   - 完了状態: 構文を含まない方言で一括パースした文書のダンプが、空行区切りの段落と各段落のテキスト 1 つになり、空入力で子のない文書が返る
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 4.4, 16.3_
 
-- [ ] 3.4 前処理・フォールバック・状態遷移のテストを書く
+- [x] 3.4 前処理・フォールバック・状態遷移のテストを書く
   - 前処理のテスト: 行末の混在、行末なしの最終行、NUL、不正な UTF-8 の代表例（過長、サロゲート、範囲外、途切れ、孤立継続バイト）が最大部分列ごとに 1 つの U+FFFD になり成功すること、先頭の BOM だけの除去、出力の全文字列が UTF-8 として妥当であること
   - フォールバックのテスト: 空白だけの行が空行になること、行頭・末尾の空白の除去と行の連結、空行だけの入力
   - 分割供給のテスト: 上の入力を全分割点の 2 分割と 1 バイトずつで供給して一括と同じダンプになること、長さ 0、参照先のない入力、終了後の拒否、リセット後の再利用、オプションの既定値と範囲外、破棄済みの文書への非影響、標準種別だけの文書がパーサと方言の破棄後も走査・破棄できること
@@ -167,3 +167,4 @@
 - 3.1: 入力の前処理は `src/parser/input_reader.c`（`amark_input_reader_*`、構造体は parser_internal.h）。返る行は妥当な UTF-8 で CR / LF を含まず、NUL は U+FFFD に置換済み、NUL 終端で data は NULL にならない。feed は push の後に完成した行をすべて取り出すこと（取り出さずに push を繰り返すと前詰めの移動が繰り返される）。確保失敗の後はパーサが失敗状態になり reset でだけ戻る前提
 - 3.2: ブロック段階は `src/parser/{parser_map,block_line,paragraph,block_engine}.c`。block_line.c は最小の行カーソル（text / offset）で 4.1 が拡張する。フォールバック段落は内部の静的構文 `amark_paragraph_syntax` でアドレスで識別する。ブロック記録は `amark_block_engine_deinit` でだけ解放されるため、パーサ（3.3）はその前に `amark_block_engine_find_record` でインライン対象を読む。4.2 への申し送り: 空行の判定は開始判定の後へ移すこと、finalize はスタックから外した後に呼ばれるので文脈 API 用に「クローズ中のブロック」をエンジンに持たせること
 - 3.3: parser.c が唯一のブロック段階とインライン段階の橋渡し。finish の順は 行（at_end）→ block_engine_finish → インラインの走査（ブロック記録が生きている間）→ amark_node_normalize →（6.1 の後処理はここ）→ amark_parser_end。`document != NULL` は「解析中」を表す。インライン走査はブロック記録の `inline_target` を見る。拡張の解析状態・後処理（6.1）と定義テーブル（4.3）は `amark_parser_begin` / `amark_parser_end` に差し込む。スモークの事例は scratchpad/t33/smoke.c、レビューの敵対的事例は scratchpad/rev33/adv.c（3.4 で再利用できる）
+- 3.4: テストは `tests/parser_{input,fallback,stream}_test.c`。各スイートの NAOS_TEARDOWN で `test_allocator_stats().live == 0` を確認する。4.6 の事例は fallback テストへ、全構文の入力・8.3・12.1 は stream テストの `test_inputs` 表へ後続タスクが追記する。テスト実行ファイルは `$B/bin/` に出る

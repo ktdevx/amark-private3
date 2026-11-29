@@ -132,3 +132,12 @@ amark_target_warnings(amark_extension_test)
 
 naos_add_executable(amark_dialect_test SOURCES dialect_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_dialect_test)
+
+naos_add_executable(amark_parser_input_test SOURCES parser_input_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_parser_input_test)
+
+naos_add_executable(amark_parser_fallback_test SOURCES parser_fallback_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_parser_fallback_test)
+
+naos_add_executable(amark_parser_stream_test SOURCES parser_stream_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_parser_stream_test)
