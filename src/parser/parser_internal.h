@@ -463,10 +463,19 @@ struct amark_block_engine
 };
 
 /*
- * 拡張ごとの解析状態の配列 states の extension_index 番目の状態（parser.c）。文脈の get_state と後処理が使う。
+ * 拡張ごとの解析状態の配列 states の extension_index 番目の状態。文脈の get_state（段）と後処理（パーサ）が
+ * 使う。段がパーサ（parser.c）を呼ばないよう、ここに static inline で置く。
  * states が NULL か extension_index が AMARK_EXTENSION_INDEX_NONE なら NULL
  */
-void *amark_parser_extension_state(void *const *states, size_t extension_index);
+static inline void *amark_parser_extension_state(void *const *states, size_t extension_index)
+{
+    if ((states == NULL) || (extension_index == AMARK_EXTENSION_INDEX_NONE))
+    {
+        return NULL;
+    }
+
+    return states[extension_index];
+}
 
 /*
  * engine を初期化し、文書 document（子を持たない文書ノード、所有しない）を底に積み、文書のブロック記録を

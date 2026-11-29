@@ -21,7 +21,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 /* 拡張の配列と優先順位の上書きの表を最初に確保するときの容量 */
@@ -223,31 +222,39 @@ static int amark_dialect_effective_priority(const amark_dialect_t *dialect, amar
     return dialect->priorities[index].priority;
 }
 
-/* 呼び出し表の要素の比較: 実効優先順位の昇順、同じ値なら分類内の通し番号の昇順（組は一意） */
-static int amark_dialect_entry_compare(const void *a, const void *b)
+/* 呼び出し表の要素の順序: x が y より先に試すべきなら
+ * true（実効優先順位の昇順、同じ値なら分類内の通し番号の昇順。組は一意） */
+static bool amark_dialect_entry_precedes(const amark_dialect_entry_t *x, const amark_dialect_entry_t *y)
 {
-    const amark_dialect_entry_t *x = (const amark_dialect_entry_t *)a;
-    const amark_dialect_entry_t *y = (const amark_dialect_entry_t *)b;
-
     if (x->priority != y->priority)
     {
-        return (x->priority < y->priority) ? -1 : 1;
+        return (x->priority < y->priority);
     }
 
-    if (x->order != y->order)
-    {
-        return (x->order < y->order) ? -1 : 1;
-    }
-
-    return 0;
+    return (x->order < y->order);
 }
 
-/* 呼び出し表の配列 entries（count 個）を試行順に並べる */
+/*
+ * 呼び出し表の配列 entries（count 個）を試行順に並べる。標準ライブラリの並べ替えは内部で基盤の
+ * アロケータを経ない確保をしうるため使わず、追加の確保をしない挿入ソートで並べる。計算量は方言の部品数 k に
+ * 対して O(k²) で、入力の長さには依存しない（凍結時に 1 回だけ行う）
+ */
 static void amark_dialect_sort_entries(amark_dialect_entry_t *entries, size_t count)
 {
-    if (count > 1)
+    size_t i;
+
+    for (i = 1; i < count; i++)
     {
-        qsort(entries, count, sizeof(*entries), amark_dialect_entry_compare);
+        amark_dialect_entry_t item = entries[i];
+        size_t j = i;
+
+        while ((j > 0) && amark_dialect_entry_precedes(&item, &entries[j - 1]))
+        {
+            entries[j] = entries[j - 1];
+            j--;
+        }
+
+        entries[j] = item;
     }
 }
 

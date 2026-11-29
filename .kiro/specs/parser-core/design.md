@@ -744,7 +744,7 @@ typedef struct amark_paragraph_processor
   3. 追加先 `get_container` から外側へ、追加先の構文の `can_contain(node_of_container, state, kind, user_data)`（なければ `amark_node_kind_can_contain(container_kind, kind)`）が真になる最初のブロックを探し、内側のブロックを閉じる（5.6、5.7）。文書まで受け入れなければ `AMARK_ERROR_INVALID_CHILD`
   4. `amark_node_append_child` で追加し、開いているブロックとして積み、ブロック記録を作る（8.4）
 - `syntax` は同じ拡張に属さなくてよい（5.8。例: 項目の開始判定がリストと項目を順に開く）
-- `open_from_paragraph(ctx, syntax, node, state, first_line)`: `interrupts_paragraph` が真で `get_paragraph` が呼ばれた後でだけ有効（それ以外、`first_line` が行数以上: `AMARK_ERROR_INVALID_ARGUMENT`）。段落の行 `[first_line, count)` を引き取り、段落を行 `[0, first_line)` だけで閉じ（`first_line == 0` なら段落ノードを取り除いて破棄し、段落の処理器も inline 対象の登録も行わない）、段落の親を追加先として `open` と同じ手順で開き、引き取った行を `\n` で連結して新しいブロックの内容の初期値とする（7.3）。Setext 見出しは `first_line = 0`、GFM テーブルは `first_line = count - 1`
+- `open_from_paragraph(ctx, syntax, node, state, first_line)`: `interrupts_paragraph` が真で `get_paragraph` が呼ばれた後でだけ有効（それ以外、`first_line` が行数以上: `AMARK_ERROR_INVALID_ARGUMENT`）。`syntax` の内容の扱いが RAW / INLINE 以外（BLOCKS / NONE）なら `AMARK_ERROR_INVALID_ARGUMENT`（契約違反）。段落の行 `[first_line, count)` を引き取り、段落を行 `[0, first_line)` だけで閉じ（`first_line == 0` なら段落ノードを取り除いて破棄し、段落の処理器も inline 対象の登録も行わない）、段落の親を追加先として `open` と同じ手順で開き、引き取った行を `\n` で連結して新しいブロックの内容の初期値とする（7.3）。Setext 見出しは `first_line = 0`、GFM テーブルは `first_line = count - 1`
 - `add_content(ctx, text)`: この開始判定で最後に開いたブロックの内容に追記する（RAW は末尾に `\n` を付けない生の追記、INLINE は 1 行として追加）。ATX 見出しの内容の設定に使う
 - `close_after_line(ctx)`: 開始・継続中のブロック（開始では最後に開いたブロック、継続では継続判定中のブロック）を、この行の内容を加えた後で閉じる（HTML ブロックの終了条件）
 

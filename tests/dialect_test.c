@@ -8,7 +8,9 @@
  * 方言が変わらず拡張が呼び出し側に残ること、拡張名と部品名の同名を許すこと、取り外し、検索と列挙、
  * 優先順位の上書き、凍結と凍結後の変更の拒否、方言に所有された拡張の破棄が何もしないこと、方言の破棄で
  * 拡張と attachment が解放されること、確保の失敗注入の網羅パターンを確かめる。
- * 試行順（凍結時の呼び出し表の並び）の観測は、ブロック構文とインライン構文のテストで行う。
+ * 試行順（凍結時の呼び出し表の並び）の観測は主にブロック構文とインライン構文のテストで行い、ここでは
+ * 1 つの分類に多数の部品がある場合の並び（14.4）と、パーサの生成・一括パースの後の変更の拒否（14.7）を
+ * 確かめる。
  */
 #include <amark/block_syntax.h>
 #include <amark/dialect.h>
@@ -18,6 +20,7 @@
 #include <amark/memory.h>
 #include <amark/node.h>
 #include <amark/node_kind.h>
+#include <amark/parser.h>
 #include <amark/slice.h>
 
 #include <naos/naos.h>
@@ -147,15 +150,21 @@ static void test_desc_init(test_desc_t *d, const char *ext_name, const char *blo
     }
 }
 
-/* 記述子から拡張を作る（失敗したらテストを止める） */
-static amark_extension_t *test_ext_create(const test_desc_t *d)
+/* 拡張の記述子 desc から拡張を作る（失敗したらテストを止める） */
+static amark_extension_t *test_ext_create_from(const amark_extension_desc_t *desc)
 {
     amark_extension_t *ext = NULL;
 
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_extension_create(&d->desc, &ext));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_extension_create(desc, &ext));
     NAOS_REQUIRE_NOT_NULL(ext);
 
     return ext;
+}
+
+/* 記述子から拡張を作る（失敗したらテストを止める） */
+static amark_extension_t *test_ext_create(const test_desc_t *d)
+{
+    return test_ext_create_from(&d->desc);
 }
 
 /* ---- attachment の後片付けの記録 ---- */
@@ -712,6 +721,225 @@ NAOS_TEST(freeze_with_many_parts)
     NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
 }
 
+/* ---- 試行順の記録 ---- */
+
+/* 記録する開始判定の最大数 */
+#define TEST_TRIAL_MAX 64
+
+static size_t test_trial_log[TEST_TRIAL_MAX];
+static size_t test_trial_count;
+
+/* user_data の指す番号を記録して開かない開始判定 */
+static amark_error_t test_trial_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    (void)ctx;
+
+    if (test_trial_count < TEST_TRIAL_MAX)
+    {
+        test_trial_log[test_trial_count] = *(const size_t *)user_data;
+    }
+
+    test_trial_count++;
+    *result = AMARK_BLOCK_START_NONE;
+
+    return AMARK_OK;
+}
+
+/* 記録を空にしてから dialect で 1 行を一括パースし、開始判定が呼ばれた回数を返す */
+static size_t test_trial_parse(amark_dialect_t *dialect)
+{
+    amark_node_t *doc = NULL;
+
+    test_trial_count = 0;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, "x", 1, NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    amark_node_destroy(doc);
+
+    return test_trial_count;
+}
+
+/* 番号 index・名前 name・優先順位 priority の記録用のブロック構文を syntax に作る */
+static void test_trial_syntax_init(amark_block_syntax_t *syntax, const char *name, int priority, const size_t *index)
+{
+    memset(syntax, 0, sizeof(*syntax));
+    syntax->name = amark_slice_from_cstr(name);
+    syntax->priority = priority;
+    syntax->content = AMARK_BLOCK_CONTENT_NONE;
+    syntax->start = test_trial_start;
+    syntax->user_data = (void *)index;
+}
+
+/* 記録用のブロック構文の配列 syntaxes（count 個）を持つ拡張 name を dialect に追加する */
+static void test_trial_add(amark_dialect_t *dialect, const char *name, const amark_block_syntax_t *const *syntaxes,
+                           size_t count)
+{
+    amark_extension_desc_t desc;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr(name);
+    desc.block_syntaxes = syntaxes;
+    desc.block_syntax_count = count;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, test_ext_create_from(&desc)));
+}
+
+/* 1 つの分類の部品の数（標準ライブラリの並べ替えが内部で確保をし始める数を超える） */
+#define TEST_MANY_PARTS 40
+
+NAOS_TEST(many_parts_in_one_category_are_ordered)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_block_syntax_t syntax[TEST_MANY_PARTS + 3];
+    const amark_block_syntax_t *first[TEST_MANY_PARTS];
+    const amark_block_syntax_t *second[3];
+    char names[TEST_MANY_PARTS + 3][8];
+    size_t index[TEST_MANY_PARTS + 3];
+    int priority[TEST_MANY_PARTS + 3];
+    size_t expected[TEST_MANY_PARTS + 3];
+    size_t expected_count = 0;
+    size_t total = TEST_MANY_PARTS + 3;
+    size_t i;
+    int p;
+
+    test_allocator_install();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+
+    /*
+     * 1 つ目の拡張に 40 個、2 つ目に 3 個。優先順位は -3〜3 をばらばらに割り当て、同順位を多数作る。
+     * 2 つ目の拡張の 1 個は上書きで最優先にする
+     */
+    for (i = 0; i < total; i++)
+    {
+        names[i][0] = 'b';
+        names[i][1] = (char)('0' + (char)(i / 10));
+        names[i][2] = (char)('0' + (char)(i % 10));
+        names[i][3] = '\0';
+        index[i] = i;
+        priority[i] = (int)((i * 17) % 7) - 3;
+        test_trial_syntax_init(&syntax[i], names[i], priority[i], &index[i]);
+    }
+
+    for (i = 0; i < TEST_MANY_PARTS; i++)
+    {
+        first[i] = &syntax[i];
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        second[i] = &syntax[TEST_MANY_PARTS + i];
+    }
+
+    test_trial_add(dialect, "first", first, TEST_MANY_PARTS);
+    test_trial_add(dialect, "second", second, 3);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_dialect_set_priority(dialect, amark_slice_from_cstr(names[TEST_MANY_PARTS + 1]), -10));
+    priority[TEST_MANY_PARTS + 1] = -10;
+
+    /* 期待する試行順: 実効優先順位の昇順、同順位は追加順 */
+    for (p = -10; p <= 3; p++)
+    {
+        for (i = 0; i < total; i++)
+        {
+            if (priority[i] == p)
+            {
+                expected[expected_count] = i;
+                expected_count++;
+            }
+        }
+    }
+
+    NAOS_REQUIRE_UINT_EQ(total, expected_count);
+    NAOS_REQUIRE_UINT_EQ(total, test_trial_parse(dialect));
+    for (i = 0; i < total; i++)
+    {
+        NAOS_CHECK_UINT_EQ(expected[i], test_trial_log[i]);
+    }
+
+    amark_dialect_destroy(dialect);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
+/* ---- パーサの生成・一括パースの後の変更の拒否（14.7） ---- */
+
+/*
+ * 凍結された dialect（記録用の構文 r0: 0、r1: 1 を持つ拡張 "rec" を含む）への追加・取り外し・優先順位の
+ * 変更が AMARK_ERROR_INVALID_STATE で拒否され、方言が変わらない（拡張の数・検索・試行順）ことを確かめる。
+ * 拒否された拡張は呼び出し側に残り、破棄で解放される
+ */
+static void test_check_changes_rejected(amark_dialect_t *dialect)
+{
+    test_desc_t other;
+
+    NAOS_CHECK_TRUE(amark_dialect_is_frozen(dialect));
+
+    test_desc_init(&other, "other", "blk_other", NULL, NULL, NULL, NULL);
+    test_check_add_fails_and_destroy(dialect, test_ext_create(&other), AMARK_ERROR_INVALID_STATE);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_dialect_remove_extension(dialect, amark_slice_from_cstr("rec")));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_STATE, amark_dialect_set_priority(dialect, amark_slice_from_cstr("r1"), -5));
+
+    NAOS_CHECK_UINT_EQ(1u, amark_dialect_get_extension_count(dialect));
+    NAOS_CHECK_NOT_NULL(amark_dialect_find_extension(dialect, amark_slice_from_cstr("rec")));
+    NAOS_CHECK_NULL(amark_dialect_find_extension(dialect, amark_slice_from_cstr("other")));
+    NAOS_REQUIRE_UINT_EQ(2u, test_trial_parse(dialect));
+    NAOS_CHECK_UINT_EQ(0u, test_trial_log[0]);
+    NAOS_CHECK_UINT_EQ(1u, test_trial_log[1]);
+}
+
+/* 記録用の構文 r0（優先順位 0）と r1（優先順位 1）を持つ拡張 "rec" だけの方言を作る */
+static amark_dialect_t *test_rec_dialect(amark_block_syntax_t syntax[2], const size_t index[2])
+{
+    amark_dialect_t *dialect = NULL;
+    const amark_block_syntax_t *syntaxes[2];
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    test_trial_syntax_init(&syntax[0], "r0", 0, &index[0]);
+    test_trial_syntax_init(&syntax[1], "r1", 1, &index[1]);
+    syntaxes[0] = &syntax[0];
+    syntaxes[1] = &syntax[1];
+    test_trial_add(dialect, "rec", syntaxes, 2);
+
+    return dialect;
+}
+
+NAOS_TEST(changes_after_parser_create_are_rejected)
+{
+    static const size_t index[2] = {0, 1};
+    amark_block_syntax_t syntax[2];
+    amark_dialect_t *dialect;
+    amark_parser_t *parser = NULL;
+
+    test_allocator_install();
+    dialect = test_rec_dialect(syntax, index);
+
+    /* パーサの生成が方言を凍結する。パーサの生存中も破棄の後も変更できない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    test_check_changes_rejected(dialect);
+    amark_parser_destroy(parser);
+    test_check_changes_rejected(dialect);
+
+    amark_dialect_destroy(dialect);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
+NAOS_TEST(changes_after_parser_parse_are_rejected)
+{
+    static const size_t index[2] = {0, 1};
+    amark_block_syntax_t syntax[2];
+    amark_dialect_t *dialect;
+    amark_node_t *doc = NULL;
+
+    test_allocator_install();
+    dialect = test_rec_dialect(syntax, index);
+
+    /* 一括パースも方言を凍結する */
+    NAOS_CHECK_FALSE(amark_dialect_is_frozen(dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, "x", 1, NULL, &doc));
+    amark_node_destroy(doc);
+    test_check_changes_rejected(dialect);
+
+    amark_dialect_destroy(dialect);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
 /* ---- 失敗注入 ---- */
 
 NAOS_TEST(create_failure_injection)
@@ -953,6 +1181,9 @@ NAOS_SUITE(dialect,
     NAOS_ADD_TEST(freeze_rejects_changes),
     NAOS_ADD_TEST(freeze_empty_dialect_allocates_nothing),
     NAOS_ADD_TEST(freeze_with_many_parts),
+    NAOS_ADD_TEST(many_parts_in_one_category_are_ordered),
+    NAOS_ADD_TEST(changes_after_parser_create_are_rejected),
+    NAOS_ADD_TEST(changes_after_parser_parse_are_rejected),
     NAOS_ADD_TEST(create_failure_injection),
     NAOS_ADD_TEST(add_failure_injection),
     NAOS_ADD_TEST(set_priority_failure_injection),

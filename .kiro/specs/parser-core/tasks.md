@@ -179,3 +179,4 @@
 - 6.2: parser_stream_test.c に全構文の方言 `test_all_syntax_dialect()` と入力 `test_all_inputs`（7.1 / 7.2 で再利用できる）。動的ライブラリの公開シンボルは AMARK_API の宣言と完全に一致する（152 個）
 - 7.1: 全構文のヘルパは tests/support に移した（`test_syntax_add_all_extensions(dialect)`、`TEST_SYNTAX_ALL_INPUT_COUNT`、`test_syntax_all_input(index)`）。失敗を返すテスト拡張 `test_fail`（`test_syntax_fail_arm(point, nth, err)`）。デリミタの match は size_t を返すのでエラーを返せるのは create だけ。この環境には clang の ASan ランタイムがないので、サニタイザは gcc で行う
 - 7.2: 計算量の測定は呼び出し回数（`test_syntax_callback_count` など）と bytes_total で決定的に行う。時間だけに現れる非線形が 2 つある（design.md の Performance & Scalability に記載）: 子を持つインラインのノードを置くたびの node-tree の循環の検査（対象の深さに比例）と、空行で継続するブロックが深いときの空行ごとの継続判定。どちらも `max_nesting_depth` で抑えられる。前者は node-tree に循環の検査を省く内部の挿入を足せば除ける（任意の後続）
+- 最終検証: 方言の凍結の並べ替えに libc の qsort を使っていた（glibc は要素が多いと内部で malloc する）ため、ファイル内の挿入ソートに置き換えた。libc の確保が入り込んでいないかは `nm -A -u libamark.a | grep -v memory.c.o | grep -wE 'malloc|calloc|realloc|free|qsort'` が空であることで確かめる

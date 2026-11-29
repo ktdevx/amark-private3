@@ -40,16 +40,6 @@ static size_t amark_parser_definition_seed(const amark_parser_t *parser)
     return (size_t)(h ^ (h >> 32));
 }
 
-void *amark_parser_extension_state(void *const *states, size_t extension_index)
-{
-    if ((states == NULL) || (extension_index == AMARK_EXTENSION_INDEX_NONE))
-    {
-        return NULL;
-    }
-
-    return states[extension_index];
-}
-
 /*
  * 拡張ごとの解析状態のうち、添字 [0, count) の状態を追加順の逆に後片付けし、空にする。状態を宣言しない
  * 拡張の要素は NULL のまま

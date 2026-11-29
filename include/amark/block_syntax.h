@@ -223,7 +223,8 @@ AMARK_API amark_error_t amark_block_context_open(amark_block_context_t *ctx, con
 /*
  * 中断される段落の行 [first_line, count) を引き取って新しいブロックを開く。interrupts_paragraph が
  * 真で amark_block_context_get_paragraph が呼ばれた後でだけ有効（それ以外、first_line が行数以上なら
- * AMARK_ERROR_INVALID_ARGUMENT）。段落は行 [0, first_line) だけで閉じる（first_line == 0 なら段落を
+ * AMARK_ERROR_INVALID_ARGUMENT）。syntax の内容の扱いが RAW / INLINE 以外（BLOCKS / NONE）なら
+ * AMARK_ERROR_INVALID_ARGUMENT（契約違反）。段落は行 [0, first_line) だけで閉じる（first_line == 0 なら段落を
  * 取り除く）。段落の親を追加先として open と同じ手順で開き、引き取った行を '\n' で連結して新しい
  * ブロックの内容の初期値とする。node と state の所有は成否にかかわらずエンジンに移る
  */
