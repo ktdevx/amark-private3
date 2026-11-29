@@ -126,3 +126,6 @@ target_sources(amark_test_support PRIVATE support/test_tree_dump.c support/test_
 
 naos_add_executable(amark_test_tree_dump_test SOURCES test_tree_dump_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_test_tree_dump_test)
+
+naos_add_executable(amark_extension_test SOURCES extension_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_extension_test)

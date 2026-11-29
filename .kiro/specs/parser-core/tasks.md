@@ -28,7 +28,7 @@
   - _Requirements: 4.2_
 
 - [ ] 2. 拡張と方言
-- [ ] 2.1 拡張の生成・破棄・種別・attachment を実装する
+- [x] 2.1 拡張の生成・破棄・種別・attachment を実装する
   - 記述子の検証（名前の形式、配列と個数の整合、必須の関数、状態の関数の対、内容の扱いの値、開始文字とトリガー文字の範囲、拡張内の部品名の分類をまたぐ重複）を設計の順で行う
   - 拡張ごとのレジストリを作って宣言順に種別を登録し、失敗時はレジストリごと破棄する。種別を位置と名前で返す
   - 鍵（アドレス）ごとの attachment の設定・置換・削除・取得と、破棄時の後片付けを実装する。方言に所有された拡張の破棄は何もしない
@@ -162,3 +162,4 @@
 
 - 1.2: 公開ヘッダの getter は NULL 引数で「無い値」（空のスライス、0、NULL、false）を返すと文書化した（node.h の慣例）。実装タスクはヘッダのコメントどおりに振る舞わせ、find 系（`amark_dialect_find_extension` など）にも同じ規則を書き足す
 - 1.3: 木の比較は `char *d = test_tree_dump_create(doc); NAOS_REQUIRE_NOT_NULL(d); NAOS_CHECK_STR_EQ(expected, d); test_tree_dump_free(d);`。ダンプ形式は `tests/support/test_tree_dump.h` に記載（空の info / title は省略、順序付きリストは `ordered start=N`）。テスト実行ファイル `amark_test_tree_dump_test` が設計の 12 個に加わり 13 個になる
+- 2.1: `src/parser/parser_internal.h` の `struct amark_extension` が記述子の配列のコピー（ブロック・インライン・処理器・後処理）と個数、`state_create` / `state_destroy` / `user_data`、`owner` を持つ。方言（2.2）とパーサ（6.1）はアクセサを足さずにこれを直接読む。種別がなければ `registry` は NULL。方言に所有された拡張の destroy が何もしないことのテストは 2.2 の dialect_test.c で行う。ノードの生成は `amark_node_create_with_kind`

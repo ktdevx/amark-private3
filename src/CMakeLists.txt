@@ -61,3 +61,8 @@ target_sources(amark PRIVATE
     tree/node_normalize.c
     tree/node_walk.c
 )
+
+# parser-core
+target_sources(amark PRIVATE
+    parser/extension.c
+)
