@@ -306,18 +306,20 @@ static amark_error_t ts_open(amark_block_context_t *ctx, const amark_block_synta
     return amark_block_context_open(ctx, syntax, node, state);
 }
 
-/* ---- 構文の記述子（前方宣言） ---- */
+/* ---- 構文の記述子（前方宣言） ----
+ * 前方宣言する記述子は const を付けない。const の仮定義は MSVC が C4132（const のオブジェクトが
+ * 初期化されていない）を警告し、警告をエラーにする構成で失敗するため */
 
-static const amark_block_syntax_t ts_quote;
-static const amark_block_syntax_t ts_item;
-static const amark_block_syntax_t ts_list;
-static const amark_block_syntax_t ts_fence;
-static const amark_block_syntax_t ts_indented;
-static const amark_block_syntax_t ts_heading;
-static const amark_block_syntax_t ts_html;
-static const amark_block_syntax_t ts_aside;
-static const amark_block_syntax_t ts_trace;
-static const amark_block_syntax_t ts_rule;
+static amark_block_syntax_t ts_quote;
+static amark_block_syntax_t ts_item;
+static amark_block_syntax_t ts_list;
+static amark_block_syntax_t ts_fence;
+static amark_block_syntax_t ts_indented;
+static amark_block_syntax_t ts_heading;
+static amark_block_syntax_t ts_html;
+static amark_block_syntax_t ts_aside;
+static amark_block_syntax_t ts_trace;
+static amark_block_syntax_t ts_rule;
 
 /* aside と box の種別（test_syntax_add_block_extensions が作った拡張のもの） */
 static const amark_node_kind_t *ts_aside_kind;
@@ -1024,88 +1026,88 @@ static amark_error_t ts_probe_start(amark_block_context_t *ctx, void *user_data,
         (s), sizeof(s) - 1 \
     }
 
-static const amark_block_syntax_t ts_quote = {
+static amark_block_syntax_t ts_quote = {
     TS_SLICE("quote"), 0,    ">", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_quote_start, ts_quote_continue, NULL, NULL,
     ts_no_blank,       NULL, NULL};
 
-static const amark_block_syntax_t ts_item = {
+static amark_block_syntax_t ts_item = {
     TS_SLICE("item"), 0,   "-", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_item_start, ts_item_continue, NULL, NULL, NULL,
     ts_state_destroy, NULL};
 
-static const amark_block_syntax_t ts_list = {TS_SLICE("list"),
-                                             0,
-                                             NULL,
-                                             AMARK_BLOCK_CONTENT_BLOCKS,
-                                             0,
-                                             NULL,
-                                             ts_list_continue,
-                                             ts_list_finalize,
-                                             NULL,
-                                             NULL,
-                                             NULL,
-                                             NULL};
+static amark_block_syntax_t ts_list = {TS_SLICE("list"),
+                                       0,
+                                       NULL,
+                                       AMARK_BLOCK_CONTENT_BLOCKS,
+                                       0,
+                                       NULL,
+                                       ts_list_continue,
+                                       ts_list_finalize,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       NULL};
 
-static const amark_block_syntax_t ts_fence = {
+static amark_block_syntax_t ts_fence = {
     TS_SLICE("fence"),       0,    "`",         AMARK_BLOCK_CONTENT_RAW, 0,   ts_fence_start, ts_fence_continue,
     ts_set_literal_finalize, NULL, ts_no_blank, ts_state_destroy,        NULL};
 
-static const amark_block_syntax_t ts_indented = {TS_SLICE("indented"),
-                                                 0,
-                                                 NULL,
-                                                 AMARK_BLOCK_CONTENT_RAW,
-                                                 0,
-                                                 ts_indented_start,
-                                                 ts_indented_continue,
-                                                 ts_indented_finalize,
-                                                 NULL,
-                                                 NULL,
-                                                 NULL,
-                                                 NULL};
+static amark_block_syntax_t ts_indented = {TS_SLICE("indented"),
+                                           0,
+                                           NULL,
+                                           AMARK_BLOCK_CONTENT_RAW,
+                                           0,
+                                           ts_indented_start,
+                                           ts_indented_continue,
+                                           ts_indented_finalize,
+                                           NULL,
+                                           NULL,
+                                           NULL,
+                                           NULL};
 
-static const amark_block_syntax_t ts_heading = {TS_SLICE("heading"),
-                                                0,
-                                                "#",
-                                                AMARK_BLOCK_CONTENT_INLINE,
-                                                0,
-                                                ts_heading_start,
-                                                NULL,
-                                                ts_heading_finalize,
-                                                NULL,
-                                                NULL,
-                                                NULL,
-                                                NULL};
+static amark_block_syntax_t ts_heading = {TS_SLICE("heading"),
+                                          0,
+                                          "#",
+                                          AMARK_BLOCK_CONTENT_INLINE,
+                                          0,
+                                          ts_heading_start,
+                                          NULL,
+                                          ts_heading_finalize,
+                                          NULL,
+                                          NULL,
+                                          NULL,
+                                          NULL};
 
-static const amark_block_syntax_t ts_html = {TS_SLICE("html"),
-                                             0,
-                                             "<",
-                                             AMARK_BLOCK_CONTENT_RAW,
-                                             0,
-                                             ts_html_start,
-                                             ts_html_continue,
-                                             ts_set_literal_finalize,
-                                             NULL,
-                                             NULL,
-                                             NULL,
-                                             NULL};
+static amark_block_syntax_t ts_html = {TS_SLICE("html"),
+                                       0,
+                                       "<",
+                                       AMARK_BLOCK_CONTENT_RAW,
+                                       0,
+                                       ts_html_start,
+                                       ts_html_continue,
+                                       ts_set_literal_finalize,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       NULL};
 
-static const amark_block_syntax_t ts_aside = {TS_SLICE("aside"),
-                                              0,
-                                              "+",
-                                              AMARK_BLOCK_CONTENT_BLOCKS,
-                                              0,
-                                              ts_aside_start,
-                                              ts_aside_continue,
-                                              NULL,
-                                              ts_aside_can_contain,
-                                              NULL,
-                                              NULL,
-                                              NULL};
+static amark_block_syntax_t ts_aside = {TS_SLICE("aside"),
+                                        0,
+                                        "+",
+                                        AMARK_BLOCK_CONTENT_BLOCKS,
+                                        0,
+                                        ts_aside_start,
+                                        ts_aside_continue,
+                                        NULL,
+                                        ts_aside_can_contain,
+                                        NULL,
+                                        NULL,
+                                        NULL};
 
-static const amark_block_syntax_t ts_trace = {
+static amark_block_syntax_t ts_trace = {
     TS_SLICE("trace"), 0,    "%",  AMARK_BLOCK_CONTENT_BLOCKS, 0,   ts_trace_start, ts_trace_continue,
     ts_trace_finalize, NULL, NULL, ts_trace_destroy,           NULL};
 
-static const amark_block_syntax_t ts_rule = {
+static amark_block_syntax_t ts_rule = {
     TS_SLICE("rule"), 0, "*", AMARK_BLOCK_CONTENT_NONE, 0, ts_rule_start, NULL, NULL, NULL, NULL, NULL, NULL};
 
 static const amark_block_syntax_t ts_record_a = {
@@ -1231,11 +1233,11 @@ amark_error_t test_syntax_add_block_extensions(amark_dialect_t *dialect)
 
 /* ---- 段落の構文（拡張 test_paragraph） ---- */
 
-static const amark_block_syntax_t ts_setext;
-static const amark_block_syntax_t ts_table;
-static const amark_block_syntax_t ts_note_lazy;
-static const amark_block_syntax_t ts_note_strict;
-static const amark_block_syntax_t ts_take_bad;
+static amark_block_syntax_t ts_setext;
+static amark_block_syntax_t ts_table;
+static amark_block_syntax_t ts_note_lazy;
+static amark_block_syntax_t ts_note_strict;
+static amark_block_syntax_t ts_take_bad;
 
 /* table・cell・note の種別（test_syntax_add_paragraph_extension が作った拡張のもの） */
 static const amark_node_kind_t *ts_table_kind;
@@ -1707,59 +1709,59 @@ static amark_error_t ts_skip_process(amark_block_context_t *ctx, amark_slice_t c
     return AMARK_OK;
 }
 
-static const amark_block_syntax_t ts_setext = {TS_SLICE("setext"),
-                                               0,
-                                               "=",
-                                               AMARK_BLOCK_CONTENT_INLINE,
-                                               0,
-                                               ts_setext_start,
-                                               NULL,
-                                               ts_heading_finalize,
-                                               NULL,
-                                               NULL,
-                                               NULL,
-                                               NULL};
+static amark_block_syntax_t ts_setext = {TS_SLICE("setext"),
+                                         0,
+                                         "=",
+                                         AMARK_BLOCK_CONTENT_INLINE,
+                                         0,
+                                         ts_setext_start,
+                                         NULL,
+                                         ts_heading_finalize,
+                                         NULL,
+                                         NULL,
+                                         NULL,
+                                         NULL};
 
-static const amark_block_syntax_t ts_table = {TS_SLICE("table"),
+static amark_block_syntax_t ts_table = {TS_SLICE("table"),
+                                        0,
+                                        "|",
+                                        AMARK_BLOCK_CONTENT_RAW,
+                                        0,
+                                        ts_table_start,
+                                        ts_table_continue,
+                                        ts_table_finalize,
+                                        NULL,
+                                        NULL,
+                                        NULL,
+                                        NULL};
+
+static amark_block_syntax_t ts_note_lazy = {TS_SLICE("note_lazy"),
+                                            0,
+                                            "~",
+                                            AMARK_BLOCK_CONTENT_INLINE,
+                                            AMARK_BLOCK_FLAG_LAZY,
+                                            ts_note_lazy_start,
+                                            ts_note_lazy_continue,
+                                            ts_note_finalize,
+                                            NULL,
+                                            NULL,
+                                            NULL,
+                                            NULL};
+
+static amark_block_syntax_t ts_note_strict = {TS_SLICE("note_strict"),
                                               0,
-                                              "|",
-                                              AMARK_BLOCK_CONTENT_RAW,
+                                              "^",
+                                              AMARK_BLOCK_CONTENT_INLINE,
                                               0,
-                                              ts_table_start,
-                                              ts_table_continue,
-                                              ts_table_finalize,
+                                              ts_note_strict_start,
+                                              ts_note_strict_continue,
+                                              ts_note_finalize,
                                               NULL,
                                               NULL,
                                               NULL,
                                               NULL};
 
-static const amark_block_syntax_t ts_note_lazy = {TS_SLICE("note_lazy"),
-                                                  0,
-                                                  "~",
-                                                  AMARK_BLOCK_CONTENT_INLINE,
-                                                  AMARK_BLOCK_FLAG_LAZY,
-                                                  ts_note_lazy_start,
-                                                  ts_note_lazy_continue,
-                                                  ts_note_finalize,
-                                                  NULL,
-                                                  NULL,
-                                                  NULL,
-                                                  NULL};
-
-static const amark_block_syntax_t ts_note_strict = {TS_SLICE("note_strict"),
-                                                    0,
-                                                    "^",
-                                                    AMARK_BLOCK_CONTENT_INLINE,
-                                                    0,
-                                                    ts_note_strict_start,
-                                                    ts_note_strict_continue,
-                                                    ts_note_finalize,
-                                                    NULL,
-                                                    NULL,
-                                                    NULL,
-                                                    NULL};
-
-static const amark_block_syntax_t ts_take_bad = {
+static amark_block_syntax_t ts_take_bad = {
     TS_SLICE("take_bad"), 0, "@", AMARK_BLOCK_CONTENT_NONE, 0, ts_take_bad_start, NULL, NULL, NULL, NULL, NULL, NULL};
 
 static const amark_paragraph_processor_t ts_ref_processor = {TS_SLICE("ref"), 0, ts_ref_process, NULL};
@@ -1809,8 +1811,8 @@ amark_error_t test_syntax_add_paragraph_extension(amark_dialect_t *dialect)
 
 /* ---- 契約違反をする構文 ---- */
 
-static const amark_block_syntax_t ts_violation_leaf;
-static const amark_block_syntax_t ts_violations[TEST_VIOLATION_COUNT];
+static amark_block_syntax_t ts_violation_leaf;
+static amark_block_syntax_t ts_violations[TEST_VIOLATION_COUNT];
 static const test_violation_t ts_violation_kinds[TEST_VIOLATION_COUNT] = {
     TEST_VIOLATION_NONE_BUT_OPENED,        TEST_VIOLATION_CONTAINER_BUT_LEAF, TEST_VIOLATION_LEAF_WITHOUT_OPEN,
     TEST_VIOLATION_LINE_DONE_WITHOUT_OPEN, TEST_VIOLATION_UNKNOWN_RESULT,     TEST_VIOLATION_TOO_MANY,
@@ -1966,12 +1968,12 @@ static amark_error_t ts_violation_continue(amark_block_context_t *ctx, amark_nod
             NULL, NULL, ts_state_destroy, (void *)&ts_violation_kinds[i]                                               \
     }
 
-static const amark_block_syntax_t ts_violations[TEST_VIOLATION_COUNT] = {
+static amark_block_syntax_t ts_violations[TEST_VIOLATION_COUNT] = {
     TS_VIOLATION(0),  TS_VIOLATION(1),  TS_VIOLATION(2),  TS_VIOLATION(3),  TS_VIOLATION(4),
     TS_VIOLATION(5),  TS_VIOLATION(6),  TS_VIOLATION(7),  TS_VIOLATION(8),  TS_VIOLATION(9),
     TS_VIOLATION(10), TS_VIOLATION(11), TS_VIOLATION(12), TS_VIOLATION(13), TS_VIOLATION(14)};
 
-static const amark_block_syntax_t ts_violation_leaf = {
+static amark_block_syntax_t ts_violation_leaf = {
     TS_SLICE("violation_leaf"), 0, NULL, AMARK_BLOCK_CONTENT_NONE, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 const amark_block_syntax_t *test_syntax_violation(test_violation_t kind)
@@ -3360,7 +3362,7 @@ static void ts_log_inline_state(const char *event, amark_inline_context_t *ctx)
     ts_log_state(event, amark_inline_context_get_extension(ctx), amark_inline_context_get_state(ctx));
 }
 
-static const amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT];
+static amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT];
 
 static amark_error_t ts_state_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
 {
@@ -3414,7 +3416,7 @@ static amark_error_t ts_state_box_finalize(amark_block_context_t *ctx, amark_nod
     return AMARK_OK;
 }
 
-static const amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT] = {
+static amark_block_syntax_t ts_state_boxes[TEST_STATE_EXTENSION_COUNT] = {
     {TS_SLICE("a_box"), 0, ":", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_state_box_start, ts_state_box_continue,
      ts_state_box_finalize, NULL, NULL, NULL, &ts_state_slots[0]},
     {TS_SLICE("b_box"), 0, ";", AMARK_BLOCK_CONTENT_BLOCKS, 0, ts_state_box_start, ts_state_box_continue,
@@ -3750,7 +3752,7 @@ static amark_error_t ts_fail_check(test_fail_point_t point)
     return (ts_fail_call_count == (ts_fail_nth + 1u)) ? ts_fail_error : AMARK_OK;
 }
 
-static const amark_block_syntax_t ts_fail_box;
+static amark_block_syntax_t ts_fail_box;
 
 static amark_error_t ts_fail_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
 {
@@ -3806,7 +3808,7 @@ static amark_error_t ts_fail_box_finalize(amark_block_context_t *ctx, amark_node
     return ts_fail_check(TEST_FAIL_BLOCK_FINALIZE);
 }
 
-static const amark_block_syntax_t ts_fail_box = {
+static amark_block_syntax_t ts_fail_box = {
     TS_SLICE("fail_box"), 0,    "?",  AMARK_BLOCK_CONTENT_BLOCKS, 0,   ts_fail_box_start, ts_fail_box_continue,
     ts_fail_box_finalize, NULL, NULL, ts_state_destroy,           NULL};
 
