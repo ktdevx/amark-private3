@@ -136,7 +136,7 @@
   - 完了状態: 分割供給のテストで、解析状態の生成と後片付けの回数（完了・リセット・失敗・破棄）、両段階からの同じ状態の取得、後処理の順序と優先順位の変更、後処理のエラーの伝播が確認され成功する
   - _Requirements: 8.3, 12.1, 12.2, 14.3, 14.4_
 
-- [ ] 6.2 全構文を通した分割供給の同一性と、C++ からの利用を確認する
+- [x] 6.2 全構文を通した分割供給の同一性と、C++ からの利用を確認する
   - テスト用拡張の全構文を含む入力（CR LF、多バイト文字、不正バイト、BOM を含む）で、全分割点の 2 分割と 1 バイトずつの供給が一括と同じダンプになることを分割供給のテストに追加する
   - C++ の検査に、方言の生成、テスト用でない最小の拡張の追加、一括パース、文書と方言の破棄を加える
   - 完了状態: 分割供給のテストと C++ 検査が静的・動的の両方の構成で成功し、動的ライブラリの公開シンボルに内部関数が含まれない
@@ -176,3 +176,4 @@
 - 5.2: デリミタは `src/parser/inline_delimiter.c`。ブラケットの閉じ（5.3）は `amark_inline_delimiters_process(engine, bracket の delimiter の高さ)` で範囲を処理する（デリミタの text ノードは対象の直下の兄弟で、ブラケットも兄弟を保つこと）。取り消しはデリミタスタックの高さを戻すだけなので、parse の中で close_bracket した後に断る呼び出しは戻せない。5.3 で「close_bracket を呼んだ呼び出しは位置が進まなくても採用」か「契約違反」のどちらかに決めて文書化する。create の CREATE 段階と所有の規則は push_bracket / close_bracket の作成にも適用し、出力の関数は `amark_inline_context_output_engine` で段階を検査する。6.1: create の中の get_state / get_extension のためにデリミタの要素へ積んだ構文の拡張を持たせる。取り消し線相当の分類は長さ（分類内で照合が単調）
 - 5.3: ブラケットは `src/parser/inline_bracket.c`（64 個ずつの塊で確保しハンドルは動かない）。採用されない呼び出し（handled 偽か位置が進まない）の中の close_bracket は契約違反（INVALID_ARGUMENT）。その呼び出しで積んだブラケットは取り消すが、remove / deactivate は戻さない。`amark_inline_engine_init` は末尾に max_bracket_depth を取る。7.2 への申し送り: テスト用の `ts_inline_destination` は `)` か空白まで走査するので `[a](`×n などで時間が二乗になる（呼び出し回数と確保量は線形）。病的入力に使う前に走査を有界にするか避ける。再利用できる測定の雛形は inline_bracket_test.c の `test_measure` / `test_expect_linear`
 - 6.1: 新しいコールバックの呼び出し箇所では、エンジンの `current_extension` を `ctx.phase` と一緒に保存・設定・復元する。ブロックの拡張は open の時点で `amark_open_block_t.extension_index` に固定（文書とフォールバック段落は `AMARK_EXTENSION_INDEX_NONE`）。デリミタの create は閉じ側を積んだ構文の拡張で呼ぶ。`amark_parser_end` の順はブロックエンジン → インラインエンジン → 定義 → 拡張の状態（逆順）→ 文書。テスト補助に `test_syntax_postprocess_fail(tag)` と `test_syntax_state_fail(tag)`（7.1 用）、全構文の小さな入力 `test_state_inputs`（parser_stream_test.c）
+- 6.2: parser_stream_test.c に全構文の方言 `test_all_syntax_dialect()` と入力 `test_all_inputs`（7.1 / 7.2 で再利用できる）。動的ライブラリの公開シンボルは AMARK_API の宣言と完全に一致する（152 個）

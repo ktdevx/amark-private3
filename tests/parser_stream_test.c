@@ -12,7 +12,8 @@
  * リセットが返した文書に影響しないこと、標準種別だけの文書がパーサと方言の破棄の後も走査・破棄できる
  * こと、確保の失敗注入の網羅パターン（各回で NO_MEMORY か成功、後片付けの後に生存ブロック 0）を確かめる。
  * 拡張ごとの解析状態（生成と後片付けの順と回数、両段階の文脈からの取得、生成の失敗の後片付け）と後処理
- * （凍結時の順、優先順位の変更、エラーの伝播）も確かめる。
+ * （凍結時の順、優先順位の変更、エラーの伝播）も確かめる。テスト用拡張の全構文（ブロック、段落、インライン、
+ * デリミタ、ブラケット、解析状態と後処理）を通る入力の分割供給が一括パースと同じダンプになることも確かめる。
  */
 #include <amark/dialect.h>
 #include <amark/error.h>
@@ -30,6 +31,7 @@
 #include "support/test_syntax.h"
 #include "support/test_tree_dump.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -1153,6 +1155,168 @@ NAOS_TEST(state_inputs_split_match_one_shot)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 全構文を通した分割供給（2.2） ---- */
+
+/* 全構文の方言に入れるインライン構文（契約違反や観測用でない構文） */
+static const test_inline_syntax_id_t test_all_inline_ids[] = {
+    TEST_INLINE_CODE,     TEST_INLINE_BREAK,     TEST_INLINE_DOLLAR_A,   TEST_INLINE_DOLLAR_B,  TEST_INLINE_REF,
+    TEST_INLINE_EMPHASIS, TEST_INLINE_LINK_OPEN, TEST_INLINE_IMAGE_OPEN, TEST_INLINE_LINK_CLOSE};
+
+/* 全構文の方言に入れるデリミタの構文（拡張種別 strikethrough・wave を持つ拡張に入れる） */
+static const test_inline_syntax_id_t test_all_delimiter_ids[] = {TEST_INLINE_STRIKE, TEST_INLINE_WAVE};
+
+#define TEST_ALL_INLINE_COUNT (sizeof(test_all_inline_ids) / sizeof(test_all_inline_ids[0]))
+#define TEST_ALL_DELIMITER_COUNT (sizeof(test_all_delimiter_ids) / sizeof(test_all_delimiter_ids[0]))
+
+/*
+ * テスト用拡張の全構文（ブロック、段落の引き取りと内容の処理器、インライン、デリミタ、ブラケット、解析状態と
+ * 後処理）を持つ方言を *dialect に作る
+ */
+static void test_all_syntax_dialect(amark_dialect_t **dialect)
+{
+    const amark_inline_syntax_t *inlines[TEST_ALL_INLINE_COUNT];
+    const amark_inline_syntax_t *delimiters[TEST_ALL_DELIMITER_COUNT];
+    size_t i;
+
+    for (i = 0; i < TEST_ALL_INLINE_COUNT; i++)
+    {
+        inlines[i] = test_syntax_inline(test_all_inline_ids[i]);
+        NAOS_REQUIRE_NOT_NULL(inlines[i]);
+    }
+
+    for (i = 0; i < TEST_ALL_DELIMITER_COUNT; i++)
+    {
+        delimiters[i] = test_syntax_inline(test_all_delimiter_ids[i]);
+        NAOS_REQUIRE_NOT_NULL(delimiters[i]);
+    }
+
+    test_state_dialect(dialect);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_block_extensions(*dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_paragraph_extension(*dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        test_syntax_add_inline_extension(*dialect, "test_inline", inlines, TEST_ALL_INLINE_COUNT));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_delimiter_extension(*dialect, "test_delimiter", delimiters,
+                                                                      TEST_ALL_DELIMITER_COUNT));
+}
+
+/*
+ * 全構文を通る入力（BOM、CR LF・LF・単独の CR、多バイト文字、不正バイト、NUL を含む）。参照定義、引用と遅延継続、
+ * リストと loose、フェンスと字下げのコード、見出し、setext、テーブル、注記、HTML、aside、trace、強調、取り消し線、
+ * 波線、コードスパン、改行、"$"、参照、リンクと画像、解析状態を持つ拡張の構文を通る
+ */
+static const test_input_t test_all_inputs[] = {
+    TEST_INPUT("\xEF\xBB\xBF[r]: /u\r\n"
+               "> *a* **\xE3\x81\x82** `c\xC0`\r\n"
+               "lazy ~~s~~ ~~~w~~~  \r\n"
+               "\r\n"
+               "- [l](/x) ![i](/p) [r] &r;\n"
+               "- b\xC0 $a$b\0\n"
+               "\n"
+               "  c  \r"
+               "  d\n"
+               "```z\n"
+               "\xF0\x9F\x98\x80 *raw*\r\n"
+               "```\n"
+               "# h *e* #\r\n"
+               "t _u_\n"
+               "===\n"
+               "a|\xE3\x81\x82\n"
+               "|-|\n"
+               "c|d\n"),
+    TEST_INPUT(": x+y+ (z+w+)\r\n"
+               "; m=n=/o/ [k](/q)\r\n"
+               ", d/e/ (+f+ *g\xE2\x82*\n"
+               "<div>\r\n"
+               "-->\r\n"
+               "    code\xFF\n"
+               "\n"
+               "\tmore\n"
+               "%% q `x`\n"
+               "% r\n"
+               "+ ~ n *m*\n"
+               "lazy\n"
+               "^ s\r"
+               "x ~~a ~b~~ [x][r]\xE3\x81"),
+};
+
+#define TEST_ALL_INPUT_COUNT (sizeof(test_all_inputs) / sizeof(test_all_inputs[0]))
+
+/* 全構文の入力の一括パースのダンプのどれかに現れなければならない部分（各構文が実際に通ったことの確認） */
+static const char *const test_all_expected_parts[] = {"(block_quote ",
+                                                      "(list bullet loose ",
+                                                      "(item ",
+                                                      "(code_block info=\"z\"",
+                                                      "(code_block \"code",
+                                                      "(heading ",
+                                                      "(table (cell ",
+                                                      "(note ",
+                                                      "(html_block ",
+                                                      "(aside ",
+                                                      "(box (box ",
+                                                      "(emphasis ",
+                                                      "(strong ",
+                                                      "(strikethrough ",
+                                                      "(wave ",
+                                                      "(code \"",
+                                                      "(soft_break)",
+                                                      "(line_break)",
+                                                      "(link url=\"/x\"",
+                                                      "(link url=\"/u\"",
+                                                      "(image url=",
+                                                      "AB",
+                                                      "(text \" /u\")",
+                                                      R};
+
+#define TEST_ALL_EXPECTED_PART_COUNT (sizeof(test_all_expected_parts) / sizeof(test_all_expected_parts[0]))
+
+NAOS_TEST(all_syntax_inputs_split_match_one_shot)
+{
+    amark_dialect_t *dialect = NULL;
+
+    test_state_reset_log();
+    test_all_syntax_dialect(&dialect);
+
+    /* 入力が全構文を通っている */
+    {
+        char *dumps[TEST_ALL_INPUT_COUNT];
+        size_t k;
+        size_t p;
+
+        for (k = 0; k < TEST_ALL_INPUT_COUNT; k++)
+        {
+            dumps[k] = test_parse_dump(dialect, test_all_inputs[k].data, test_all_inputs[k].len);
+        }
+
+        for (p = 0; p < TEST_ALL_EXPECTED_PART_COUNT; p++)
+        {
+            bool found = false;
+
+            for (k = 0; k < TEST_ALL_INPUT_COUNT; k++)
+            {
+                found = found || (strstr(dumps[k], test_all_expected_parts[p]) != NULL);
+            }
+
+            NAOS_TRACE_PUSH("part %s", test_all_expected_parts[p]);
+            NAOS_CHECK_TRUE(found);
+            NAOS_TRACE_POP();
+        }
+
+        for (k = 0; k < TEST_ALL_INPUT_COUNT; k++)
+        {
+            test_tree_dump_free(dumps[k]);
+        }
+    }
+
+    test_check_two_way_splits(dialect, test_all_inputs, TEST_ALL_INPUT_COUNT);
+    test_check_byte_feeds(dialect, test_all_inputs, TEST_ALL_INPUT_COUNT);
+
+    /* どの解析でも解析状態は 1 回ずつ後片付けされ、処理器 ref の定義も後片付けされる */
+    NAOS_CHECK_UINT_GT(test_syntax_parse_states_created(), 0u);
+    test_check_state_counts(test_syntax_parse_states_created(), test_syntax_parse_states_created());
+    NAOS_CHECK_UINT_GT(test_syntax_definitions_destroyed(), 0u);
+    amark_dialect_destroy(dialect);
+}
+
 /* 解析状態の生成の確保失敗の注入: 作成済みの状態を逆順に後片付けし、NO_MEMORY を返す */
 NAOS_TEST(parse_state_allocation_failure_injection)
 {
@@ -1287,6 +1451,7 @@ NAOS_SUITE(parser_stream,
     NAOS_ADD_TEST(postprocessors_run_in_frozen_order),
     NAOS_ADD_TEST(postprocessor_error_stops_later_ones),
     NAOS_ADD_TEST(state_inputs_split_match_one_shot),
+    NAOS_ADD_TEST(all_syntax_inputs_split_match_one_shot),
     NAOS_ADD_TEST(parse_state_allocation_failure_injection)
 )
 
