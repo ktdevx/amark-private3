@@ -163,6 +163,75 @@ NAOS_TEST(calls_public_api)
         amark_node_destroy(doc);
         amark_dialect_destroy(dialect);
     }
+
+    /*
+     * html-renderer: API で組んだ木の単発描画と、標準種別（段落）にフックを登録したレンダラでの描画。
+     * フックは捕捉のないラムダを関数ポインタに変換し、組み込みの出力を前後のマークで囲む（段落の ENTER
+     * の組み込みの出力は、直前の "[" の後に改行を補う）
+     */
+    {
+        amark_node_t *doc = nullptr;
+        amark_node_t *paragraph = nullptr;
+        amark_node_t *text = nullptr;
+        amark_html_options_t opts;
+        amark_html_renderer_t *renderer = nullptr;
+        amark_html_render_fn_t hook = nullptr;
+        amark_buffer_t out;
+        int calls = 0;
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_DOCUMENT, &doc));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_TEXT, &text));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_set_literal(text, amark_slice_from_cstr("a<b")));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(paragraph, text));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(doc, paragraph));
+
+        amark_html_options_init(&opts);
+        amark_buffer_init(&out);
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_html_render(doc, &opts, &out));
+        NAOS_CHECK_TRUE((out.data != nullptr) && (std::strcmp(out.data, "<p>a&lt;b</p>\n") == 0));
+        amark_buffer_deinit(&out);
+
+        hook = [](amark_html_context_t *ctx, const amark_node_t *node, amark_node_iter_event_t event,
+                  void *user_data) -> amark_error_t
+        {
+            amark_error_t err;
+
+            (void)node;
+            (*static_cast<int *>(user_data))++;
+            if (event == AMARK_NODE_ITER_EXIT)
+            {
+                err = amark_html_context_render_default(ctx);
+                if (err != AMARK_OK)
+                {
+                    return err;
+                }
+
+                return amark_html_context_write(ctx, amark_slice_from_cstr("]"));
+            }
+
+            err = amark_html_context_write(ctx, amark_slice_from_cstr("["));
+            if (err != AMARK_OK)
+            {
+                return err;
+            }
+
+            return amark_html_context_render_default(ctx);
+        };
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_html_renderer_create(&opts, &renderer));
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_html_renderer_set_hook(
+                                        renderer, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH), hook, &calls));
+
+        amark_buffer_init(&out);
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_html_renderer_render(renderer, doc, &out));
+        NAOS_CHECK_INT_EQ(2, calls);
+        NAOS_CHECK_TRUE((out.data != nullptr) && (std::strcmp(out.data, "[\n<p>a&lt;b</p>\n]") == 0));
+        amark_buffer_deinit(&out);
+
+        amark_html_renderer_destroy(renderer);
+        amark_node_destroy(doc);
+    }
 }
 
 /* clang-format off */
