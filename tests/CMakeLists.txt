@@ -162,3 +162,10 @@ amark_target_warnings(amark_parser_error_test)
 
 naos_add_executable(amark_parser_limits_test SOURCES parser_limits_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_parser_limits_test)
+
+# html-renderer
+# 手組みの木を簡潔に作る補助をテスト補助ライブラリへ加える
+target_sources(amark_test_support PRIVATE support/test_tree.c)
+
+naos_add_executable(amark_test_tree_test SOURCES test_tree_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_test_tree_test)
