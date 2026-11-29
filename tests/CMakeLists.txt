@@ -162,3 +162,31 @@ amark_target_warnings(amark_parser_error_test)
 
 naos_add_executable(amark_parser_limits_test SOURCES parser_limits_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_parser_limits_test)
+
+# html-renderer
+# 手組みの木を簡潔に作る補助をテスト補助ライブラリへ加える
+target_sources(amark_test_support PRIVATE support/test_tree.c)
+
+naos_add_executable(amark_test_tree_test SOURCES test_tree_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_test_tree_test)
+
+naos_add_executable(amark_html_escape_test SOURCES html_escape_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_escape_test)
+
+naos_add_executable(amark_html_render_test SOURCES html_render_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_render_test)
+
+naos_add_executable(amark_html_block_test SOURCES html_block_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_block_test)
+
+naos_add_executable(amark_html_inline_test SOURCES html_inline_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_inline_test)
+
+naos_add_executable(amark_html_options_test SOURCES html_options_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_options_test)
+
+naos_add_executable(amark_html_hook_test SOURCES html_hook_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_hook_test)
+
+naos_add_executable(amark_html_commonmark_test SOURCES html_commonmark_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_html_commonmark_test)
