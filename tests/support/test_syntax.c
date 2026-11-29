@@ -78,17 +78,26 @@ static size_t ts_probe_block_count;
 /* インライン構文の parse の呼び出し回数（test_syntax_log_reset で 0 にする） */
 static size_t ts_inline_calls;
 
+/* デリミタ処理器の match の呼び出し回数（test_syntax_log_reset で 0 にする） */
+static size_t ts_delimiter_matches;
+
 void test_syntax_log_reset(void)
 {
     ts_log_len = 0;
     ts_log[0] = '\0';
     ts_probe_block_count = 0;
     ts_inline_calls = 0;
+    ts_delimiter_matches = 0;
 }
 
 size_t test_syntax_inline_call_count(void)
 {
     return ts_inline_calls;
+}
+
+size_t test_syntax_delimiter_match_count(void)
+{
+    return ts_delimiter_matches;
 }
 
 const char *test_syntax_log_get(void)
@@ -2367,6 +2376,430 @@ static amark_error_t ts_bad_text_parse(amark_inline_context_t *ctx, void *user_d
     return AMARK_OK;
 }
 
+/* ---- デリミタの構文 ---- */
+
+/* 拡張 test_delimiter の種別（test_syntax_add_delimiter_extension が設定する） */
+static const amark_node_kind_t *ts_strike_kind;
+static const amark_node_kind_t *ts_wave_kind;
+
+/* 空白（スペース、タブ、改行）か */
+static bool ts_inline_space(char c)
+{
+    return (c == ' ') || (c == '\t') || (c == '\n');
+}
+
+/*
+ * 現在の位置の並び（長さ run）の簡略化した flanking: 直後に空白でない文字があれば開ける、直前に空白でない
+ * 文字があれば閉じられる
+ */
+static void ts_flanking(amark_inline_context_t *ctx, size_t run, bool *can_open, bool *can_close)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+
+    *can_open = ((offset + run) < content.len) && !ts_inline_space(content.data[offset + run]);
+    *can_close = (offset > 0) && !ts_inline_space(content.data[offset - 1]);
+}
+
+/* 拡張種別 kind の空のノードを *node に作る（拡張を追加する前で種別がなければ AMARK_ERROR_INVALID_ARGUMENT） */
+static amark_error_t ts_delimiter_node(const amark_node_kind_t *kind, amark_node_t **node)
+{
+    return (kind != NULL) ? amark_node_create_with_kind(kind, node) : AMARK_ERROR_INVALID_ARGUMENT;
+}
+
+/* 強調相当の rule of 3: どちらかが両用で、長さの和が 3 の倍数かつ両方が 3 の倍数でなければ 0 */
+static size_t ts_emphasis_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer,
+                                void *user_data)
+{
+    (void)user_data;
+    ts_delimiter_matches++;
+
+    if (((opener->can_open && opener->can_close) || (closer->can_open && closer->can_close)) &&
+        (((opener->original_len + closer->original_len) % 3u) == 0) &&
+        !(((opener->original_len % 3u) == 0) && ((closer->original_len % 3u) == 0)))
+    {
+        return 0;
+    }
+
+    return ((opener->len >= 2) && (closer->len >= 2)) ? 2 : 1;
+}
+
+/* 強調相当の閉じ側の分類: (開けるなら 3) + (積んだときの長さ % 3) */
+static unsigned ts_emphasis_class(const amark_delimiter_info_t *closer, void *user_data)
+{
+    (void)user_data;
+
+    return (closer->can_open ? 3u : 0u) + (unsigned)(closer->original_len % 3u);
+}
+
+/* 強調相当のノード: 1 個なら emphasis、2 個なら strong */
+static amark_error_t ts_emphasis_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    (void)ctx;
+    (void)user_data;
+
+    return amark_node_create((used >= 2) ? AMARK_NODE_STRONG : AMARK_NODE_EMPHASIS, node);
+}
+
+static const amark_delimiter_handler_t ts_emphasis_handler = {ts_emphasis_match, ts_emphasis_class, ts_emphasis_create,
+                                                              NULL};
+
+/* 取り消し線相当の照合: 長さが等しく 1 か 2 ならその長さ、それ以外は 0 */
+static size_t ts_strike_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer,
+                              void *user_data)
+{
+    (void)user_data;
+    ts_delimiter_matches++;
+
+    return ((opener->len == closer->len) && (closer->len <= 2)) ? closer->len : 0;
+}
+
+/* 分類 0 だけ */
+static unsigned ts_class_zero(const amark_delimiter_info_t *closer, void *user_data)
+{
+    (void)closer;
+    (void)user_data;
+
+    return 0;
+}
+
+/*
+ * 取り消し線相当の閉じ側の分類: 積んだときの長さ（AMARK_DELIMITER_CLASS_COUNT - 1 で頭打ち）。長さの等しい
+ * 組だけが一致するので、ある長さの閉じ側と一致しなかった開き側は、同じ長さの後続の閉じ側とも一致しない
+ */
+static unsigned ts_strike_class(const amark_delimiter_info_t *closer, void *user_data)
+{
+    (void)user_data;
+
+    return (closer->original_len < AMARK_DELIMITER_CLASS_COUNT) ? (unsigned)closer->original_len
+                                                                : (AMARK_DELIMITER_CLASS_COUNT - 1u);
+}
+
+/* 拡張種別 strikethrough のノード */
+static amark_error_t ts_strike_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    (void)ctx;
+    (void)used;
+    (void)user_data;
+
+    return ts_delimiter_node(ts_strike_kind, node);
+}
+
+static const amark_delimiter_handler_t ts_strike_handler = {ts_strike_match, ts_strike_class, ts_strike_create, NULL};
+
+/* 波線相当の照合: 短い方の長さ（取り消し線相当と同じ文字 "~" の、別の処理器） */
+static size_t ts_wave_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer, void *user_data)
+{
+    (void)user_data;
+    ts_delimiter_matches++;
+
+    return (opener->len < closer->len) ? opener->len : closer->len;
+}
+
+/* 拡張種別 wave のノード。"wv(<解析中のブロックの種別名>,<used>) " を記録する */
+static amark_error_t ts_wave_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    amark_slice_t name = amark_node_kind_get_name(amark_node_get_kind(amark_inline_context_get_block(ctx)));
+
+    (void)user_data;
+    ts_logf("wv(%.*s,%lu) ", (int)name.len, (name.data != NULL) ? name.data : "", (unsigned long)used);
+
+    return ts_delimiter_node(ts_wave_kind, node);
+}
+
+static const amark_delimiter_handler_t ts_wave_handler = {ts_wave_match, ts_class_zero, ts_wave_create, NULL};
+
+/* 強調相当: "*" と "_" の並びを、簡略化した flanking で強調相当の処理器のデリミタとして積む */
+static amark_error_t ts_emphasis_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    size_t run = ts_inline_run(content, offset, content.data[offset]);
+    bool can_open = false;
+    bool can_close = false;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    ts_flanking(ctx, run, &can_open, &can_close);
+    err = amark_inline_context_push_delimiter(ctx, &ts_emphasis_handler, run, can_open, can_close);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/*
+ * 取り消し線相当: 1〜2 個の "~" の並びを取り消し線相当の処理器のデリミタとして積む。3 個以上の並びは
+ * 全体をテキストにする
+ */
+static amark_error_t ts_strike_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    size_t run = ts_inline_run(content, offset, '~');
+    bool can_open = false;
+    bool can_close = false;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    if (run > 2)
+    {
+        err = amark_inline_context_append_text(ctx, amark_slice_make(content.data + offset, run));
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        amark_inline_context_advance(ctx, run);
+        *handled = true;
+        return AMARK_OK;
+    }
+
+    ts_flanking(ctx, run, &can_open, &can_close);
+    err = amark_inline_context_push_delimiter(ctx, &ts_strike_handler, run, can_open, can_close);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* 波線相当（取り消し線相当より先に試す）: 3 個以上の "~" の並びを波線相当の処理器のデリミタとして積む */
+static amark_error_t ts_wave_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    size_t run = ts_inline_run(content, offset, '~');
+    bool can_open = false;
+    bool can_close = false;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    if (run < 3)
+    {
+        return AMARK_OK;
+    }
+
+    ts_flanking(ctx, run, &can_open, &can_close);
+    err = amark_inline_context_push_delimiter(ctx, &ts_wave_handler, run, can_open, can_close);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* "=" の並びを開けて閉じられる取り消し線相当のデリミタとして積んでから、処理しなかったと答える */
+static amark_error_t ts_delim_decline_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_error_t err;
+
+    (void)user_data;
+    (void)handled;
+    ts_inline_calls++;
+
+    err = amark_inline_context_push_delimiter(ctx, &ts_strike_handler, ts_inline_run(content, offset, '='), true, true);
+    ts_logf("dd(%s) ", (err == AMARK_OK) ? "o" : "x");
+
+    return err;
+}
+
+/* match が欠けた処理器 */
+static const amark_delimiter_handler_t ts_no_match_handler = {NULL, ts_class_zero, ts_strike_create, NULL};
+
+/* エラーの記録の 1 文字: AMARK_ERROR_INVALID_ARGUMENT なら x、AMARK_OK なら o、それ以外は ? */
+static char ts_error_mark(amark_error_t err)
+{
+    return (err == AMARK_ERROR_INVALID_ARGUMENT) ? 'x' : ((err == AMARK_OK) ? 'o' : '?');
+}
+
+/*
+ * デリミタの契約違反: 処理器が NULL、match が欠けた処理器、長さ 0、残りを超える長さ、同じ文字の並びで
+ * ない長さ（"#" の次の 1 バイトまで）で push_delimiter を呼び、1 バイト進めて、次のバイトが非 ASCII なら
+ * その 1 バイトの並びで push_delimiter を呼ぶ（そうでなければ "-"）。結果を "bd(<6 文字>) " と記録して、
+ * 失敗を無視して処理したと答える
+ */
+static amark_error_t ts_bad_delim_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    size_t rest = amark_inline_context_get_content(ctx).len - amark_inline_context_get_offset(ctx);
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    char marks[7];
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    marks[0] = ts_error_mark(amark_inline_context_push_delimiter(ctx, NULL, 1, true, true));
+    marks[1] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_no_match_handler, 1, true, true));
+    marks[2] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_strike_handler, 0, true, true));
+    marks[3] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_strike_handler, rest + 1, true, true));
+    marks[4] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_strike_handler, 2, true, true));
+
+    /* "#" の次の非 ASCII のバイト（多バイト文字の先頭）から 1 バイトの並び */
+    amark_inline_context_advance(ctx, 1);
+    marks[5] = '-';
+    if ((rest > 1) && (((unsigned char)content.data[amark_inline_context_get_offset(ctx)]) >= 0x80u))
+    {
+        marks[5] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_strike_handler, 1, true, true));
+    }
+
+    marks[6] = '\0';
+    ts_logf("bd(%s) ", marks);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/*
+ * create の中で出力の文脈関数を呼ぶ処理器: append_text、append_node（text ノード）、push_delimiter、
+ * trim_trailing_spaces を呼び、結果と解析中のブロックの種別名を "bc(<4 文字>,<種別名>) " と記録して
+ * （trim は 0 なら o）、失敗を無視して emphasis を作る
+ */
+static amark_error_t ts_bad_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    amark_slice_t name = amark_node_kind_get_name(amark_node_get_kind(amark_inline_context_get_block(ctx)));
+    amark_node_t *text = NULL;
+    char marks[5];
+    amark_error_t err;
+
+    (void)used;
+    (void)user_data;
+
+    marks[0] = ts_error_mark(amark_inline_context_append_text(ctx, amark_slice_from_cstr("t")));
+    err = amark_node_create(AMARK_NODE_TEXT, &text);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    marks[1] = ts_error_mark(amark_inline_context_append_node(ctx, text));
+    marks[2] = ts_error_mark(amark_inline_context_push_delimiter(ctx, &ts_strike_handler, 1, true, true));
+    marks[3] = (amark_inline_context_trim_trailing_spaces(ctx) == 0) ? 'o' : '?';
+    marks[4] = '\0';
+    ts_logf("bc(%s,%.*s) ", marks, (int)name.len, (name.data != NULL) ? name.data : "");
+
+    return amark_node_create(AMARK_NODE_EMPHASIS, node);
+}
+
+/* 常に一致する処理器（create が契約違反をする） */
+static size_t ts_always_match(const amark_delimiter_info_t *opener, const amark_delimiter_info_t *closer,
+                              void *user_data)
+{
+    (void)opener;
+    (void)closer;
+    (void)user_data;
+    ts_delimiter_matches++;
+
+    return 1;
+}
+
+static const amark_delimiter_handler_t ts_bad_create_handler = {ts_always_match, ts_class_zero, ts_bad_create, NULL};
+
+/* "'" を、create で契約違反をする処理器の開けて閉じられるデリミタとして積む */
+static amark_error_t ts_bad_create_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    err = amark_inline_context_push_delimiter(ctx, &ts_bad_create_handler, 1, true, true);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/*
+ * create が不正なノードを返す処理器（user_data の番号で振る舞いを選ぶ）: 0 は解析中のブロック（親を持つ）を、
+ * 1 は解析中の文書を AMARK_OK で返し、2 は新しい emphasis を *node に書いて AMARK_ERROR_INVALID_STATE を返す。
+ * "bn(<番号>) " を記録する
+ */
+static amark_error_t ts_bad_node_create(amark_inline_context_t *ctx, size_t used, void *user_data, amark_node_t **node)
+{
+    int mode = *(const int *)user_data;
+    amark_node_t *block = amark_inline_context_get_block(ctx);
+    amark_error_t err;
+
+    (void)used;
+    ts_logf("bn(%d) ", mode);
+
+    if (mode == 0)
+    {
+        *node = block;
+        return AMARK_OK;
+    }
+
+    if (mode == 1)
+    {
+        while (amark_node_get_parent(block) != NULL)
+        {
+            block = amark_node_get_parent(block);
+        }
+
+        *node = block;
+        return AMARK_OK;
+    }
+
+    err = amark_node_create(AMARK_NODE_EMPHASIS, node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    return AMARK_ERROR_INVALID_STATE;
+}
+
+static int ts_bad_node_modes[3] = {0, 1, 2};
+
+static const amark_delimiter_handler_t ts_bad_node_handlers[3] = {
+    {ts_always_match, ts_class_zero, ts_bad_node_create, &ts_bad_node_modes[0]},
+    {ts_always_match, ts_class_zero, ts_bad_node_create, &ts_bad_node_modes[1]},
+    {ts_always_match, ts_class_zero, ts_bad_node_create, &ts_bad_node_modes[2]}};
+
+/* '"' の並び（長さ 1〜3、それ以上は 3 と同じ処理器）を、create が不正なノードを返す処理器のデリミタとして積む */
+static amark_error_t ts_bad_node_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t run = ts_inline_run(content, amark_inline_context_get_offset(ctx), '"');
+    size_t index = (run > 3) ? 2 : (run - 1);
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    err = amark_inline_context_push_delimiter(ctx, &ts_bad_node_handlers[index], run, true, true);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
 static const amark_inline_syntax_t ts_inline_syntaxes[TEST_INLINE_SYNTAX_COUNT] = {
     {TS_SLICE("code_span"), 0, "`", ts_code_parse, NULL},
     {TS_SLICE("break"), 0, "\n", ts_break_parse, NULL},
@@ -2379,7 +2812,14 @@ static const amark_inline_syntax_t ts_inline_syntaxes[TEST_INLINE_SYNTAX_COUNT] 
     {TS_SLICE("bad_node"), 0, "@", ts_bad_parse, NULL},
     {TS_SLICE("space_trim"), 0, " ", ts_space_trim_parse, NULL},
     {TS_SLICE("decline"), 0, "+", ts_decline_parse, NULL},
-    {TS_SLICE("bad_text"), 0, "<", ts_bad_text_parse, NULL}};
+    {TS_SLICE("bad_text"), 0, "<", ts_bad_text_parse, NULL},
+    {TS_SLICE("emphasis"), 0, "*_", ts_emphasis_parse, NULL},
+    {TS_SLICE("strike"), 0, "~", ts_strike_parse, NULL},
+    {TS_SLICE("wave"), -1, "~", ts_wave_parse, NULL},
+    {TS_SLICE("delim_decline"), 0, "=", ts_delim_decline_parse, NULL},
+    {TS_SLICE("bad_delim"), 0, "#", ts_bad_delim_parse, NULL},
+    {TS_SLICE("bad_create"), 0, "'", ts_bad_create_parse, NULL},
+    {TS_SLICE("bad_node_create"), 0, "\"", ts_bad_node_parse, NULL}};
 
 const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id)
 {
@@ -2402,4 +2842,38 @@ amark_error_t test_syntax_add_inline_extension(amark_dialect_t *dialect, const c
     desc.inline_syntax_count = count;
 
     return ts_add(dialect, &desc, NULL);
+}
+
+amark_error_t test_syntax_add_delimiter_extension(amark_dialect_t *dialect, const char *name,
+                                                  const amark_inline_syntax_t *const *syntaxes, size_t count)
+{
+    amark_node_kind_desc_t kinds[2];
+    amark_extension_desc_t desc;
+    amark_extension_t *ext = NULL;
+    amark_error_t err;
+
+    memset(kinds, 0, sizeof(kinds));
+    kinds[0].name = amark_slice_from_cstr("strikethrough");
+    kinds[0].category = AMARK_NODE_CATEGORY_INLINE;
+    kinds[0].content = AMARK_NODE_CONTENT_INLINES;
+    kinds[1] = kinds[0];
+    kinds[1].name = amark_slice_from_cstr("wave");
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr(name);
+    desc.node_kinds = kinds;
+    desc.node_kind_count = 2;
+    desc.inline_syntaxes = syntaxes;
+    desc.inline_syntax_count = count;
+
+    err = ts_add(dialect, &desc, &ext);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    ts_strike_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("strikethrough"));
+    ts_wave_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("wave"));
+
+    return AMARK_OK;
 }

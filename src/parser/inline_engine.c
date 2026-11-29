@@ -167,7 +167,7 @@ static amark_error_t amark_inline_engine_add_text(amark_inline_engine_t *engine,
  * その呼び出しの最初の確定なら、呼び出し前の保留テキストの最後のスペースでない文字までを先に別の
  * text ノード call_base にする（取り消しでも残す）
  */
-static amark_error_t amark_inline_engine_flush(amark_inline_engine_t *engine)
+amark_error_t amark_inline_engine_flush(amark_inline_engine_t *engine)
 {
     amark_error_t err;
 
@@ -222,7 +222,7 @@ static amark_error_t amark_inline_engine_flush(amark_inline_engine_t *engine)
 /* ---- 構文の呼び出し ---- */
 
 /* 文脈関数の失敗 err を記録する（最初の 1 つだけを保つ）。コールバックの外なら記録しない */
-static void amark_inline_engine_record_error(amark_inline_engine_t *engine, amark_error_t err)
+void amark_inline_engine_record_error(amark_inline_engine_t *engine, amark_error_t err)
 {
     if ((engine->ctx.phase != AMARK_INLINE_CONTEXT_PHASE_NONE) && (engine->context_error == AMARK_OK))
     {
@@ -245,11 +245,13 @@ static void amark_inline_engine_begin_call(amark_inline_engine_t *engine)
     engine->call_dirty_end = 0;
     engine->call_base = NULL;
     engine->call_flushed = false;
+    engine->call_delimiter_count = engine->delimiter_count;
 }
 
 /*
  * 採用されなかった呼び出しの取り消し: 呼び出しが追加した子（call_base があればその後ろ、なければ
- * 呼び出し前の最後の子 saved_last の後ろ）を破棄し、保留テキストを呼び出し前に戻す。呼び出し前の
+ * 呼び出し前の最後の子 saved_last の後ろ）を破棄し、呼び出しが積んだデリミタ（その text ノードは破棄した
+ * 子に含まれる）をスタックから除き、保留テキストを呼び出し前に戻す。呼び出し前の
  * 保留テキストのうち書き換わりうるのは、末尾のスペースの除去で短くなった後に追記で上書きされた
  * [call_low, min(call_len, call_dirty_end)) だけで、そこは元はスペースだったのでスペースで戻す
  * （手間は呼び出しが追記した量に比例する）
@@ -276,6 +278,9 @@ static void amark_inline_engine_undo(amark_inline_engine_t *engine, amark_node_t
         amark_node_destroy(node);
         node = next;
     }
+
+    /* デリミタは積むときに末尾へ加わるだけで、parse の中では処理されないので、高さを戻せばよい */
+    engine->delimiter_count = engine->call_delimiter_count;
 
     for (i = engine->call_low; i < end; i++)
     {
@@ -389,12 +394,19 @@ static amark_error_t amark_inline_engine_scan(amark_inline_engine_t *engine)
 }
 
 /*
- * 内容の終わりの処理: 保留テキストを確定する。内容の終わりに行う処理はすべてここに置き、同じ対象の
- * 解析の一部として、次の対象へ進む前に完了させる（9.1）
+ * 内容の終わりの処理: 保留テキストを確定し、スタックのすべてのデリミタを処理する（10.2〜10.5）。内容の
+ * 終わりに行う処理はすべてここに置き、同じ対象の解析の一部として、次の対象へ進む前に完了させる（9.1）
  */
 static amark_error_t amark_inline_engine_finish_target(amark_inline_engine_t *engine)
 {
-    return amark_inline_engine_flush(engine);
+    amark_error_t err = amark_inline_engine_flush(engine);
+
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    return amark_inline_delimiters_process(engine, 0);
 }
 
 void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect_t *dialect,
@@ -420,6 +432,14 @@ void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect
     engine->call_dirty_end = 0;
     engine->call_base = NULL;
     engine->call_flushed = false;
+    engine->call_delimiter_count = 0;
+    engine->delimiters = NULL;
+    engine->delimiter_count = 0;
+    engine->delimiter_cap = 0;
+    engine->groups = NULL;
+    engine->group_count = 0;
+    engine->group_cap = 0;
+    engine->process_stamp = 0;
     engine->context_error = AMARK_OK;
 }
 
@@ -431,6 +451,7 @@ amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_nod
     engine->content = content;
     engine->offset = 0;
     amark_inline_engine_clear_pending(engine);
+    amark_inline_delimiters_reset(engine);
     engine->context_error = AMARK_OK;
 
     err = amark_inline_engine_scan(engine);
@@ -443,6 +464,7 @@ amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_nod
     engine->content = amark_slice_make(NULL, 0);
     engine->offset = 0;
     amark_inline_engine_clear_pending(engine);
+    amark_inline_delimiters_reset(engine);
 
     return err;
 }
@@ -453,6 +475,7 @@ void amark_inline_engine_deinit(amark_inline_engine_t *engine)
     engine->pending = NULL;
     engine->pending_cap = 0;
     amark_inline_engine_clear_pending(engine);
+    amark_inline_delimiters_deinit(engine);
     engine->call_base = NULL;
     engine->target = NULL;
 }
@@ -468,6 +491,24 @@ static amark_inline_engine_t *amark_inline_context_engine(const amark_inline_con
     }
 
     return ctx->engine;
+}
+
+/*
+ * 出力の文脈関数（保留テキスト・ノード・デリミタへの書き込み、読み進め）が使えるのは parse の中だけで、
+ * そのときのインライン段階を返す。デリミタ処理器の create の中の呼び出しは契約違反として記録して NULL を
+ * 返す（コールバックの外の呼び出しと NULL の文脈も NULL）
+ */
+amark_inline_engine_t *amark_inline_context_output_engine(const amark_inline_context_t *ctx)
+{
+    amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+
+    if ((engine != NULL) && (ctx->phase != AMARK_INLINE_CONTEXT_PHASE_PARSE))
+    {
+        amark_inline_engine_record_error(engine, AMARK_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+
+    return engine;
 }
 
 amark_slice_t amark_inline_context_get_content(const amark_inline_context_t *ctx)
@@ -486,7 +527,7 @@ size_t amark_inline_context_get_offset(const amark_inline_context_t *ctx)
 
 void amark_inline_context_advance(amark_inline_context_t *ctx, size_t bytes)
 {
-    amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+    amark_inline_engine_t *engine = amark_inline_context_output_engine(ctx);
     size_t rest;
 
     if (engine == NULL)
@@ -507,7 +548,7 @@ amark_node_t *amark_inline_context_get_block(const amark_inline_context_t *ctx)
 
 amark_error_t amark_inline_context_append_text(amark_inline_context_t *ctx, amark_slice_t text)
 {
-    amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+    amark_inline_engine_t *engine = amark_inline_context_output_engine(ctx);
     amark_error_t err;
 
     if (engine == NULL)
@@ -549,6 +590,8 @@ amark_error_t amark_inline_context_append_node(amark_inline_context_t *ctx, amar
         return AMARK_ERROR_INVALID_ARGUMENT;
     }
 
+    /* create の中の呼び出しは契約違反（記録される）で、所有は移るので破棄する */
+    engine = amark_inline_context_output_engine(ctx);
     if ((engine == NULL) || (node == NULL))
     {
         amark_node_destroy(node);
@@ -578,7 +621,7 @@ amark_error_t amark_inline_context_append_node(amark_inline_context_t *ctx, amar
 
 size_t amark_inline_context_trim_trailing_spaces(amark_inline_context_t *ctx)
 {
-    amark_inline_engine_t *engine = amark_inline_context_engine(ctx);
+    amark_inline_engine_t *engine = amark_inline_context_output_engine(ctx);
     size_t removed;
 
     if (engine == NULL)

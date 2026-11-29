@@ -24,6 +24,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* 拡張に結び付けた 1 つの attachment */
 typedef struct amark_extension_attachment
@@ -608,8 +609,9 @@ typedef struct amark_inline_engine amark_inline_engine_t;
  */
 typedef enum amark_inline_context_phase
 {
-    AMARK_INLINE_CONTEXT_PHASE_NONE, /* コールバックの外 */
-    AMARK_INLINE_CONTEXT_PHASE_PARSE /* インライン構文の parse */
+    AMARK_INLINE_CONTEXT_PHASE_NONE,  /* コールバックの外 */
+    AMARK_INLINE_CONTEXT_PHASE_PARSE, /* インライン構文の parse */
+    AMARK_INLINE_CONTEXT_PHASE_CREATE /* デリミタ処理器の create（問い合わせだけが有効で、出力は契約違反） */
 } amark_inline_context_phase_t;
 
 /* インライン構文のコールバックに渡す文脈。インライン段階の内部状態への窓口 */
@@ -618,6 +620,39 @@ struct amark_inline_context
     amark_inline_engine_t *engine;
     amark_inline_context_phase_t phase;
 };
+
+/* デリミタの連結の終わり（処理中の前後のデリミタがない） */
+#define AMARK_INLINE_DELIMITER_NONE SIZE_MAX
+
+/*
+ * デリミタスタックの 1 要素（inline_delimiter.c）。text は並びを置いた text ノード（解析中の木が所有）で、
+ * literal は処理の間は書き換えず、スタックから除くときに残りの info.len で 1 回だけ確定する（15.1）。
+ * group は (handler, character) の組の番号。prev / next は処理中だけ使う、範囲内の生きているデリミタの連結で、
+ * active はまだスタックから除かれていないこと
+ */
+typedef struct amark_inline_delimiter
+{
+    const amark_delimiter_handler_t *handler;
+    amark_delimiter_info_t info;
+    amark_node_t *text;
+    size_t offset; /* 並びの内容中の位置（確定する literal の出どころ） */
+    size_t group;
+    size_t prev;
+    size_t next;
+    bool active;
+} amark_inline_delimiter_t;
+
+/*
+ * (handler, character) の組と、閉じ側の分類ごとの探索の下限 bottom（デリミタの番号。開き側はこれ以上の
+ * 番号に限る）。stamp が処理の回数と異なれば、その処理の範囲の下限に戻してから使う（10.4）
+ */
+typedef struct amark_inline_delimiter_group
+{
+    const amark_delimiter_handler_t *handler;
+    char character;
+    size_t stamp;
+    size_t bottom[AMARK_DELIMITER_CLASS_COUNT];
+} amark_inline_delimiter_group_t;
 
 /*
  * インライン段階（inline_engine.c）。インライン対象を 1 つずつ解析する（パーサが文書順に渡す）。
@@ -659,6 +694,19 @@ struct amark_inline_engine
     size_t call_dirty_end; /* 呼び出しの間に追記した範囲の終わりの最大値（0 なら追記なし） */
     amark_node_t *call_base; /* 最初の確定で作った、呼び出し前の保留テキストの非空白部分の text ノード */
     bool call_flushed; /* 呼び出しの間に確定したか */
+    size_t call_delimiter_count; /* 呼び出し前のデリミタスタックの高さ（取り消しで積んだ分を除く） */
+
+    /*
+     * デリミタスタック（inline_delimiter.c）。処理の外では delimiters[0, delimiter_count) がすべて生きている
+     * スタックで、番号は積んだ順。groups は 1 つの対象の中で出現した (handler, character) の組
+     */
+    amark_inline_delimiter_t *delimiters;
+    size_t delimiter_count;
+    size_t delimiter_cap;
+    amark_inline_delimiter_group_t *groups;
+    size_t group_count;
+    size_t group_cap;
+    size_t process_stamp; /* デリミタ処理の回数（組の下限の遅延した初期化用） */
 
     /*
      * 文脈関数の失敗（契約違反、確保の失敗など）の最初のエラー。コールバックがそのエラーを無視して
@@ -684,6 +732,35 @@ amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_nod
 
 /* engine が保持する領域を解放する。後で amark_inline_engine_init で再利用してよい */
 void amark_inline_engine_deinit(amark_inline_engine_t *engine);
+
+/*
+ * 保留テキストが空でなければ 1 つの text ノードとして追加先の末尾に確定する（inline_engine.c）。
+ * 保留テキストの確定はすべてこれを通す
+ */
+amark_error_t amark_inline_engine_flush(amark_inline_engine_t *engine);
+
+/* 文脈関数の失敗 err を記録する（最初の 1 つだけを保つ）。コールバックの外なら記録しない */
+void amark_inline_engine_record_error(amark_inline_engine_t *engine, amark_error_t err);
+
+/*
+ * 出力の文脈関数が使えるとき（parse の中）だけ、文脈 ctx のインライン段階を返す（inline_engine.c）。
+ * デリミタ処理器の create の中なら契約違反を記録して NULL、コールバックの外と NULL の文脈も NULL
+ */
+amark_inline_engine_t *amark_inline_context_output_engine(const amark_inline_context_t *ctx);
+
+/* デリミタスタックと組を空にする（inline_delimiter.c。領域は保つ）。対象の解析の始めに呼ぶ */
+void amark_inline_delimiters_reset(amark_inline_engine_t *engine);
+
+/*
+ * デリミタスタックの bottom 番目より上のデリミタを処理する（inline_delimiter.c、10.2〜10.5）。閉じ側を
+ * 左から調べて同じ処理器・同じ文字の開き側と照合し、一致すれば処理器が作るノードで間を囲む。終わりに
+ * 範囲のデリミタをすべて除き（テキストを確定し）、スタックの高さを bottom にする。内容の終わりでは
+ * bottom = 0、ブラケットの閉じではブラケットを積んだ時点の高さ。処理器と確保のエラーを返す
+ */
+amark_error_t amark_inline_delimiters_process(amark_inline_engine_t *engine, size_t bottom);
+
+/* デリミタスタックと組の領域を解放する（inline_delimiter.c） */
+void amark_inline_delimiters_deinit(amark_inline_engine_t *engine);
 
 /* パーサの状態（parser.c）。図「パーサの状態」の Ready / Finished / Failed */
 typedef enum amark_parser_state

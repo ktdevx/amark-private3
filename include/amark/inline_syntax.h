@@ -25,7 +25,9 @@
  *   かった閉じ側の分類ごとに探索の下限を記録し、以後同じ分類の閉じ側でその下限より下を探さないことで、
  *   デリミタの個数に対して線形の時間で処理する。契約に反する match では、一致するはずの組が見つからない
  *   ことがある。例: CommonMark の強調では closer_class = (can_open ? 3 : 0) + (original_len % 3)、
- *   match は rule of 3。GFM の取り消し線では分類 0、長さが等しく 1 か 2 なら長さ、それ以外は 0
+ *   match は rule of 3。GFM の取り消し線では closer_class = original_len（AMARK_DELIMITER_CLASS_COUNT - 1 で
+ *   頭打ち）、match は長さが等しく 1 か 2 なら長さ、それ以外は 0（分類を 1 つにすると、長さの違う閉じ側との
+ *   不一致で下限が上がり、"~a~~b~" の外側の組が見つからなくなる）
  */
 #ifndef AMARK_INLINE_SYNTAX_H
 #define AMARK_INLINE_SYNTAX_H
@@ -89,7 +91,14 @@ typedef struct amark_inline_syntax
  * - match: 開き側 opener と閉じ側 closer が使える個数（0 なら一致しない）。上の線形性の契約に従うこと
  * - closer_class: 閉じ側の分類（0〜AMARK_DELIMITER_CLASS_COUNT - 1）
  * - create: used 個のデリミタで囲まれた範囲を子に持つ空のノードを作って *node に書く。エンジンは間の
- *   兄弟をその子へ移し、ノードの所有を引き取る
+ *   兄弟をその子へ移し、ノードの所有を引き取る。create の中で使える文脈関数は問い合わせ（get_content、
+ *   get_offset、get_block、get_definitions など）だけで、出力の関数（append_text、append_node、
+ *   trim_trailing_spaces、advance、push_delimiter、ブラケットの操作）の呼び出しは契約違反として解析を
+ *   失敗させる。所有: create が AMARK_OK 以外を返した場合と、create の中で契約違反が記録された場合は、
+ *   *node に書かれた親を持たないノードをエンジンが破棄する（自分で破棄したノードを *node に残さないこと。
+ *   NULL にしておく）。返したノードが親を持つ、または解析中の文書なら、所有を引き取らず（破棄せず）に
+ *   AMARK_ERROR_INVALID_ARGUMENT で解析を失敗させる。*node が NULL のまま AMARK_OK を返しても
+ *   AMARK_ERROR_INVALID_ARGUMENT
  * すべての関数は必須。user_data は各関数に渡される
  */
 typedef struct amark_delimiter_handler
@@ -153,9 +162,11 @@ AMARK_API const amark_extension_t *amark_inline_context_get_extension(const amar
 /* デリミタ */
 
 /*
- * 現在の位置から len バイトの同じ 1 文字の並びをデリミタとして積む。並びでない、handler またはその
- * 関数が欠けている場合は AMARK_ERROR_INVALID_ARGUMENT。保留テキストを確定し、並びを 1 つの text ノード
- * として追加し、位置を len 進める。can_open も can_close も偽なら積まずにテキストだけを置く。
+ * 現在の位置から len バイトの同じ ASCII 文字（1 バイト 0x00〜0x7F）の並びをデリミタとして積む。len が
+ * 0 または残りを超える、並びでない、非 ASCII のバイト（多バイト文字の一部で、並びを text ノードにすると
+ * 妥当な UTF-8 でなくなる）、handler またはその関数が欠けている場合は
+ * AMARK_ERROR_INVALID_ARGUMENT。保留テキストを確定し、並びを 1 つの text ノードとして追加し、位置を len
+ * 進める。can_open も can_close も偽なら積まずにテキストだけを置く。
  * 内容の終わり（およびブラケットの閉じ）で、積んだデリミタを handler の match で照合して処理し、
  * 残った文字はテキストのまま残す
  */

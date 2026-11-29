@@ -906,15 +906,16 @@ AMARK_API amark_error_t amark_inline_context_push_delimiter(amark_inline_context
                                                             const amark_delimiter_handler_t *handler, size_t len,
                                                             bool can_open, bool can_close);
 ```
-- `push_delimiter`（10.1）: 現在位置から `len` バイトが同じ 1 文字の並びでなければ、`handler` の関数が欠けていれば `AMARK_ERROR_INVALID_ARGUMENT`。保留テキストを確定し、その並びを 1 つの text ノードとして追加し、`{handler, character, len, original_len = len, can_open, can_close, text_node}` をスタックに積み、位置を `len` 進める。`can_open` も `can_close` も偽なら積まずにテキストだけを置く
+- `push_delimiter`（10.1）: `len` が 0 または残りを超える、現在位置から `len` バイトが同じ ASCII 文字（1 バイト 0x00〜0x7F）の並びでない、`handler` の関数が欠けている場合は `AMARK_ERROR_INVALID_ARGUMENT`。非 ASCII のバイトは多バイト文字の一部で、その並びを text ノードにすると妥当な UTF-8 でなくなる（3.7）ため拒否する。保留テキストを確定し、その並びを 1 つの text ノードとして追加し、`{handler, character, len, original_len = len, can_open, can_close, text_node}` をスタックに積み、位置を `len` 進める。`can_open` も `can_close` も偽なら積まずにテキストだけを置く
 - 処理の手順（10.2〜10.5。範囲はスタックの下限 `bottom` より上。内容の終わりでは底、ブラケットの閉じではブラケットを積んだ時点のスタックの高さ）:
   1. `bottom` より上の最も古いデリミタから、`can_close` の閉じ側を順に調べる
   2. 閉じ側について、同じ `handler`・同じ `character` の `can_open` の開き側を、閉じ側の直前から下へ、`max(bottom, openers_bottom[handler, character, closer_class(closer)])` まで探し、最初に `match(opener, closer) > 0` となったものを採る（10.2）
-  3. 一致: `used = min(match の結果, opener.len, closer.len)`。`create(ctx, used, user_data, &node)` で空のノードを作り、開き側の text ノードと閉じ側の text ノードの間の兄弟を順に `node` の子へ移し、`node` を開き側の text ノードの直後に置く。両側の `len` を `used` 減らし、間のデリミタをスタックから除く。長さ 0 になった側はスタックから除き、その text ノードを取り外して破棄する。閉じ側が残っていれば同じ閉じ側で手順 2 を続ける（10.3）
+  3. 一致: `used = min(match の結果, opener.len, closer.len)`。`create(ctx, used, user_data, &node)` で空のノードを作り（下の「create の文脈と所有」）、開き側の text ノードと閉じ側の text ノードの間の兄弟を順に `node` の子へ移し、`node` を開き側の text ノードの直後に置く。両側の `len` を `used` 減らし、間のデリミタをスタックから除く。長さ 0 になった側はスタックから除き、その text ノードを取り外して破棄する。閉じ側が残っていれば同じ閉じ側で手順 2 を続ける（10.3）
   4. 不一致: `openers_bottom[handler, character, closer_class(closer)]` を閉じ側の直前の位置に更新し（10.4）、閉じ側が `can_open` でなければスタックから除く。次の閉じ側へ進む
   5. 終わりに `bottom` より上のデリミタをすべて除く。残った文字はテキストのまま（10.5）
 - テキストの確定（15.1）: デリミタの text ノードの literal は処理の間は書き換えず、デリミタを除くときに残りの `len` で 1 回だけ `amark_node_set_literal` する（並びの長さに比例する再設定の繰り返しを避ける）
-- 線形性の契約（10.4、`inline_syntax.h` に明記）: `match` は、ある分類の閉じ側と一致しなかった開き側が、同じ分類の後続の閉じ側とも一致しないように定めること。CommonMark の強調では `closer_class = (can_open ? 3 : 0) + (original_len % 3)`、`match` は rule of 3（どちらかが両用で、長さの和が 3 の倍数かつ両方が 3 の倍数でなければ 0、それ以外は両方 2 以上なら 2、そうでなければ 1）。GFM の取り消し線では分類 0、長さが等しく 1 か 2 なら長さ、それ以外 0
+- 線形性の契約（10.4、`inline_syntax.h` に明記）: `match` は、ある分類の閉じ側と一致しなかった開き側が、同じ分類の後続の閉じ側とも一致しないように定めること。CommonMark の強調では `closer_class = (can_open ? 3 : 0) + (original_len % 3)`、`match` は rule of 3（どちらかが両用で、長さの和が 3 の倍数かつ両方が 3 の倍数でなければ 0、それ以外は両方 2 以上なら 2、そうでなければ 1）。GFM の取り消し線では `closer_class = original_len`（`AMARK_DELIMITER_CLASS_COUNT - 1` で頭打ち）、`match` は長さが等しく 1 か 2 なら長さ、それ以外 0（分類を 1 つにすると、長さ 2 の両用の閉じ側が長さ 1 の開き側と一致しなかったときに下限が上がり、`~a~~b~` の外側の組が見つからなくなる。長さごとの分類なら、ある長さの閉じ側と一致しなかった開き側は同じ長さの後続の閉じ側とも一致しない）
+- create の文脈と所有: `create` はインライン文脈の CREATE の段階で呼ぶ。有効なのは問い合わせ（`get_content`、`get_offset`、`get_block`、`get_definitions`、`get_state`、`get_extension`）だけで、出力の関数（`append_text`、`append_node`、`trim_trailing_spaces`、`advance`、`push_delimiter`、`push_bracket`、`close_bracket` など）は契約違反として記録し、解析を失敗させる。parse の中から呼ばれる場合（ブラケットの閉じ）は、段階を保存して CREATE にし、呼び出しの後で復元する。`create` が `AMARK_OK` 以外を返した場合と、`create` の中で契約違反が記録された場合は、`*node` に書かれた親を持たないノードをエンジンが破棄してそのエラーを返す（`create` が自分で破棄したノードを `*node` に残してはならない）。返したノードが `NULL`、親を持つ、または解析中の文書なら、所有を引き取らず（破棄せず）に `AMARK_ERROR_INVALID_ARGUMENT` で解析を失敗させる
 - `closer_class` の戻り値が `AMARK_DELIMITER_CLASS_COUNT` 以上なら `AMARK_DELIMITER_CLASS_COUNT - 1` に丸める
 - openers_bottom は (handler, character) の組ごとに 8 要素の配列を持つ。組は 1 回の内容の解析の中で出現順に小さな配列で管理する
 
@@ -1052,7 +1053,7 @@ graph TB
 
 | エラー | 返す操作と条件 |
 |---|---|
-| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数が `NULL`、オプションが 0、記述子の不正、名前の形式違反、トリガー文字の範囲外、見つからない名前の取り外し・優先順位、文脈関数の誤用 |
+| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数が `NULL`、オプションが 0、記述子の不正、名前の形式違反、トリガー文字の範囲外、見つからない名前の取り外し・優先順位、文脈関数の誤用（create の中の出力の関数を含む） |
 | `AMARK_ERROR_INVALID_STATE`（foundation のエラーコード一覧表で parser-core が追加） | 終了済み・失敗済みのパーサへの供給と終了、凍結された方言の変更、所有済みの拡張の追加 |
 | `AMARK_ERROR_ALREADY_EXISTS`（node-tree） | 方言内の名前の重複、拡張内の種別名の重複、定義テーブルの鍵の重複 |
 | `AMARK_ERROR_INVALID_CHILD`（node-tree） | 構文が開いた・作ったノードを受け入れる親がない |
@@ -1068,7 +1069,7 @@ graph TB
 
 すべて公開 API だけを使う。確保失敗は foundation の `test_allocator_*` で注入する。構文の振る舞いは `tests/support/test_syntax.c` のテスト用拡張（`test_syntax_*` 関数で作る）で確かめ、結果は `tests/support/test_tree_dump.c` の `test_tree_dump_*` 関数が作る文字列（例: `(document (paragraph (text "a\nb")))`）と比較する。
 
-テスト用拡張（`test_syntax.c`、CommonMark の規則を簡略化したもの）: `>` のコンテナ（タブの部分消費、`record_blank` 偽）、`-` の項目とリスト（1 回の開始で 2 つを open、tight の設定）、```` ``` ```` の RAW 葉（`CLOSE`）、`    ` の字下げ RAW 葉（`maybe_lazy` 判定）、`#` の LINE_DONE 見出し、`=` の段落引き取り（`first_line = 0`）、`|` の末尾 1 行の引き取りとセルの `add_inline_target`、`[x]: url` の段落の内容の処理器（定義テーブルへの登録）、`<` の `close_after_line` 付き RAW、`` ` `` のコードスパン、`\n` の改行（`trim_trailing_spaces`）、`*` の強調（rule of 3 と分類）、`~` の取り消し線（分類 0）、`[` `]` のリンク（ブラケット、無効化、定義の検索）、`!` `[` の画像、記録用の構文（呼び出し順の観測）、エラーを返す構文、契約違反をする構文、後処理（呼び出し順とエラー）、解析状態を持つ拡張（生成・後片付けの回数）。
+テスト用拡張（`test_syntax.c`、CommonMark の規則を簡略化したもの）: `>` のコンテナ（タブの部分消費、`record_blank` 偽）、`-` の項目とリスト（1 回の開始で 2 つを open、tight の設定）、```` ``` ```` の RAW 葉（`CLOSE`）、`    ` の字下げ RAW 葉（`maybe_lazy` 判定）、`#` の LINE_DONE 見出し、`=` の段落引き取り（`first_line = 0`）、`|` の末尾 1 行の引き取りとセルの `add_inline_target`、`[x]: url` の段落の内容の処理器（定義テーブルへの登録）、`<` の `close_after_line` 付き RAW、`` ` `` のコードスパン、`\n` の改行（`trim_trailing_spaces`）、`*` の強調（rule of 3 と分類）、`~` の取り消し線（長さごとの分類）、`[` `]` のリンク（ブラケット、無効化、定義の検索）、`!` `[` の画像、記録用の構文（呼び出し順の観測）、エラーを返す構文、契約違反をする構文、後処理（呼び出し順とエラー）、解析状態を持つ拡張（生成・後片付けの回数）。
 
 ### Unit Tests
 - `parser_input_test.c`: LF / CR / CR LF の混在（3.1）、行末なしの最終行（3.2）、NUL の置換（3.3）、不正な UTF-8（`C0 80`、`ED A0 80`、`F4 90 80 80`、途切れ `E3 81`、孤立 `80`）が最大部分列ごとに 1 つの U+FFFD になり解析が成功する（3.4）、先頭の BOM だけが除かれる（3.5）、出力の全文字列が `amark_utf8_validate` を通る（3.7）

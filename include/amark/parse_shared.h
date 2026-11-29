@@ -30,6 +30,10 @@
  * - 解析中に構文が渡すもの（amark_block_context_open / amark_block_context_open_from_paragraph の
  *   ノードと状態、amark_inline_context_append_node と amark_inline_context_close_bracket のノード）は、
  *   成功・失敗にかかわらずエンジンが引き取る（失敗時はエンジンが破棄する）
+ * - デリミタ処理器の create が *node に書いたノードは、エンジンが引き取る。create が AMARK_OK 以外を
+ *   返した場合と create の中で契約違反が記録された場合も、親を持たないノードはエンジンが破棄する（create が
+ *   自分で破棄したノードを *node に残してはならない）。親を持つノードと解析中の文書は引き取らず（破棄せず）、
+ *   AMARK_ERROR_INVALID_ARGUMENT で解析を失敗させる
  * - 利用者が渡すもの（amark_dialect_add_extension の拡張、amark_definition_table_add の値、
  *   amark_extension_set_attachment のデータ）は成功時だけ引き取り、失敗時は呼び出し側に残る
  */

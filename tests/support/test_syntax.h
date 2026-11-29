@@ -91,7 +91,34 @@
  * - TEST_INLINE_BAD_TEXT（"<"、bad_text）: "a\0b"（NUL を含む）、"\xFF"（不正な UTF-8）、"ok" を append_text に
  *   渡し、結果を "bt(<x / o / ? の 3 文字>) "（x は AMARK_ERROR_INVALID_ARGUMENT、o は AMARK_OK）と記録し、
  *   失敗を無視して 1 バイト進めて処理したと答える
- * 各インライン構文の parse の呼び出し回数を test_syntax_inline_call_count で数える
+ * - TEST_INLINE_EMPHASIS（"*" と "_"、emphasis）: 強調相当。同じ文字の並び全体を、簡略化した flanking（直後に
+ *   空白でない文字があれば開ける、直前に空白でない文字があれば閉じられる）で 1 つの処理器のデリミタとして
+ *   積む。照合は rule of 3（どちらかが両用で、積んだときの長さの和が 3 の倍数かつ両方が 3 の倍数でなければ
+ *   0、それ以外は両方 2 個以上残れば 2、そうでなければ 1）、分類は (開けるなら 3) + (積んだときの長さ % 3)。
+ *   1 個で emphasis、2 個で strong を作る
+ * - TEST_INLINE_STRIKE（"~"、strike）: 取り消し線相当。1〜2 個の "~" の並びを同じ flanking で積む（3 個以上の
+ *   並びは全体をテキストにする）。分類は積んだときの長さ（AMARK_DELIMITER_CLASS_COUNT - 1 で頭打ち）、長さが
+ *   等しく 1 か 2 ならその長さで一致し、拡張種別 strikethrough を作る
+ * - TEST_INLINE_WAVE（"~"、wave、優先順位 -1）: 3 個以上の "~" の並びを、取り消し線相当と別の処理器（分類 0、
+ *   短い方の長さで一致）で積む（2 個以下は処理しない）。create で "wv(<解析中のブロックの種別名>,<used>) " を
+ *   記録し、拡張種別 wave を作る
+ * - TEST_INLINE_DELIM_DECLINE（"="、delim_decline）: "=" の並びを開けて閉じられる取り消し線相当のデリミタとして
+ *   積み、"dd(o) "（失敗なら "dd(x) "）を記録して処理しなかったと答える（取り消しの確認用）
+ * - TEST_INLINE_BAD_DELIM（"#"、bad_delim）: 契約違反。処理器が NULL、match が欠けた処理器、長さ 0、残りを
+ *   超える長さ、同じ文字の並びでない長さ 2 で push_delimiter を呼び、1 バイト進めて、次のバイトが非 ASCII なら
+ *   その 1 バイトで push_delimiter を呼び（そうでなければ "-"）、"bd(<6 文字>) "（x は
+ *   AMARK_ERROR_INVALID_ARGUMENT、o は AMARK_OK）と記録し、失敗を無視して処理したと答える
+ * - TEST_INLINE_BAD_CREATE（"'"、bad_create）: "'" を常に一致する処理器のデリミタとして積む。その create は
+ *   append_text、append_node、push_delimiter、trim_trailing_spaces を呼んで "bc(<4 文字>,<解析中のブロックの
+ *   種別名>) " と記録し（trim は 0 なら o）、失敗を無視して emphasis を作る
+ * - TEST_INLINE_BAD_NODE_CREATE（'"'、bad_node_create）: '"' の並びを、長さ 1・2・3 以上で別々の常に一致する
+ *   処理器のデリミタとして積む。create は "bn(<番号>) " を記録し、長さ 1 では解析中のブロック（親を持つ）を、
+ *   長さ 2 では解析中の文書を AMARK_OK で返し、長さ 3 以上では新しい emphasis を *node に書いて
+ *   AMARK_ERROR_INVALID_STATE を返す
+ * strikethrough と wave の種別は test_syntax_add_delimiter_extension が作る拡張に属し、取り消し線相当と波線相当は
+ * その拡張を含む方言でだけノードを作れる。各インライン構文の parse の呼び出し回数を
+ * test_syntax_inline_call_count で、テスト用のデリミタ処理器の match の呼び出し回数を
+ * test_syntax_delimiter_match_count で数える
  *
  * 契約違反をする構文（test_syntax_violation で得る。"!" で始まる行で呼ばれ、引用相当のコンテナとして
  * 振る舞う。同じ拡張に、開始判定を持たない区切り線相当の葉 test_syntax_violation_leaf を入れて使う）。
@@ -199,11 +226,21 @@ typedef enum test_inline_syntax_id
     TEST_INLINE_SPACE_TRIM,
     TEST_INLINE_DECLINE,
     TEST_INLINE_BAD_TEXT,
+    TEST_INLINE_EMPHASIS,
+    TEST_INLINE_STRIKE,
+    TEST_INLINE_WAVE,
+    TEST_INLINE_DELIM_DECLINE,
+    TEST_INLINE_BAD_DELIM,
+    TEST_INLINE_BAD_CREATE,
+    TEST_INLINE_BAD_NODE_CREATE,
     TEST_INLINE_SYNTAX_COUNT
 } test_inline_syntax_id_t;
 
 /* 記録を空にしてからのインライン構文の parse の呼び出し回数（test_syntax_log_reset で 0 にする） */
 size_t test_syntax_inline_call_count(void);
+
+/* 記録を空にしてからのテスト用のデリミタ処理器の match の呼び出し回数（test_syntax_log_reset で 0 にする） */
+size_t test_syntax_delimiter_match_count(void);
 
 /* id のインライン構文の記述子（静的データ）。範囲外なら NULL */
 const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id);
@@ -214,6 +251,13 @@ const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id);
  */
 amark_error_t test_syntax_add_inline_extension(amark_dialect_t *dialect, const char *name,
                                                const amark_inline_syntax_t *const *syntaxes, size_t count);
+
+/*
+ * 名前 name（NUL 終端）で、インライン構文 syntaxes[0, count) と種別 strikethrough・wave（インラインの子を持つ
+ * インライン）を持つ拡張を作り、dialect に追加する。失敗時は作った拡張を破棄してエラーを返す
+ */
+amark_error_t test_syntax_add_delimiter_extension(amark_dialect_t *dialect, const char *name,
+                                                  const amark_inline_syntax_t *const *syntaxes, size_t count);
 
 /* ---- 契約違反をする構文 ---- */
 
