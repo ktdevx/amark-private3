@@ -10,7 +10,8 @@
  * 呼ばれないこと、その EXIT のエラーで中止され出力先が戻ること、image の ENTER で組み込みに委譲した後も
  * image の EXIT でフックが呼ばれること）、組み込み出力への委譲、未登録の拡張種別の透過、alt の中で
  * フックが呼ばれないこと、フックのエラーで中止され出力先が戻ること、コンテキストの各操作と設定の参照を
- * 確かめる。パーサを使わず、種別ハンドルだけでフックを結び付ける。
+ * 確かめる。最後に、拡張種別を含む手組みの文書を拡張のフックのレンダラと link を上書きしたレンダラで描画する
+ * 文書シナリオを確かめる。パーサを使わず、種別ハンドルだけでフックを結び付ける。
  */
 #include <amark/buffer.h>
 #include <amark/error.h>
@@ -1038,6 +1039,169 @@ NAOS_TEST(context_get_options)
     amark_node_destroy(doc);
 }
 
+/* 文書シナリオの callout のフック: 子を <aside class="callout"> で囲む（user_data は未使用） */
+static amark_error_t test_callout_hook(amark_html_context_t *ctx, const amark_node_t *node,
+                                       amark_node_iter_event_t event, void *user_data)
+{
+    amark_error_t error;
+
+    (void)node;
+    (void)user_data;
+
+    error = amark_html_context_ensure_newline(ctx);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        return test_write(ctx, "<aside class=\"callout\">\n");
+    }
+
+    return test_write(ctx, "</aside>\n");
+}
+
+/* 文書シナリオの badge（葉）のフック: 利用者データの文字列をエスケープして <span> で出す */
+static amark_error_t test_badge_hook(amark_html_context_t *ctx, const amark_node_t *node, amark_node_iter_event_t event,
+                                     void *user_data)
+{
+    amark_error_t error;
+
+    (void)node;
+    (void)event;
+
+    error = test_write(ctx, "<span class=\"badge\">");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_context_write_escaped(ctx, amark_slice_from_cstr((const char *)user_data));
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return test_write(ctx, "</span>");
+}
+
+/*
+ * 文書シナリオの link の上書き: URL が "https:" で始まるときは class を付けた自前のマークアップを出し、
+ * それ以外は組み込みの出力へ委譲する（user_data は呼び出し回数を数える size_t）
+ */
+static amark_error_t test_external_link_hook(amark_html_context_t *ctx, const amark_node_t *node,
+                                             amark_node_iter_event_t event, void *user_data)
+{
+    static const char prefix[] = "https:";
+    amark_slice_t url = amark_node_get_url(node);
+    amark_error_t error;
+
+    (*(size_t *)user_data)++;
+
+    if ((url.len < (sizeof(prefix) - 1)) || (memcmp(url.data, prefix, sizeof(prefix) - 1) != 0))
+    {
+        return amark_html_context_render_default(ctx);
+    }
+
+    if (event == AMARK_NODE_ITER_EXIT)
+    {
+        return test_write(ctx, "</a>");
+    }
+
+    error = test_write(ctx, "<a class=\"external\" href=\"");
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    error = amark_html_context_write_url(ctx, url);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    return test_write(ctx, "\">");
+}
+
+/*
+ * 文書シナリオの文書を手組みする: callout の中の段落に外部リンクと badge、続く段落に内部リンク
+ */
+static amark_node_t *test_make_callout_document(const amark_node_kind_t *callout, const amark_node_kind_t *badge)
+{
+    amark_node_t *doc = test_document();
+    amark_node_t *box = test_kind_child(doc, callout);
+    amark_node_t *paragraph = test_child(box, AMARK_NODE_PARAGRAPH);
+    amark_node_t *link = test_tree_link(AMARK_NODE_LINK, "https://example.com/a b", "T&");
+
+    test_text(paragraph, "See ");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, link));
+    test_text(link, "docs");
+    (void)test_kind_child(paragraph, badge);
+    test_text(paragraph, ".");
+
+    paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    link = test_tree_link(AMARK_NODE_LINK, "/local", "");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, link));
+    test_text(link, "home");
+
+    return doc;
+}
+
+/*
+ * 文書シナリオ: レジストリに拡張ブロック種別 callout と拡張インライン種別 badge（葉）を登録し、両方を
+ * 含む文書を手組みする。(1) 登録で得た callout のハンドルと、名前による検索で得た badge のハンドルに
+ * フックを登録したレンダラは拡張の出力を使う。(2) 標準の link だけを上書きし、URL により組み込みへ委譲
+ * するレンダラは、拡張種別を透過して子だけを出す。パーサを使わず種別ハンドルだけで結び付き、木・
+ * レンダラ・レジストリの破棄後に生存ブロックが残らない（10.1、10.2、10.3、10.8、11.6）
+ */
+NAOS_TEST(extension_document_scenario)
+{
+    static const char extended[] = "<aside class=\"callout\">\n"
+                                   "<p>See <a href=\"https://example.com/a%20b\" title=\"T&amp;\">docs</a>"
+                                   "<span class=\"badge\">new &amp; hot</span>.</p>\n"
+                                   "</aside>\n"
+                                   "<p><a href=\"/local\">home</a></p>\n";
+    static const char overridden[] = "<p>See <a class=\"external\" href=\"https://example.com/a%20b\">docs</a>.</p>\n"
+                                     "<p><a href=\"/local\">home</a></p>\n";
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *callout = NULL;
+    const amark_node_kind_t *badge = NULL;
+    const amark_node_kind_t *found = NULL;
+    amark_html_renderer_t *extension = NULL;
+    amark_html_renderer_t *linker = NULL;
+    amark_node_t *doc = NULL;
+    size_t link_calls = 0;
+
+    test_allocator_install();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    callout = test_add_kind(registry, "callout", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    badge = test_add_kind(registry, "badge", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    found = amark_node_registry_find(registry, amark_slice_from_cstr("badge"));
+    NAOS_CHECK_PTR_EQ(badge, found);
+    doc = test_make_callout_document(callout, badge);
+
+    extension = test_renderer();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_set_hook(extension, callout, test_callout_hook, NULL));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_set_hook(extension, found, test_badge_hook, "new & hot"));
+    test_check_render(extension, doc, extended);
+
+    linker = test_renderer();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_set_hook(linker, test_standard(AMARK_NODE_LINK),
+                                                               test_external_link_hook, &link_calls));
+    test_check_render(linker, doc, overridden);
+    NAOS_CHECK_UINT_EQ(4, link_calls);
+
+    /* 片方の描画は他方の登録に影響されず、同じ設定を再利用できる */
+    test_check_render(extension, doc, extended);
+
+    amark_html_renderer_destroy(linker);
+    amark_html_renderer_destroy(extension);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
 /* clang-format off */
 NAOS_SUITE(html_hook,
     NAOS_SET_TEARDOWN(restore_default),
@@ -1056,7 +1220,8 @@ NAOS_SUITE(html_hook,
     NAOS_ADD_TEST(unregistered_extension_is_transparent),
     NAOS_ADD_TEST(hook_error_aborts_and_rolls_back),
     NAOS_ADD_TEST(context_write_operations),
-    NAOS_ADD_TEST(context_get_options)
+    NAOS_ADD_TEST(context_get_options),
+    NAOS_ADD_TEST(extension_document_scenario)
 )
 
 NAOS_MAIN(
