@@ -78,3 +78,8 @@ target_sources(amark PRIVATE
     parser/inline_bracket.c
     parser/parser.c
 )
+
+# html-renderer
+target_sources(amark PRIVATE
+    html/html_escape.c
+)
