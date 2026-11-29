@@ -147,3 +147,6 @@ amark_target_warnings(amark_block_syntax_test)
 
 naos_add_executable(amark_paragraph_test SOURCES paragraph_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_paragraph_test)
+
+naos_add_executable(amark_inline_syntax_test SOURCES inline_syntax_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_inline_syntax_test)

@@ -600,13 +600,90 @@ void amark_paragraph_truncate(amark_open_block_t *block, size_t count);
  */
 amark_error_t amark_paragraph_close(amark_block_engine_t *engine, amark_open_block_t *block, bool *keep);
 
+typedef struct amark_inline_engine amark_inline_engine_t;
+
 /*
- * インライン段階（inline_engine.c）。インライン対象のノード target に、その内容 content を解析した
- * 結果を子として追加する。インライン構文を呼ぶ仕組みはまだ持たず、内容が空でなければ全体を 1 つの
- * text ノードにして追加する（4.4）。内容が空なら何もしない。content は妥当な UTF-8。確保に失敗すれば
- * AMARK_ERROR_NO_MEMORY を返し、target に何も追加しない
+ * インライン文脈を渡しているコールバックの種別。文脈の公開関数は、コールバックの中（NONE 以外）でだけ
+ * 有効で、それ以外の呼び出しは構文の契約違反として無い値を返す
  */
-amark_error_t amark_inline_engine_parse(amark_node_t *target, amark_slice_t content);
+typedef enum amark_inline_context_phase
+{
+    AMARK_INLINE_CONTEXT_PHASE_NONE, /* コールバックの外 */
+    AMARK_INLINE_CONTEXT_PHASE_PARSE /* インライン構文の parse */
+} amark_inline_context_phase_t;
+
+/* インライン構文のコールバックに渡す文脈。インライン段階の内部状態への窓口 */
+struct amark_inline_context
+{
+    amark_inline_engine_t *engine;
+    amark_inline_context_phase_t phase;
+};
+
+/*
+ * インライン段階（inline_engine.c）。インライン対象を 1 つずつ解析する（パーサが文書順に渡す）。
+ * 1 つの対象の解析は、内容を先頭から読み、トリガー表に構文の一覧がないバイトの連続を保留テキストへ
+ * まとめて加え、一覧があるバイトでは優先順位の順に構文の parse を呼ぶ（9.2、9.3）。採用されなかった
+ * 呼び出し（handled が偽、または位置が進んでいない）は、その間に追加したノードとテキストを取り消し、
+ * 位置を戻す（9.4）。内容の終わりの処理（保留テキストの確定）までを終えてから戻る（9.1）。
+ *
+ * 保留テキストは pending の [pending_start, pending_len) で、ノードの追加の直前と内容の終わりにだけ
+ * 1 つの text ノードとして確定する（9.6）。コールバックの中の確定は pending_start を進めるだけで
+ * 領域を空にしない（取り消しで確定前の保留テキストを復元するため）。末尾のスペースの数 pending_spaces を
+ * 追記した分から更新し、除去を定数時間にする。call_* は 1 回の呼び出しの取り消し用の記録で、取り消しの
+ * 手間を呼び出しが追加した量に比例させる（15.1、inline_engine.c の冒頭を参照）。
+ * 文書と定義テーブルは所有しない（パーサが所有する）
+ */
+struct amark_inline_engine
+{
+    const amark_dialect_t *dialect;
+    amark_definition_table_t *definitions; /* この解析の定義テーブル */
+    const amark_node_t *document;          /* 解析中の文書（append_node の契約の検査用） */
+    amark_inline_context_t ctx;
+
+    /* 解析中のインライン対象（parse の間だけ有効） */
+    amark_node_t *target;  /* 追加先。1 つの対象の間は変わらない */
+    amark_slice_t content; /* 対象の内容（妥当な UTF-8） */
+    size_t offset;         /* 内容中の現在の位置 */
+
+    char *pending;         /* 保留テキストの領域（容量 0 の間は NULL） */
+    size_t pending_len;    /* 領域の使用中の長さ */
+    size_t pending_cap;    /* 領域の容量 */
+    size_t pending_start;  /* [pending_start, pending_len) が保留テキスト（手前は確定済み） */
+    size_t pending_spaces; /* 保留テキストの末尾の ' ' の数 */
+
+    /* 1 回の呼び出しの取り消し用の記録（構文を呼ぶ直前に設定する） */
+    size_t call_start;     /* 呼び出し前の pending_start */
+    size_t call_len;       /* 呼び出し前の pending_len */
+    size_t call_spaces;    /* 呼び出し前の pending_spaces */
+    size_t call_low;       /* 呼び出しの間の pending_len の最小値 */
+    size_t call_dirty_end; /* 呼び出しの間に追記した範囲の終わりの最大値（0 なら追記なし） */
+    amark_node_t *call_base; /* 最初の確定で作った、呼び出し前の保留テキストの非空白部分の text ノード */
+    bool call_flushed; /* 呼び出しの間に確定したか */
+
+    /*
+     * 文脈関数の失敗（契約違反、確保の失敗など）の最初のエラー。コールバックがそのエラーを無視して
+     * AMARK_OK を返しても、エンジンはコールバックの後でこれを解析の結果とする
+     */
+    amark_error_t context_error;
+};
+
+/*
+ * engine を確保なしに初期化する。dialect は凍結済み、definitions はこの解析の定義テーブル、document は
+ * 解析中の文書（いずれも所有しない）。失敗しない
+ */
+void amark_inline_engine_init(amark_inline_engine_t *engine, const amark_dialect_t *dialect,
+                              amark_definition_table_t *definitions, const amark_node_t *document);
+
+/*
+ * インライン対象のノード target に、その内容 content（妥当な UTF-8）を解析した結果を子として追加する。
+ * 内容の終わりの処理まで完了してから戻る。インライン構文がなければ、内容が空でない限りその全体が
+ * 1 つの text ノードになる（4.4）。構文のエラー、文脈関数の失敗、確保の失敗を返す（解析の失敗。
+ * target に途中まで追加した子は残るので、パーサが文書ごと破棄する）
+ */
+amark_error_t amark_inline_engine_parse(amark_inline_engine_t *engine, amark_node_t *target, amark_slice_t content);
+
+/* engine が保持する領域を解放する。後で amark_inline_engine_init で再利用してよい */
+void amark_inline_engine_deinit(amark_inline_engine_t *engine);
 
 /* パーサの状態（parser.c）。図「パーサの状態」の Ready / Finished / Failed */
 typedef enum amark_parser_state
@@ -617,9 +694,9 @@ typedef enum amark_parser_state
 } amark_parser_state_t;
 
 /*
- * パーサ（parser.c）。1 回の解析の状態（入力の読み取り、ブロック段階、定義テーブル、未完成の文書）を所有し、方言は
- * 参照するだけ。document が NULL でない間だけ解析中で、blocks は初期化済み。Finished と Failed では
- * document は NULL（文書は呼び出し側へ渡したか、破棄した）
+ * パーサ（parser.c）。1 回の解析の状態（入力の読み取り、ブロック段階、インライン段階、定義テーブル、
+ * 未完成の文書）を所有し、方言は参照するだけ。document が NULL でない間だけ解析中で、blocks と inlines は
+ * 初期化済み。Finished と Failed では document は NULL（文書は呼び出し側へ渡したか、破棄した）
  */
 struct amark_parser
 {
@@ -628,6 +705,7 @@ struct amark_parser
     amark_parser_state_t state;
     amark_input_reader_t reader;
     amark_block_engine_t blocks;
+    amark_inline_engine_t inlines;
     amark_definition_table_t definitions; /* 解析中だけ有効。解析の後片付けで空にする */
     size_t generation;                    /* 解析を始めた回数。定義テーブルの種に混ぜる */
     amark_node_t *document;               /* 未完成の文書（所有）。解析中でなければ NULL */

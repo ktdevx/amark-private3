@@ -66,6 +66,33 @@
  * TEST_BLOCK_ASIDE と TEST_BLOCK_TRACE のノード種別は test_syntax_add_block_extensions が作る拡張
  * "test_syntax" に属する。これらの構文は、その拡張を含む方言でだけ使える。
  *
+ * インライン構文（test_syntax_inline で得て、test_syntax_add_inline_extension で拡張にする）:
+ * - TEST_INLINE_CODE（"`"、code_span）: コードスパン相当。n 個の "`" の並びから、ちょうど n 個の並びまでの
+ *   間を code にする。閉じがなければ並び全体を append_text でテキストにして読み飛ばす
+ * - TEST_INLINE_BREAK（"\n"、break）: 改行相当。trim_trailing_spaces で直前のスペースを取り除き、2 個以上なら
+ *   line_break、そうでなければ soft_break を追加する。"br(<取り除いた数>) " を記録する
+ * - TEST_INLINE_DOLLAR_A（"$"、dollar_a、優先順位 0）と TEST_INLINE_DOLLAR_B（"$"、dollar_b、優先順位 1）:
+ *   同じトリガーを持つ 2 つの構文。a は "$a" を append_text の "A" にし、b は "$" と次の 1 バイトを
+ *   append_node の text ノード "B" にする（"$" が内容の最後なら処理しない）。呼ばれるたびに
+ *   "da@<位置> " / "db@<位置> " を記録する
+ * - TEST_INLINE_STALL（"%"、stall）: 進まない構文。trim_trailing_spaces の後でテキスト "X"、code "Y"、
+ *   テキスト "Z" を追加し、位置を進めずに handled = true と答える。"st(<取り除いた数>) " を記録する
+ * - TEST_INLINE_PROBE（"?"、probe）: 観測用。"?<対象の番号>:<対象の種別名>@<位置>/<内容> t<文書の text
+ *   ノードの数> " を記録して処理しない。対象の番号は get_block のノードに、記録の後で初めて見た順に
+ *   1 から振る（test_syntax_log_reset で振り直す）
+ * - TEST_INLINE_REST（"^"、rest）: 大きすぎる advance で内容の終わりまで進め、"rest@<前>-><後> " を記録する
+ * - TEST_INLINE_REF（"&"、ref_use）: "&<鍵>;" の鍵を名前空間 "test_ref"（段落の内容の処理器 ref が登録する）で
+ *   探し、あれば値を append_text でテキストにする
+ * - TEST_INLINE_BAD_NODE（"@"、bad_node）: 契約違反。解析中の対象自身（親を持つ）を append_node に渡し、
+ *   失敗を無視して 1 バイト進めて処理したと答える
+ * - TEST_INLINE_SPACE_TRIM（" "、space_trim）: trim_trailing_spaces を呼んで処理しない（handled は偽）
+ * - TEST_INLINE_DECLINE（"+"、decline）: trim_trailing_spaces の後でテキスト "Q"、code "C"、テキスト "R  " を
+ *   追加し、もう一度 trim_trailing_spaces を呼んで handled を偽のまま返す。"dc(<1 回目に取り除いた数>) " を記録する
+ * - TEST_INLINE_BAD_TEXT（"<"、bad_text）: "a\0b"（NUL を含む）、"\xFF"（不正な UTF-8）、"ok" を append_text に
+ *   渡し、結果を "bt(<x / o / ? の 3 文字>) "（x は AMARK_ERROR_INVALID_ARGUMENT、o は AMARK_OK）と記録し、
+ *   失敗を無視して 1 バイト進めて処理したと答える
+ * 各インライン構文の parse の呼び出し回数を test_syntax_inline_call_count で数える
+ *
  * 契約違反をする構文（test_syntax_violation で得る。"!" で始まる行で呼ばれ、引用相当のコンテナとして
  * 振る舞う。同じ拡張に、開始判定を持たない区切り線相当の葉 test_syntax_violation_leaf を入れて使う）。
  *
@@ -79,6 +106,7 @@
 #include <amark/error.h>
 #include <amark/export.h>
 #include <amark/extension.h>
+#include <amark/inline_syntax.h>
 #include <amark/slice.h>
 
 #include <stddef.h>
@@ -154,6 +182,38 @@ amark_error_t test_syntax_add_paragraph_extension(amark_dialect_t *dialect);
 
 /* 処理器 ref が登録した定義の値のうち、後片付けされた数 */
 size_t test_syntax_definitions_destroyed(void);
+
+/* ---- インライン構文 ---- */
+
+typedef enum test_inline_syntax_id
+{
+    TEST_INLINE_CODE,
+    TEST_INLINE_BREAK,
+    TEST_INLINE_DOLLAR_A,
+    TEST_INLINE_DOLLAR_B,
+    TEST_INLINE_STALL,
+    TEST_INLINE_PROBE,
+    TEST_INLINE_REST,
+    TEST_INLINE_REF,
+    TEST_INLINE_BAD_NODE,
+    TEST_INLINE_SPACE_TRIM,
+    TEST_INLINE_DECLINE,
+    TEST_INLINE_BAD_TEXT,
+    TEST_INLINE_SYNTAX_COUNT
+} test_inline_syntax_id_t;
+
+/* 記録を空にしてからのインライン構文の parse の呼び出し回数（test_syntax_log_reset で 0 にする） */
+size_t test_syntax_inline_call_count(void);
+
+/* id のインライン構文の記述子（静的データ）。範囲外なら NULL */
+const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id);
+
+/*
+ * 名前 name（NUL 終端）で、インライン構文 syntaxes[0, count) だけを持つ拡張を作り、dialect に追加する。
+ * 失敗時は作った拡張を破棄してエラーを返す
+ */
+amark_error_t test_syntax_add_inline_extension(amark_dialect_t *dialect, const char *name,
+                                               const amark_inline_syntax_t *const *syntaxes, size_t count);
 
 /* ---- 契約違反をする構文 ---- */
 

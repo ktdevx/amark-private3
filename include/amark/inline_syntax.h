@@ -65,9 +65,12 @@ AMARK_BEGIN_DECLS
 
 /*
  * インライン構文の処理。現在の位置（トリガー文字）から自分の構文を読み、処理したら位置を進めて
- * *handled を true にする。handled が真でも位置が進んでいなければ「処理しなかった」と扱われ、
- * その呼び出しの間に追加したノードとテキストは取り消される。AMARK_OK 以外を返すと解析はそのエラーで
- * 失敗する
+ * *handled を true にする。handled が偽の場合と、handled が真でも位置が進んでいない場合は「処理
+ * しなかった」と扱われ、その呼び出しの間に追加したノードとテキストは取り消され（取り除いた末尾の
+ * スペースも戻る）、位置は呼び出し前に戻って次の構文が試される。AMARK_OK 以外を返すと解析はそのエラーで
+ * 失敗する。進まない呼び出しでノードを追加すると、確定のために、呼び出し前の保留テキストの末尾の
+ * スペースの長さに比例する手間がかかる。スペースをトリガーにする構文は、処理すると決めてからノードを
+ * 追加すること（そうしないと、連続するスペースに対して二乗になりうる）
  */
 typedef amark_error_t (*amark_inline_parse_fn_t)(amark_inline_context_t *ctx, void *user_data, bool *handled);
 
@@ -118,13 +121,18 @@ AMARK_API amark_node_t *amark_inline_context_get_block(const amark_inline_contex
 
 /*
  * text を保留テキストに追記する（text は複製される）。保留テキストは、ノードの追加・デリミタとブラケットの
- * 登録の直前と内容の終わりにだけ 1 つの text ノードとして確定する
+ * 登録の直前と内容の終わりにだけ 1 つの text ノードとして確定する。取り消された呼び出しの中で確定した
+ * 呼び出し前のテキスト（末尾のスペースを除く）は、確定したまま残る。text はそれ自体で妥当な UTF-8 で
+ * NUL を含まないこと（多バイト文字を分けて追記しない）。そうでなければ追記せず
+ * AMARK_ERROR_INVALID_ARGUMENT を返し、解析を失敗させる
  */
 AMARK_API amark_error_t amark_inline_context_append_text(amark_inline_context_t *ctx, amark_slice_t text);
 
 /*
  * 保留テキストを確定してから node を現在の追加先の末尾に追加する。所有は成否にかかわらずエンジンに移る。
- * 受け入れられなければ AMARK_ERROR_INVALID_CHILD
+ * 受け入れられなければ AMARK_ERROR_INVALID_CHILD。node が NULL なら AMARK_ERROR_INVALID_ARGUMENT。
+ * 例外として、node が既に親を持つ（木の一部である）、または解析中の文書である場合は、所有を引き取らず
+ * （破棄せず）に AMARK_ERROR_INVALID_ARGUMENT を返す。これらのエラーは解析を失敗させる
  */
 AMARK_API amark_error_t amark_inline_context_append_node(amark_inline_context_t *ctx, amark_node_t *node);
 

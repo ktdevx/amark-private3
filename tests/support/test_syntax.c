@@ -10,8 +10,10 @@
  */
 #include "support/test_syntax.h"
 
+#include <amark/inline_syntax.h>
 #include <amark/memory.h>
 #include <amark/node.h>
+#include <amark/node_iter.h>
 #include <amark/node_kind.h>
 
 #include <stdarg.h>
@@ -67,10 +69,26 @@ static void ts_logf(const char *format, ...)
     }
 }
 
+/* インライン構文 probe が番号を振ったインライン対象のノード（test_syntax_log_reset で空にする） */
+#define TS_PROBE_BLOCK_CAPACITY 32u
+
+static const amark_node_t *ts_probe_blocks[TS_PROBE_BLOCK_CAPACITY];
+static size_t ts_probe_block_count;
+
+/* インライン構文の parse の呼び出し回数（test_syntax_log_reset で 0 にする） */
+static size_t ts_inline_calls;
+
 void test_syntax_log_reset(void)
 {
     ts_log_len = 0;
     ts_log[0] = '\0';
+    ts_probe_block_count = 0;
+    ts_inline_calls = 0;
+}
+
+size_t test_syntax_inline_call_count(void)
+{
+    return ts_inline_calls;
 }
 
 const char *test_syntax_log_get(void)
@@ -1885,4 +1903,503 @@ const amark_block_syntax_t *test_syntax_violation(test_violation_t kind)
 const amark_block_syntax_t *test_syntax_violation_leaf(void)
 {
     return &ts_violation_leaf;
+}
+
+/* ---- インライン構文 ---- */
+
+/* 内容の offset から同じ文字 c が続く長さ */
+static size_t ts_inline_run(amark_slice_t content, size_t offset, char c)
+{
+    size_t end = offset;
+
+    while ((end < content.len) && (content.data[end] == c))
+    {
+        end++;
+    }
+
+    return end - offset;
+}
+
+/* コードスパン相当: n 個の "`" の並びから、ちょうど n 個の "`" の並びまでを code にする */
+static amark_error_t ts_code_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    size_t open = ts_inline_run(content, offset, '`');
+    size_t i = offset + open;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    while (i < content.len)
+    {
+        size_t run = ts_inline_run(content, i, '`');
+        amark_node_t *code = NULL;
+
+        if (run == 0)
+        {
+            i++;
+            continue;
+        }
+
+        if (run != open)
+        {
+            i += run;
+            continue;
+        }
+
+        err = amark_node_create(AMARK_NODE_CODE, &code);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        err = amark_node_set_literal(code, amark_slice_make(content.data + offset + open, i - offset - open));
+        if (err != AMARK_OK)
+        {
+            amark_node_destroy(code);
+            return err;
+        }
+
+        err = amark_inline_context_append_node(ctx, code);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        amark_inline_context_advance(ctx, i + run - offset);
+        *handled = true;
+        return AMARK_OK;
+    }
+
+    /* 閉じがなければ並び全体をテキストにする（並びの途中の "`" で呼ばれ直さない） */
+    err = amark_inline_context_append_text(ctx, amark_slice_make(content.data + offset, open));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, open);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* 改行相当: 直前のスペースを取り除き、2 個以上なら line_break、そうでなければ soft_break */
+static amark_error_t ts_break_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    size_t trimmed = amark_inline_context_trim_trailing_spaces(ctx);
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+    ts_logf("br(%lu) ", (unsigned long)trimmed);
+
+    err = amark_node_create((trimmed >= 2) ? AMARK_NODE_LINE_BREAK : AMARK_NODE_SOFT_BREAK, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_inline_context_append_node(ctx, node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, 1);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* "$" の構文 a（優先順位 0）: "$a" を保留テキスト "A" にする */
+static amark_error_t ts_dollar_a_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+    ts_logf("da@%lu ", (unsigned long)offset);
+
+    if (((offset + 1) >= content.len) || (content.data[offset + 1] != 'a'))
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("A"));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, 2);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* "$" の構文 b（優先順位 1）: "$" と次の 1 バイトを text ノード "B" にする（ノードとして追加する） */
+static amark_error_t ts_dollar_b_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    amark_node_t *text = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+    ts_logf("db@%lu ", (unsigned long)offset);
+
+    if ((offset + 1) >= content.len)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_node_create(AMARK_NODE_TEXT, &text);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_set_literal(text, amark_slice_from_cstr("B"));
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(text);
+        return err;
+    }
+
+    err = amark_inline_context_append_node(ctx, text);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, 2);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/*
+ * 進まない構文: 保留テキストの末尾のスペースを取り除き、テキスト "X"、code "Y"、テキスト "Z" を追加して、
+ * 位置を進めずに handled = true と答える
+ */
+static amark_error_t ts_stall_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    size_t trimmed = amark_inline_context_trim_trailing_spaces(ctx);
+    amark_node_t *code = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+    ts_logf("st(%lu) ", (unsigned long)trimmed);
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("X"));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_create(AMARK_NODE_CODE, &code);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_set_literal(code, amark_slice_from_cstr("Y"));
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(code);
+        return err;
+    }
+
+    err = amark_inline_context_append_node(ctx, code);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("Z"));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* block の番号（記録の後で初めて見たノードから 1, 2, ... と振る。容量を超えたら 0） */
+static unsigned long ts_probe_block_id(const amark_node_t *block)
+{
+    size_t i;
+
+    for (i = 0; i < ts_probe_block_count; i++)
+    {
+        if (ts_probe_blocks[i] == block)
+        {
+            return (unsigned long)(i + 1);
+        }
+    }
+
+    if (ts_probe_block_count == TS_PROBE_BLOCK_CAPACITY)
+    {
+        return 0;
+    }
+
+    ts_probe_blocks[ts_probe_block_count++] = block;
+
+    return (unsigned long)ts_probe_block_count;
+}
+
+/* node を含む木の根の部分木にある text ノードの数 */
+static unsigned long ts_count_texts(amark_node_t *node)
+{
+    amark_node_iter_t iter;
+    unsigned long count = 0;
+
+    while (amark_node_get_parent(node) != NULL)
+    {
+        node = amark_node_get_parent(node);
+    }
+
+    amark_node_iter_init(&iter, node);
+    while (amark_node_iter_next(&iter) != AMARK_NODE_ITER_DONE)
+    {
+        if ((amark_node_iter_get_event(&iter) == AMARK_NODE_ITER_ENTER) &&
+            (amark_node_get_type(amark_node_iter_get_node(&iter)) == AMARK_NODE_TEXT))
+        {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+/*
+ * 観測用の構文: 呼ばれると "?<対象の番号>:<対象の種別名>@<位置>/<内容> t<文書の text ノードの数> " を
+ * 記録し、処理しない
+ */
+static amark_error_t ts_probe_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_node_t *block = amark_inline_context_get_block(ctx);
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    amark_slice_t kind = amark_node_kind_get_name(amark_node_get_kind(block));
+
+    (void)user_data;
+    ts_inline_calls++;
+    (void)handled;
+
+    ts_logf("?%lu:", ts_probe_block_id(block));
+    ts_log_append(kind.data, kind.len);
+    ts_logf("@%lu/", (unsigned long)amark_inline_context_get_offset(ctx));
+    ts_log_append(content.data, content.len);
+    ts_logf(" t%lu ", ts_count_texts(block));
+
+    return AMARK_OK;
+}
+
+/* 残りを読み飛ばす構文: 大きすぎる advance で内容の終わりまで進め、"rest@<前>-><後> " を記録する */
+static amark_error_t ts_rest_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    size_t before = amark_inline_context_get_offset(ctx);
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    amark_inline_context_advance(ctx, (size_t)-1);
+    ts_logf("rest@%lu->%lu ", (unsigned long)before, (unsigned long)amark_inline_context_get_offset(ctx));
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* 参照の構文: "&<鍵>;" の鍵を名前空間 "test_ref" の定義テーブルで探し、あれば値をテキストにする */
+static amark_error_t ts_ref_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    amark_slice_t content = amark_inline_context_get_content(ctx);
+    size_t offset = amark_inline_context_get_offset(ctx);
+    size_t end = offset + 1;
+    const char *value;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    while ((end < content.len) && (content.data[end] != ';'))
+    {
+        end++;
+    }
+
+    if (end >= content.len)
+    {
+        return AMARK_OK;
+    }
+
+    value = (const char *)amark_definition_table_find(amark_inline_context_get_definitions(ctx),
+                                                      amark_slice_from_cstr("test_ref"),
+                                                      amark_slice_make(content.data + offset + 1, end - offset - 1));
+    if (value == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr(value));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    amark_inline_context_advance(ctx, end + 1 - offset);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* 契約違反をする構文: 解析中の対象自身（親を持つ）を append_node に渡し、失敗を無視して処理したと答える */
+static amark_error_t ts_bad_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    (void)user_data;
+    ts_inline_calls++;
+
+    (void)amark_inline_context_append_node(ctx, amark_inline_context_get_block(ctx));
+    amark_inline_context_advance(ctx, 1);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+/* スペースの構文: 保留テキストの末尾のスペースを取り除いて、処理しない（取り消しで戻る） */
+static amark_error_t ts_space_trim_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    (void)user_data;
+    ts_inline_calls++;
+    (void)handled;
+
+    (void)amark_inline_context_trim_trailing_spaces(ctx);
+
+    return AMARK_OK;
+}
+
+/*
+ * 処理しない構文: 末尾のスペースを取り除き、テキスト "Q"、code "C"、テキスト "R  " を追加し、もう一度
+ * 末尾のスペースを取り除いて、handled を偽のまま返す。"dc(<1 回目に取り除いた数>) " を記録する
+ */
+static amark_error_t ts_decline_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    size_t trimmed = amark_inline_context_trim_trailing_spaces(ctx);
+    amark_node_t *code = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    ts_inline_calls++;
+    (void)handled;
+    ts_logf("dc(%lu) ", (unsigned long)trimmed);
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("Q"));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_create(AMARK_NODE_CODE, &code);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_node_set_literal(code, amark_slice_from_cstr("C"));
+    if (err != AMARK_OK)
+    {
+        amark_node_destroy(code);
+        return err;
+    }
+
+    err = amark_inline_context_append_node(ctx, code);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    err = amark_inline_context_append_text(ctx, amark_slice_from_cstr("R  "));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    (void)amark_inline_context_trim_trailing_spaces(ctx);
+
+    return AMARK_OK;
+}
+
+/*
+ * 不正なテキストの構文: "a\0b"、"\xFF"、"ok" を append_text に渡し、それぞれの結果が
+ * AMARK_ERROR_INVALID_ARGUMENT なら "x"、AMARK_OK なら "o"、それ以外は "?" を "bt(<3 文字>) " と記録し、
+ * 失敗を無視して 1 バイト進めて処理したと答える
+ */
+static amark_error_t ts_bad_text_parse(amark_inline_context_t *ctx, void *user_data, bool *handled)
+{
+    static const amark_slice_t texts[3] = {{"a\0b", 3}, {"\xFF", 1}, {"ok", 2}};
+    char marks[4];
+    size_t i;
+
+    (void)user_data;
+    ts_inline_calls++;
+
+    for (i = 0; i < 3; i++)
+    {
+        amark_error_t err = amark_inline_context_append_text(ctx, texts[i]);
+
+        marks[i] = (err == AMARK_ERROR_INVALID_ARGUMENT) ? 'x' : ((err == AMARK_OK) ? 'o' : '?');
+    }
+
+    marks[3] = '\0';
+    ts_logf("bt(%s) ", marks);
+    amark_inline_context_advance(ctx, 1);
+    *handled = true;
+
+    return AMARK_OK;
+}
+
+static const amark_inline_syntax_t ts_inline_syntaxes[TEST_INLINE_SYNTAX_COUNT] = {
+    {TS_SLICE("code_span"), 0, "`", ts_code_parse, NULL},
+    {TS_SLICE("break"), 0, "\n", ts_break_parse, NULL},
+    {TS_SLICE("dollar_a"), 0, "$", ts_dollar_a_parse, NULL},
+    {TS_SLICE("dollar_b"), 1, "$", ts_dollar_b_parse, NULL},
+    {TS_SLICE("stall"), 0, "%", ts_stall_parse, NULL},
+    {TS_SLICE("probe"), 0, "?", ts_probe_parse, NULL},
+    {TS_SLICE("rest"), 0, "^", ts_rest_parse, NULL},
+    {TS_SLICE("ref_use"), 0, "&", ts_ref_parse, NULL},
+    {TS_SLICE("bad_node"), 0, "@", ts_bad_parse, NULL},
+    {TS_SLICE("space_trim"), 0, " ", ts_space_trim_parse, NULL},
+    {TS_SLICE("decline"), 0, "+", ts_decline_parse, NULL},
+    {TS_SLICE("bad_text"), 0, "<", ts_bad_text_parse, NULL}};
+
+const amark_inline_syntax_t *test_syntax_inline(test_inline_syntax_id_t id)
+{
+    if (((int)id < 0) || (id >= TEST_INLINE_SYNTAX_COUNT))
+    {
+        return NULL;
+    }
+
+    return &ts_inline_syntaxes[id];
+}
+
+amark_error_t test_syntax_add_inline_extension(amark_dialect_t *dialect, const char *name,
+                                               const amark_inline_syntax_t *const *syntaxes, size_t count)
+{
+    amark_extension_desc_t desc;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr(name);
+    desc.inline_syntaxes = syntaxes;
+    desc.inline_syntax_count = count;
+
+    return ts_add(dialect, &desc, NULL);
 }

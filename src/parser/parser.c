@@ -39,8 +39,8 @@ static size_t amark_parser_definition_seed(const amark_parser_t *parser)
 
 /*
  * 解析を始める: 子のない文書ノードを作り、それを底にブロック段階を初期化し、空の定義テーブルを
- * ブロック段階に渡して Ready にする。失敗時は作ったものを解放し、パーサを解析中でない状態のまま
- * （state は変えない）エラーを返す
+ * ブロック段階とインライン段階に渡して Ready にする。失敗時は作ったものを解放し、パーサを解析中で
+ * ない状態のまま（state は変えない）エラーを返す
  */
 static amark_error_t amark_parser_begin(amark_parser_t *parser)
 {
@@ -63,6 +63,7 @@ static amark_error_t amark_parser_begin(amark_parser_t *parser)
     parser->generation++;
     amark_definition_table_init(&parser->definitions, amark_parser_definition_seed(parser));
     parser->blocks.definitions = &parser->definitions;
+    amark_inline_engine_init(&parser->inlines, parser->dialect, &parser->definitions, document);
     parser->document = document;
     parser->state = AMARK_PARSER_STATE_READY;
 
@@ -71,15 +72,17 @@ static amark_error_t amark_parser_begin(amark_parser_t *parser)
 
 /*
  * 解析の後片付け（完了・失敗・リセット・破棄で共通）: ブロック段階（閉じられずに残ったブロックの状態、
- * ブロック記録とインライン対象）、定義テーブル（値の後片付けを登録順に 1 回ずつ）と入力の読み取りの
- * 領域を解放する。destroy_document が真なら未完成の文書も破棄する。解析中でなければ入力の読み取りの
- * 解放だけを行う（定義テーブルは解析の終わりごとに空になっているので、値の後片付けは 1 回だけになる）
+ * ブロック記録とインライン対象）、インライン段階の領域、定義テーブル（値の後片付けを登録順に 1 回ずつ）
+ * と入力の読み取りの領域を解放する。destroy_document が真なら未完成の文書も破棄する。解析中でなければ
+ * 入力の読み取りの解放だけを行う（定義テーブルは解析の終わりごとに空になっているので、値の後片付けは
+ * 1 回だけになる）
  */
 static void amark_parser_end(amark_parser_t *parser, bool destroy_document)
 {
     if (parser->document != NULL)
     {
         amark_block_engine_deinit(&parser->blocks);
+        amark_inline_engine_deinit(&parser->inlines);
         amark_definition_table_deinit(&parser->definitions);
 
         if (destroy_document)
@@ -131,9 +134,11 @@ static amark_error_t amark_parser_process_lines(amark_parser_t *parser, bool at_
 }
 
 /*
- * インライン段階: 文書を文書順に走査し、インライン対象の記録を持つノードに出会うたびに、その内容を
- * インライン段階で解析して子を加える（9.1）。追加した子は ENTER で報告されるが、記録を持たないため
- * 解析されない。ブロック記録はブロック段階の後片付けまで有効なので、その前に呼ぶ
+ * インライン段階: 文書を文書順に走査し、インライン対象の記録を持つノード（ブロック自身と、クローズ時に
+ * 登録された子孫）に出会うたびに、その内容をインライン段階で解析して子を加える（9.1）。インライン段階は
+ * 1 つの対象の解析を内容の終わりの処理まで完了してから戻るので、対象は 1 つずつ順に完了する。追加した
+ * 子は ENTER で報告されるが、記録を持たないため解析されない。ブロック記録はブロック段階の後片付けまで
+ * 有効なので、その前に呼ぶ
  */
 static amark_error_t amark_parser_parse_inlines(amark_parser_t *parser)
 {
@@ -158,7 +163,7 @@ static amark_error_t amark_parser_parse_inlines(amark_parser_t *parser)
             continue;
         }
 
-        err = amark_inline_engine_parse(node, amark_buffer_as_slice(&record->inline_content));
+        err = amark_inline_engine_parse(&parser->inlines, node, amark_buffer_as_slice(&record->inline_content));
         if (err != AMARK_OK)
         {
             return err;
