@@ -52,7 +52,7 @@
   - 完了状態: ライブラリがビルドされ、振る舞いの確認は 3.4 の前処理のテストで行えるように、パーサから使う内部の窓口が揃っている
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.7, 15.5_
 
-- [ ] 3.2 ブロック段階の最小形（フォールバック段落）を実装する
+- [x] 3.2 ブロック段階の最小形（フォールバック段落）を実装する
   - ノードのポインタをキーとする内部ハッシュ表（伸長、償却定数時間）と、その上のブロック記録の表を実装する
   - 開いているブロックのスタック、空行の判定（継続判定と開始判定の後の行の残りがスペースとタブだけ）、フォールバック段落（空行で閉じる、行頭の空白の除去、閉じるときの末尾の空白の除去、内容をインライン対象として記録）、文書の終わりのクローズを実装する
   - 完了状態: ライブラリがビルドされ、構文なしの行の並びから段落ノードとそのインライン対象の内容が作られる内部の窓口が揃う（振る舞いは 3.4 で確認する）
@@ -165,3 +165,4 @@
 - 2.1: `src/parser/parser_internal.h` の `struct amark_extension` が記述子の配列のコピー（ブロック・インライン・処理器・後処理）と個数、`state_create` / `state_destroy` / `user_data`、`owner` を持つ。方言（2.2）とパーサ（6.1）はアクセサを足さずにこれを直接読む。種別がなければ `registry` は NULL。方言に所有された拡張の destroy が何もしないことのテストは 2.2 の dialect_test.c で行う。ノードの生成は `amark_node_create_with_kind`
 - 2.2: 凍結後の呼び出し表は `struct amark_dialect` の `amark_dialect_entry_t` 配列（部品の共用体と `extension_index`）。バイト c のインライン構文は `inline_entries[inline_offsets[c] .. inline_offsets[c+1])`。開始判定の配列には `start` が NULL でないブロック構文だけが入る（NULL の構文は他の構文からだけ開かれる）。試行順の観測は 4.2 / 5.1 のテストで行う
 - 3.1: 入力の前処理は `src/parser/input_reader.c`（`amark_input_reader_*`、構造体は parser_internal.h）。返る行は妥当な UTF-8 で CR / LF を含まず、NUL は U+FFFD に置換済み、NUL 終端で data は NULL にならない。feed は push の後に完成した行をすべて取り出すこと（取り出さずに push を繰り返すと前詰めの移動が繰り返される）。確保失敗の後はパーサが失敗状態になり reset でだけ戻る前提
+- 3.2: ブロック段階は `src/parser/{parser_map,block_line,paragraph,block_engine}.c`。block_line.c は最小の行カーソル（text / offset）で 4.1 が拡張する。フォールバック段落は内部の静的構文 `amark_paragraph_syntax` でアドレスで識別する。ブロック記録は `amark_block_engine_deinit` でだけ解放されるため、パーサ（3.3）はその前に `amark_block_engine_find_record` でインライン対象を読む。4.2 への申し送り: 空行の判定は開始判定の後へ移すこと、finalize はスタックから外した後に呼ばれるので文脈 API 用に「クローズ中のブロック」をエンジンに持たせること

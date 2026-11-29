@@ -67,4 +67,8 @@ target_sources(amark PRIVATE
     parser/extension.c
     parser/dialect.c
     parser/input_reader.c
+    parser/parser_map.c
+    parser/block_line.c
+    parser/paragraph.c
+    parser/block_engine.c
 )

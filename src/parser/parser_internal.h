@@ -17,6 +17,8 @@
 #include <amark/error.h>
 #include <amark/extension.h>
 #include <amark/inline_syntax.h>
+#include <amark/parser.h>
+#include <amark/node.h>
 #include <amark/node_kind.h>
 #include <amark/slice.h>
 
@@ -171,5 +173,180 @@ amark_error_t amark_input_reader_push(amark_input_reader_t *reader, const char *
  */
 amark_error_t amark_input_reader_next_line(amark_input_reader_t *reader, bool at_end, amark_slice_t *line,
                                            bool *has_line);
+
+/*
+ * 内部ハッシュ表（parser_map.c）。開番地法（線形探査）で、容量は 2 のべき乗。負荷率 0.5 を超える挿入の
+ * 前に容量を 2 倍にし、挿入・検索・削除は償却定数時間。キーはポインタ（アドレスの同一性で比べる。
+ * ブロック記録のノード）。ハッシュは種 seed を混ぜた FNV-1a（64 ビットを size_t に畳む）。初期化は
+ * 確保せず（空は entries == NULL、容量 0）、最初の挿入で 1 以上の初期容量を確保する。値の所有は
+ * 表が持たず、後片付けは呼び出し側が amark_parser_map_next で列挙して行う
+ */
+typedef struct amark_parser_map_entry
+{
+    const void *key; /* NULL なら空きの枠 */
+    size_t hash;     /* key のハッシュ（伸長時の再配置と削除時の詰め直しに使う） */
+    void *value;
+} amark_parser_map_entry_t;
+
+typedef struct amark_parser_map
+{
+    amark_parser_map_entry_t *entries; /* 容量 0 の間は NULL */
+    size_t cap;                        /* 0 または 2 のべき乗 */
+    size_t count;
+    size_t seed; /* ハッシュに混ぜる種 */
+} amark_parser_map_t;
+
+/* map を確保なしに空の表にする。seed はハッシュに混ぜる種。失敗しない */
+void amark_parser_map_init(amark_parser_map_t *map, size_t seed);
+
+/* 表の領域を解放し、空の表に戻す（種は保つ）。値は解放しない */
+void amark_parser_map_deinit(amark_parser_map_t *map);
+
+/*
+ * キー key（NULL 不可）に値 value を登録する。既に登録されていれば表を変えずに
+ * AMARK_ERROR_ALREADY_EXISTS を返し、existing が NULL でなければ *existing に既存の値を書く。
+ * 確保に失敗すれば AMARK_ERROR_NO_MEMORY、key が NULL なら AMARK_ERROR_INVALID_ARGUMENT を返し、
+ * 表を変えない
+ */
+amark_error_t amark_parser_map_insert_pointer(amark_parser_map_t *map, const void *key, void *value, void **existing);
+
+/* キー key の値を返す。なければ（key が NULL を含む）NULL */
+void *amark_parser_map_find_pointer(const amark_parser_map_t *map, const void *key);
+
+/* キー key の登録を除き、その値を返す。なければ NULL を返し表を変えない。確保しない */
+void *amark_parser_map_remove_pointer(amark_parser_map_t *map, const void *key);
+
+/*
+ * 登録を順不同に列挙する。*cursor を 0 にしてから繰り返し呼び、登録があれば *key と *value に書いて
+ * true を返す。尽きたら false。列挙の途中で表を変更してはならない
+ */
+bool amark_parser_map_next(const amark_parser_map_t *map, size_t *cursor, const void **key, void **value);
+
+/*
+ * ブロック記録。解析中に作られたブロック（文書を含む）と、インライン対象として登録されたノードごとに
+ * 1 つ、ノードのポインタをキーとしてブロック段階の records に持つ。解析中の状態はノードに書かない（8.6）。
+ * インライン段階の完了まで保ち、ブロック段階の後片付けで解放する
+ */
+typedef struct amark_block_record
+{
+    bool last_line_blank;          /* 最後の行が空行だったか（8.4） */
+    bool inline_target;            /* インライン解析の対象として登録されたか */
+    amark_buffer_t inline_content; /* インライン対象の内容（所有。対象でなければ空） */
+} amark_block_record_t;
+
+/*
+ * 1 行の中の現在位置（block_line.c）。行は前処理済みの 1 行（行末を含まない、妥当な UTF-8）で、
+ * 次の行の処理まで有効。offset は行頭からのバイト位置
+ */
+typedef struct amark_block_line
+{
+    amark_slice_t text;
+    size_t offset;
+} amark_block_line_t;
+
+/* line を行 text の先頭に置く */
+void amark_block_line_set(amark_block_line_t *line, amark_slice_t text);
+
+/* 現在の位置から行末までがスペースとタブだけ（空を含む）なら true（空行の判定、4.1） */
+bool amark_block_line_is_blank(const amark_block_line_t *line);
+
+/* 現在の位置から行末までを返す */
+amark_slice_t amark_block_line_rest(const amark_block_line_t *line);
+
+/*
+ * 開いているブロック（ブロック段階のスタックの 1 段）。syntax が NULL なのは底の文書だけ。
+ * フォールバック段落の syntax は &amark_paragraph_syntax
+ */
+typedef struct amark_open_block
+{
+    amark_node_t *node; /* 文書の木に連結済み */
+    const amark_block_syntax_t *syntax;
+    void *state;                  /* 構文の状態（destroy_state で 1 回だけ後片付けする） */
+    amark_block_record_t *record; /* node のブロック記録（records が所有） */
+    amark_buffer_t content;       /* INLINE: 行を \n で連結した内容 */
+    size_t *line_ends;            /* 段落の各行の content 内の終わりの位置。0 件の間は NULL */
+    size_t line_count;
+    size_t line_cap;
+    bool close_after_line; /* この行の内容を加えた後で閉じる */
+} amark_open_block_t;
+
+typedef struct amark_block_engine amark_block_engine_t;
+
+/* ブロック構文のコールバックに渡す文脈。ブロック段階の内部状態への窓口 */
+struct amark_block_context
+{
+    amark_block_engine_t *engine;
+};
+
+/*
+ * ブロック段階（block_engine.c）。開いているブロックのスタック（文書が底、常に 1 段以上）と、
+ * ノードのポインタをキーとするブロック記録の表を持つ。1 行ごとに、外側から継続判定、継続しなかった
+ * ブロックのクローズ、内容の追加（行が空行でなく、tip が子のブロックを持つならフォールバック段落を開く）を
+ * 行う。文書は所有しない（パーサが所有する）
+ */
+struct amark_block_engine
+{
+    const amark_dialect_t *dialect;
+    size_t max_nesting_depth;
+    amark_node_t *document;
+
+    amark_open_block_t *stack; /* [0] は文書 */
+    size_t depth;              /* 開いているブロックの数（文書を含む） */
+    size_t stack_cap;
+
+    amark_parser_map_t records; /* amark_node_t * → amark_block_record_t *（所有） */
+
+    amark_block_line_t line; /* 処理中の行 */
+    amark_block_context_t ctx;
+};
+
+/*
+ * engine を初期化し、文書 document（子を持たない文書ノード、所有しない）を底に積み、文書のブロック記録を
+ * 作る。dialect は凍結済み、opts は検証済み。確保に失敗すれば AMARK_ERROR_NO_MEMORY を返し、engine に
+ * 何も残さない（後片付け不要）
+ */
+amark_error_t amark_block_engine_init(amark_block_engine_t *engine, const amark_dialect_t *dialect,
+                                      const amark_parser_options_t *opts, amark_node_t *document);
+
+/*
+ * 前処理済みの 1 行（行末を含まない）を処理する。エラー（確保の失敗、コールバックのエラー）が返れば
+ * 解析は失敗であり、engine には amark_block_engine_deinit だけを呼んでよい
+ */
+amark_error_t amark_block_engine_process_line(amark_block_engine_t *engine, amark_slice_t line);
+
+/* 文書の終わり: 開いているブロックを内側から閉じる（文書は開いたまま）。エラーは process_line と同じ扱い */
+amark_error_t amark_block_engine_finish(amark_block_engine_t *engine);
+
+/*
+ * node のブロック記録を返す。なければ NULL。インライン対象は inline_target が true の記録で、
+ * 内容は inline_content。amark_block_engine_deinit まで有効
+ */
+const amark_block_record_t *amark_block_engine_find_record(const amark_block_engine_t *engine,
+                                                           const amark_node_t *node);
+
+/*
+ * 閉じられずに残ったブロックの状態の後片付け（destroy_state を 1 回ずつ）、内容とブロック記録の解放を
+ * 行う。文書の木は変更・解放しない。後で amark_block_engine_init で再利用してよい
+ */
+void amark_block_engine_deinit(amark_block_engine_t *engine);
+
+/*
+ * フォールバック段落（paragraph.c）。方言に属さない内部の静的な構文: 内容 INLINE、
+ * AMARK_BLOCK_FLAG_LAZY、継続は「行が空行でなければ YES」、ノードは標準の AMARK_NODE_PARAGRAPH
+ */
+extern const amark_block_syntax_t amark_paragraph_syntax;
+
+/*
+ * 段落 block に行の残り rest を 1 行として加える: 先頭のスペースとタブを除き、2 行目以降は前に \n を
+ * 置き、行の終わりの位置を記録する（4.3）。確保に失敗すれば AMARK_ERROR_NO_MEMORY を返し、block を
+ * 変えない
+ */
+amark_error_t amark_paragraph_add_line(amark_open_block_t *block, amark_slice_t rest);
+
+/*
+ * 段落 block を閉じる準備をする。行が残らなければ *keep を false にする（呼び出し側がノードを取り除く）。
+ * 残れば最後の行の末尾のスペースとタブを除き（4.3）、*keep を true にする。内容は block->content に残る
+ */
+amark_error_t amark_paragraph_close(amark_open_block_t *block, bool *keep);
 
 #endif /* AMARK_PARSER_PARSER_INTERNAL_H */
