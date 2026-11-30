@@ -1,2 +1,4 @@
 # テキストファイルの改行を LF に正規化する
 * text=auto eol=lf
+# commonmark: 固定したテストデータはバイト単位で同一に保つ（改行の変換をしない）
+tests/data/** -text

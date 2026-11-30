@@ -86,3 +86,67 @@ target_sources(amark PRIVATE
     html/html_renderer.c
     html/html_context.c
 )
+
+# commonmark
+# 規則の層（src/syntax/）と CommonMark 方言プリセットの層（src/cmark/）
+target_sources(amark PRIVATE
+    syntax/syntax_thematic_break.c
+    syntax/syntax_atx_heading.c
+    syntax/syntax_setext_heading.c
+    syntax/syntax_indented_code.c
+    syntax/syntax_fenced_code.c
+    syntax/syntax_html_block.c
+    syntax/syntax_link_reference_definition.c
+    syntax/syntax_block_quote.c
+    syntax/syntax_list.c
+    syntax/syntax_backslash_escape.c
+    syntax/syntax_entity.c
+    syntax/syntax_code_span.c
+    syntax/syntax_emphasis.c
+    syntax/syntax_link.c
+    syntax/syntax_autolink.c
+    syntax/syntax_html_inline.c
+    syntax/syntax_line_break.c
+    cmark/cmark_dialect.c
+)
+
+# commonmark: 非公開の共有モジュール UnicodeClass（markdown-renderer と共有）と、規則の層の文字の共有部品。
+# unicode_class_data.c と syntax_case_fold_data.c は tools/generate_unicode_tables.py の生成物（コミット済み。
+# ビルドは生成器を実行しない）。宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    base/unicode_class.c
+    base/unicode_class_data.c
+    syntax/syntax_chars.c
+    syntax/syntax_case_fold_data.c
+)
+
+# commonmark: 名前付き文字参照の表と、規則の層の文字参照の復号・エスケープの解決の共有部品。
+# syntax_entity_data.c は tools/generate_entity_table.py の生成物（コミット済み。ビルドは生成器を実行しない）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_entity_data.c
+    syntax/syntax_entity_decode.c
+)
+
+# commonmark: 規則の層の共有部品 LinkScan（リンクのラベル・宛先・title の走査とラベルの正規化）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_link_scan.c
+)
+
+# commonmark: 規則の層の共有部品 HtmlScan（HTML の構造の走査と HTML ブロックの開始・終了条件）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_html_scan.c
+)
+
+# commonmark: 規則の層の共有部品 BlockUtil（字下げの桁の先読み、指定桁までの空白の読み飛ばし、行の残りの
+# 取り出し）。宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_block_util.c
+)
+
+# commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
+target_sources(amark PRIVATE
+    cmark/cmark_convert.c
+)

@@ -190,3 +190,92 @@ amark_target_warnings(amark_html_hook_test)
 
 naos_add_executable(amark_html_commonmark_test SOURCES html_commonmark_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_html_commonmark_test)
+
+# commonmark
+# 規則（src/syntax/）のテストと、CommonMark 方言プリセット（src/cmark/）のテスト
+naos_add_executable(amark_syntax_rule_test SOURCES syntax_rule_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_rule_test)
+
+naos_add_executable(amark_cmark_dialect_test SOURCES cmark_dialect_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_dialect_test)
+
+# commonmark: 適合テストの土台
+# spec.txt（tests/data/commonmark/spec-0.31.2.txt）の例の抽出器をテスト補助ライブラリへ加え、そのテストを
+# 登録する。spec.txt のパスはコンパイル定義 AMARK_CMARK_SPEC_PATH で渡す
+set(amark_cmark_spec_path "${PROJECT_SOURCE_DIR}/tests/data/commonmark/spec-0.31.2.txt")
+target_sources(amark_test_support PRIVATE support/test_spec_examples.c)
+
+naos_add_executable(amark_test_spec_examples_test SOURCES test_spec_examples_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_test_spec_examples_test)
+target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# 適合テスト。CTest の合格条件は、例の数 652、全例の期待 HTML とのバイト比較（生 HTML と危険な URL を許可した
+# HTML）、全例の 1 バイトずつの供給と一括の解析の同一性、木の文字列の UTF-8 妥当性、処理後の生存ブロック数 0。
+# 手動の報告として `amark_cmark_spec_test --summary [spec.txt のパス]` で節ごとの一致数を出せる（Naos を通さない）
+naos_add_executable(amark_cmark_spec_test SOURCES cmark_spec_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_spec_test)
+target_compile_definitions(amark_cmark_spec_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# commonmark: データと文字のテスト
+# 共有の文字分類（src/base/unicode_class.c）と規則の層の文字の共有部品（src/syntax/syntax_chars.c）は非公開で
+# export しないため、生成物の表とともにテスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて
+# base/unicode_class.h と syntax/syntax_internal.h を include する（これらのソースは公開 API だけを呼ぶ）。
+# 名前付き文字参照の表（src/syntax/syntax_entity_data.c）も同じく直接コンパイルして検査する。
+# 生成物の先頭の記録を読む検査のため、ソースディレクトリをコンパイル定義 AMARK_SOURCE_DIR で渡す
+naos_add_executable(amark_syntax_data_test
+    SOURCES syntax_data_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_chars.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_case_fold_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_data.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_data_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_data_test)
+target_compile_definitions(amark_syntax_data_test PRIVATE AMARK_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+# commonmark: インライン構文の境界のテスト
+# 規則の層の共有部品（文字参照の復号とエスケープの解決 src/syntax/syntax_entity_decode.c と、その依存の文字の
+# 共有部品・共有の文字分類・生成物の表）は非公開で export しないため、テスト実行ファイルへ直接コンパイルし、
+# src/ を include パスに加えて syntax/syntax_internal.h を include する（これらのソースは公開 API だけを呼ぶ）
+naos_add_executable(amark_syntax_inline_test
+    SOURCES syntax_inline_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_chars.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_case_fold_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_decode.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_link_scan.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_html_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_inline_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_inline_test)
+
+# commonmark: ブロック構文の境界のテスト
+# 規則は公開 API（amark_syntax_*_create と amark_dialect_*）で組み立てた方言の解析で確かめる。規則の層の
+# 桁の共有部品（src/syntax/syntax_block_util.c）は非公開で export しないため、テスト実行ファイルへ直接
+# コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する（このソースは公開 API
+# だけを呼ぶ）
+naos_add_executable(amark_syntax_block_test
+    SOURCES syntax_block_test.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_block_util.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_block_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_block_test)
+
+# commonmark: 病的入力のテスト
+# cmark の病的入力の類型ごとに、簡易変換の CPU 時間（1 類型 5 秒以内）と計測アロケータの bytes_peak（入力長の
+# 定数倍）の上限と、規定の HTML を確かめる。実行ファイル全体の上限として CTest の TIMEOUT 300 秒を設ける
+naos_add_executable(amark_cmark_pathological_test
+    SOURCES cmark_pathological_test.c
+    LIBRARIES Amark::amark amark_test_support
+    PROPERTIES TIMEOUT 300)
+amark_target_warnings(amark_cmark_pathological_test)
+
+# commonmark: 失敗注入のテスト
+# 17 の規則の生成、方言プリセットの生成、全構文を含む代表的な文書の解析（一括・断片の供給・簡易パース）、
+# 簡易変換について、確保の n 回目の失敗を成功するまで順に注入し、各回で確保失敗かつ出力先が不変、または成功で
+# あることと、後片付けの後の生存ブロック数 0 を確かめる
+naos_add_executable(amark_cmark_error_test SOURCES cmark_error_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_error_test)

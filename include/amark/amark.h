@@ -36,4 +36,9 @@
 /* html-renderer */
 #include <amark/html.h>
 
+/* commonmark */
+#include <amark/syntax.h>
+#include <amark/cmark.h>
+#include <amark/cmark_html.h>
+
 #endif /* AMARK_AMARK_H */

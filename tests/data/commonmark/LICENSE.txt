@@ -1,0 +1,22 @@
+CommonMark Spec 0.31.2（テストデータ）
+
+対象ファイル: tests/data/commonmark/spec-0.31.2.txt
+題名: CommonMark Spec
+著者: John MacFarlane
+版: 0.31.2（2024-01-28）
+ライセンス: Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）
+  https://creativecommons.org/licenses/by-sa/4.0/
+出典: https://github.com/commonmark/commonmark-spec のタグ 0.31.2
+  （コミット 9103e341a973013013bb1a80e13567007c5cef6f）の spec.txt
+  https://raw.githubusercontent.com/commonmark/commonmark-spec/0.31.2/spec.txt
+SHA-256: 257c41ad946f7a1414a499aca402a1aa8fdac3678532266611348c1cf54f4b80
+大きさ: 205025 バイト
+
+改変: していない。上流のタグ 0.31.2 の spec.txt をバイト単位で同一に保持している（改行の変換や
+行末の空白の除去もしない。.gitattributes と .editorconfig で対象外にしている）。
+https://spec.commonmark.org/0.31.2/spec.txt で配布されているファイルは、先頭の YAML の
+前付け（--- から ... までの 8 行）がないことだけが異なり、それ以降の本文はバイト単位で同一である
+（例の数はどちらも 652）。本リポジトリは前付けを含むタグの版を正本とする。
+
+用途: Amark の CommonMark 適合テストのテストデータとしてだけ同梱する。ライブラリ本体には
+含まれず、インストールもされない。

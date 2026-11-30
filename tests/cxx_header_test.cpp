@@ -232,6 +232,29 @@ NAOS_TEST(calls_public_api)
         amark_html_renderer_destroy(renderer);
         amark_node_destroy(doc);
     }
+
+    /* commonmark: 規則の生成（amark/syntax.h）、プリセットの生成（amark/cmark.h）、簡易変換（amark/cmark_html.h） */
+    {
+        amark_extension_t *ext = nullptr;
+        amark_dialect_t *dialect = nullptr;
+        amark_buffer_t out;
+        static const char input[] = "# a\n\n*b* <i>c</i>";
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_emphasis_create(&ext));
+        NAOS_CHECK_NOT_NULL(ext);
+        amark_extension_destroy(ext);
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+        NAOS_CHECK_UINT_EQ(17u, amark_dialect_get_extension_count(dialect));
+        amark_dialect_destroy(dialect);
+
+        amark_buffer_init(&out);
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_cmark_convert_to_html(input, sizeof(input) - 1, nullptr, nullptr, &out));
+        NAOS_CHECK_TRUE((out.data != nullptr) &&
+                        (std::strcmp(out.data, "<h1>a</h1>\n<p><em>b</em> <!-- raw HTML omitted -->c"
+                                               "<!-- raw HTML omitted --></p>\n") == 0));
+        amark_buffer_deinit(&out);
+    }
 }
 
 /* clang-format off */

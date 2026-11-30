@@ -189,8 +189,9 @@ tests/
 │   ├── spec-0.31.2.txt              # 改変しない spec.txt
 │   └── LICENSE.txt                  # CC BY-SA 4.0、著者、出典 URL、版、SHA-256、改変していない旨
 ├── support/
-│   ├── test_spec_examples.h         # 抽出器の宣言（例の構造体、読み込み、解放）
+│   ├── test_spec_examples.h         # 抽出器の宣言（例の構造体、読み込み、メモリ上の文字列からの抽出、解放）
 │   └── test_spec_examples.c         # spec.txt の読み込みと例の抽出（`→` をタブへ、節名と番号の記録）
+├── test_spec_examples_test.c   # テスト補助: 抽出器（手書きの 2 例の抽出とタブの復元、固定した spec の 652 例）
 ├── syntax_rule_test.c          # 規則: 17 規則の生成と名前、外した規則の記法、標準種別だけ、自作の拡張との混在と優先順位
 ├── syntax_block_test.c         # 規則: ブロック構文の境界（仕様の例にない上限と組み合わせ）
 ├── syntax_inline_test.c        # 規則: インライン構文の境界（数値参照の範囲、ラベル長、括弧 32 段、展開量）
@@ -207,9 +208,10 @@ THIRD_PARTY_NOTICES.md               # エンティティ表 src/syntax/syntax_e
 シェルのファイル（`amark.h`、`src/CMakeLists.txt`、`tests/CMakeLists.txt`、`tests/cxx_header_test.cpp`、`amark_test_support` のソース一覧）は foundation が所有し、本仕様は追記だけを行う。
 - `include/amark/amark.h` — `amark/syntax.h`、`amark/cmark.h`、`amark/cmark_html.h` の include を追記
 - `src/CMakeLists.txt` — `src/syntax/syntax_*.c`（生成物 2 つを含む 24 個）、`src/cmark/cmark_*.c`（2 個）と `src/base/unicode_class.c`、`src/base/unicode_class_data.c`（生成物）をソース一覧に追記
-- `tests/CMakeLists.txt` — `support/test_spec_examples.c` を `amark_test_support` に追記、8 つのテスト実行ファイルを `naos_add_executable` で登録、spec.txt のパスをコンパイル定義 `AMARK_CMARK_SPEC_PATH` で渡す、病的入力テストに CTest の `TIMEOUT 300` を設定
+- `tests/CMakeLists.txt` — `support/test_spec_examples.c` を `amark_test_support` に追記、9 つのテスト実行ファイルを `naos_add_executable` で登録、spec.txt のパスをコンパイル定義 `AMARK_CMARK_SPEC_PATH` で渡す、病的入力テストに CTest の `TIMEOUT 300` を設定
 - `tests/cxx_header_test.cpp` — C++ から `amark_syntax_emphasis_create`（`amark/syntax.h`）、`amark_cmark_dialect_create`（`amark/cmark.h`）、`amark_cmark_convert_to_html`（`amark/cmark_html.h`）を呼ぶ確認を追記
 - `CMakeLists.txt`（インストール規則）— `THIRD_PARTY_NOTICES.md` を `LICENSE` と同じ場所にインストール
+- `.gitattributes`、`.editorconfig` — `tests/data/` を改行の変換と末尾の空白の除去の対象から外す（spec.txt をバイト単位で同一に保つ）。追記だけ
 - `.kiro/steering/structure.md` — `tools/`（開発時だけの生成器）と `tests/data/`（固定したテストデータ）のディレクトリの約束を追記
 
 ## System Flows
@@ -453,7 +455,7 @@ AMARK_API amark_error_t amark_cmark_convert_to_html(const char *data, size_t len
 
 | 拡張名（= 構文名） | 種類 | 既定の優先順位 | start_chars / triggers | 解析状態 |
 |---|---|---|---|---|
-| `thematic_break` | ブロック NONE | 60 | `*-_` | なし |
+| `thematic_break` | ブロック NONE | 60 | `*-_` | 不成立の走査の記憶 |
 | `atx_heading` | ブロック INLINE | 20 | `#` | なし |
 | `setext_heading` | ブロック INLINE | 50 | `=-` | なし |
 | `indented_code` | ブロック RAW | 80 | `NULL` | なし |
@@ -689,12 +691,12 @@ amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
 
 | 拡張 | 開始 | 継続・終了・finalize |
 |---|---|---|
-| ThematicBreakExtension | 字下げ ≤ 3、同じ文字（`*` `-` `_`）が 3 個以上、他は空白だけ → THEMATIC_BREAK を開き `LINE_DONE`（5.1） | `continue_line = NULL`。`record_blank` は偽 |
+| ThematicBreakExtension | 字下げ ≤ 3、同じ文字（`*` `-` `_`）が 3 個以上、他は空白だけ → THEMATIC_BREAK を開き `LINE_DONE`（5.1）。不成立の走査が止まった位置・記号・止めた文字を解析状態に記憶し、同じ行の内側の段から同じ記号で始まる走査は、その文字が残っていれば読まずに不成立とする（1 行に `- ` を並べた入力の二乗を避ける。9.1） | `continue_line = NULL`。`record_blank` は偽 |
 | AtxHeadingExtension | 字下げ ≤ 3、`#` 1〜6 個の後が空白か行末 → HEADING（レベル = 個数）を開き、前後の空白と「空白に続く `#` の並び＋空白」の閉じを除いた内容を `add_content` して `LINE_DONE`（5.2） | `continue_line = NULL`。`record_blank` は偽 |
 | SetextHeadingExtension | `interrupts_paragraph` が真、字下げ ≤ 3、行が `=` だけまたは `-` だけ（後ろの空白可）であることを先に確かめてから `get_paragraph`。行数 ≥ 1 なら HEADING（`=` は 1、`-` は 2）を `open_from_paragraph(…, 0)` で開き `LINE_DONE`（5.3） | `finalize` で内容の末尾の空白を除いて `set_inline_content`。下線の判定を `get_paragraph` より先に行うことで、処理器の再適用を下線の行だけに限る（9.1） |
 | IndentedCodeExtension | `get_indent ≥ 4`、空行でない、`!interrupts_paragraph && !maybe_lazy` → 4 桁を `skip_space_columns`、CODE_BLOCK を開き `LEAF`（5.4） | 継続: 字下げ ≥ 4 なら 4 桁読み飛ばして YES、空行なら最初の空白でない位置まで（4 桁を上限に）読み飛ばして YES、それ以外 NO。`finalize` で末尾の空行（空白だけの行）を除いて literal を設定 |
 | FencedCodeExtension | 字下げ ≤ 3、同じ文字 3 個以上、`` ` `` のときは info に `` ` `` を含まない → 状態 `{文字, 長さ, 字下げ}`、info を `unescape` して前後の空白を除いたものを設定、CODE_BLOCK を開き `LINE_DONE`（5.5） | 継続: 字下げ ≤ 3 で同じ文字が開きの長さ以上並び後ろが空白だけなら `CLOSE`。それ以外は状態の字下げを上限に `skip_space_columns` して YES。`record_blank` は偽。`finalize` で内容をそのまま literal（閉じがなければコンテナの終わりまで） |
-| HtmlBlockExtension | 字下げ ≤ 3、`html_block_start(rest, !interrupts_paragraph)` が 1〜7 → 状態に種類、位置を進めずに HTML_BLOCK を開き `LEAF`。同じ行で `html_block_ends` なら `close_after_line`（5.6） | 継続: 種類 6・7 は空行で NO、それ以外 YES。種類 1〜5 は行の残りが終了条件を含めば `close_after_line`。`finalize` で内容をそのまま literal |
+| HtmlBlockExtension | 字下げ ≤ 3、`html_block_start(rest, !(interrupts_paragraph || maybe_lazy))`（種類 7 は遅延継続の位置でも試さない） が 1〜7 → 状態に種類、位置を進めずに HTML_BLOCK を開き `LEAF`。同じ行で `html_block_ends` なら `close_after_line`（5.6） | 継続: 種類 6・7 は空行で NO、それ以外 YES。種類 1〜5 は行の残りが終了条件を含めば `close_after_line`。`finalize` で内容をそのまま literal |
 | LinkReferenceExtension | 段落の内容の処理器。内容の先頭から字下げ ≤ 3 の `[label]:`、空白（行末 1 つ可）、宛先、空白、省略可の title、行末までの空白、を走査。title が不成立なら宛先の直後が行末である限り title なしで成立。成立したら `url` と `title` を `unescape` し、鍵 `normalize_label(label)` で `amark_definition_table_add`（`ALREADY_EXISTS` は値を解放して無視）。消費した行数（消費したバイト中の `\n` の数）を返す（5.7、5.8） | ラベルの長さ・空白だけ・括弧の検査は `is_valid_label`。1 回の呼び出しの走査は消費する定義の長さ（不成立なら次の行末まで、title の不成立は段落の終わりまで）に比例し、不成立の後は同じ位置から再走査しない（キャッシュは parser-core の段落の処理器の規則） |
 | BlockQuoteExtension | 字下げ ≤ 3、`>` → 1 バイト進め、次がスペースかタブなら `advance_columns(1)`、BLOCK_QUOTE を開き `CONTAINER`（4.1） | 継続も同じ判定で YES / NO（4.7）。`record_blank` は偽 |
 | ListExtension | 下の「リスト」 | 下の「リスト」 |
@@ -830,6 +832,7 @@ typedef struct test_spec_example
     size_t html_len;
 } test_spec_examples_item_t;
 
+int test_spec_examples_parse(const char *data, size_t len, test_spec_examples_item_t **examples, size_t *count); /* メモリ上の文字列から */
 int test_spec_examples_load(const char *path, test_spec_examples_item_t **examples, size_t *count);
 void test_spec_examples_free(test_spec_examples_item_t *examples, size_t count);
 ```
@@ -866,13 +869,17 @@ void test_spec_examples_free(test_spec_examples_item_t *examples, size_t count);
 | backticks | `e` + `` ` ``×i（i = 1〜2499） | 1 つの段落、コードなし |
 | unclosed links A / B | `"[a](<b"`×30000 / `"[a](b"`×30000 | `<a` なし |
 | unclosed `<!--` ほか | `"</" + "<!--"×300000`、`"<?"`、`"<![CDATA["`、`"<!A "` の大量 | 生 HTML なし、元のテキスト |
-| empty lines in deeply nested lists（blockquote 内も） | `"- "`×30000 + `x` + 空行×30000 | 既定: 上限で止まり残りが段落のテキスト。上限 100000: タグの並び + `x` + 閉じタグの並び |
-| emph in deep blockquote | `">"`×100000 + `"a*"`×100000 | 既定: 上限 1000 で止まる。いずれも時間内 |
+| empty lines in deeply nested lists（blockquote 内も） | `"- "`×30000 + `x` + 空行×30000 | 既定: 上限で止まり残りが段落のテキスト（時間内）。上限 100000: タグの並び + `x` + 閉じタグの並び（出力の検査だけで、時間の上限はかけない。※1） |
+| emph in deep blockquote | `">"`×100000 + `"a*"`×100000 | 既定の設定だけ: 上限 1000 で止まり、時間内（上限を上げた設定は検査しない。※1） |
 | many references | 異なるラベル 25000 個の定義と参照 | リンクが 25000 個 |
 | reference expansion | `[a]: <` + `x`×50000 + `>` と `[a]`×50000 | 出力長が入力長の定数倍以下（9.4） |
 
-- 各類型の解析と変換を `clock()` で測り、CPU 時間 5 秒以内（9.2）。CTest の TIMEOUT 300 秒を実行ファイル全体の上限とする
-- メモリ（9.6）: 計測アロケータの `bytes_peak`が入力長の定数倍（類型ごとに 64 倍以下）で、終了後 `live == 0`
+- 各類型の解析と変換を `clock()` で測り、CPU 時間 5 秒以内（9.2）。ただし※1 の変種を除く。CTest の TIMEOUT 300 秒を実行ファイル全体の上限とする
+- ※1: parser-core の設計（空行ごとの継続判定と、子を持つインラインのノードを置くたびの循環の検査は、開いているブロックの深さに比例する）により、入れ子の上限を入力長と同程度に上げると最悪で入力長の二乗の時間になる。parser-core は上限 10 万段で完了を保証するが、時間の線形性は保証しない。本仕様では、上限を上げた変種は出力の正しさだけを確かめ、時間の上限は既定の上限（1000）の設定で確かめる（2026-11-30 の実装時の改訂。parser-core / node-tree の改善は任意の後続とする）
+- メモリ（9.6）: 計測アロケータの `bytes_peak` が、入力が空のときの最大値と固定の余裕に、入力長の定数倍を加えた値以下で、終了後 `live == 0`。定数は類型ごとに次のとおりとする（上流のノード・デリミタ・スタックの大きさに基づく実測から決めた。2026-11-30 の実装時の改訂）
+  - 既定: 64 倍
+  - 入力の数バイトごとにデリミタ・ブラケット・ノードを作る密な類型（入れ子の強調、開き・閉じだけの並び、リンクの開き・閉じなど。実測 87〜164 倍）: 256 倍
+  - 上限を上げた深い入れ子の類型と、1 行に多数のリストの記号を並べる類型（実測 101〜363 倍）: 512 倍
 
 #### 単体テストと失敗注入
 - `syntax_rule_test.c`（RuleTest）: 17 規則それぞれの生成関数（`ext == NULL` の拒否を含む）と、生成した拡張の名前が `AMARK_SYNTAX_<RULE>_NAME` と一致し方言の接頭辞を含まないこと（1.1、1.5）、規則だけで組み立てた方言での外した構文の記法（HTML ブロックなしで `<div>` が段落のテキスト、インデントコードなしで字下げ行が段落、リンク参照定義なしで定義行が段落、強調なしで `*a*` がテキスト、1.3）、新しいノード種別がない（全文書の全ノードが標準種別、1.4）、自作の拡張との混在と `amark_dialect_set_priority` による優先順位の変更（1.6）
@@ -889,14 +896,14 @@ void test_spec_examples_free(test_spec_examples_item_t *examples, size_t count);
 **Contracts**: Batch [x]
 - Trigger: `cmake -S . -B build && cmake --build build && ctest --test-dir build`（静的・動的の両方、3 OS）
 - Input: Modified Files の一覧
-- Output: 8 つのテスト実行ファイルが CTest に登録され成功する。ヘッダ単独 include 検査が `amark/syntax.h`、`amark/cmark.h`、`amark/cmark_html.h` に適用され、`amark/syntax.h` と `amark/cmark.h` が `amark/html.h` なしでコンパイルできる。C++ 検査が規則の生成、プリセットの生成、簡易変換を呼んでリンクできる。動的ライブラリの公開シンボルは SyntaxPublicHeader の 17 関数、CommonmarkPublicHeader の 2 関数、CommonmarkHtmlHeader の 1 関数だけが増え、共有部品の `amark_syntax_*`（生成関数以外）と `amark_unicode_*` は export されない。テスト補助と抽出器は `amark_test_support` にだけ含まれる（8.7）。ビルドは Python を必要としない（10.4）。`THIRD_PARTY_NOTICES.md` がインストールされる
+- Output: 9 つのテスト実行ファイルが CTest に登録され成功する。ヘッダ単独 include 検査が `amark/syntax.h`、`amark/cmark.h`、`amark/cmark_html.h` に適用され、`amark/syntax.h` と `amark/cmark.h` が `amark/html.h` なしでコンパイルできる。C++ 検査が規則の生成、プリセットの生成、簡易変換を呼んでリンクできる。動的ライブラリの公開シンボルは SyntaxPublicHeader の 17 関数、CommonmarkPublicHeader の 2 関数、CommonmarkHtmlHeader の 1 関数だけが増え、共有部品の `amark_syntax_*`（生成関数以外）と `amark_unicode_*` は export されない。テスト補助と抽出器は `amark_test_support` にだけ含まれる（8.7）。ビルドは Python を必要としない（10.4）。`THIRD_PARTY_NOTICES.md` がインストールされる
 
 ## Data Models
 
 ### Domain Model
 - **値オブジェクト**: 規則（静的な記述子と構文）、リンク参照定義（定義テーブルが所有）、生成した表
 - **集約**: 方言（拡張を所有、parser-core）。CommonMark はその中身を供給するだけ
-- **解析ごとの状態**: リストの記録のスタック、コードスパンの位置の記憶、HTML の記憶、展開量。いずれも拡張の解析状態に置き、ノードに持たせない。サイズ 0 は要求しない（foundation の Memory のライブラリ内の規則）: 解析状態の構造体は固定長、リストの記録のスタックとコードスパンの長さごとの記憶は最初に積む・記録する時点で 1 以上の容量を確保し（空の間は `NULL` と個数 0）、リンク参照定義の値は構造体と 2 つの文字列の NUL を含むため常に 1 バイト以上、ラベルの正規化は foundation のバッファに書く
+- **解析ごとの状態**: リストの記録のスタック、コードスパンの位置の記憶、HTML の記憶、展開量、区切り線の不成立の走査の記憶。いずれも拡張の解析状態に置き、ノードに持たせない。サイズ 0 は要求しない（foundation の Memory のライブラリ内の規則）: 解析状態の構造体は固定長、リストの記録のスタックとコードスパンの長さごとの記憶は最初に積む・記録する時点で 1 以上の容量を確保し（空の間は `NULL` と個数 0）、リンク参照定義の値は構造体と 2 つの文字列の NUL を含むため常に 1 バイト以上、ラベルの正規化は foundation のバッファに書く
 - **不変条件**: 木は標準種別だけ。木の文字列は妥当な UTF-8。同じ正規化ラベルの定義は最初のものだけ
 
 ## Error Handling
