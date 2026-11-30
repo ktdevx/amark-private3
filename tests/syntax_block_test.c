@@ -24,6 +24,13 @@
  *   区切り線より優先されること、段落がない `===` が段落のテキストになること、遅延継続の位置（引用の中の
  *   段落の後の `>` のない行）の `---` が区切り線になること、段落の内容の処理器が段落を消費し尽くしたときは
  *   見出しにならず、一部を消費したときは残りの行が見出しになること（処理器はテストの "~" の行を消費する）
+ * - インデントコード（要件 5.4）: 4 桁の除去（タブを含む字下げ、タブの部分消費、`>` の直後のタブの部分消費が
+ *   内容の先頭の空白として現れること）、段落の直後と遅延継続の位置の字下げ行が段落の続きになること、
+ *   内部の空行（4 桁を超える空白を残す）と末尾の空行の除去、字下げ 3 以下の行で終わること
+ * - フェンスコード（要件 5.5）: `` ` `` と `~`、2 個以下の不成立、閉じフェンスの長さ・文字・字下げ・後ろの
+ *   空白と文字の規則、開きの字下げ分の除去、info の前後の空白の除去・エスケープと文字参照の解決、
+ *   `` ` `` のフェンスの info の `` ` `` の禁止（`~` のフェンスでは許す）、段落の中断、空行を記録しないこと、
+ *   閉じのないフェンスが文書やブロック引用の終わりまで続くこと
  */
 #include "syntax/syntax_internal.h"
 
@@ -95,6 +102,15 @@ static amark_dialect_t *test_setext_dialect(void)
 {
     static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create,
                                                     amark_syntax_thematic_break_create};
+
+    return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* ブロック引用、インデントコード、フェンスコードの規則だけの方言 */
+static amark_dialect_t *test_code_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_indented_code_create,
+                                                    amark_syntax_fenced_code_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -732,6 +748,244 @@ NAOS_TEST(setext_heading_takes_lines_left_by_paragraph_processor)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- インデントコード（5.4） ---- */
+
+NAOS_TEST(indented_code_strips_four_columns)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    test_expect(dialect, LIT("    a\n      b\n     c"), "(document (code_block \"a\\n  b\\n c\\n\"))");
+
+    /* 内容の中の記法は解釈しない */
+    test_expect(dialect, LIT("    > a\n    ```"), "(document (code_block \"> a\\n```\\n\"))");
+
+    /* 字下げ 3 以下の行で終わる */
+    test_expect(dialect, LIT("    foo\nbar"), "(document (code_block \"foo\\n\") (paragraph (text \"bar\")))");
+
+    /* 空白だけの行では始まらない */
+    test_expect(dialect, LIT("      \n    foo"), "(document (code_block \"foo\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(indented_code_indent_with_tabs)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* タブ 1 個は 4 桁。内容のタブはそのまま残る */
+    test_expect(dialect, LIT("\tfoo\tbaz\t\tbim"), "(document (code_block \"foo\\tbaz\\t\\tbim\\n\"))");
+
+    /* 2 個のスペースとタブで 4 桁 */
+    test_expect(dialect, LIT("  \tfoo\tbaz\t\tbim"), "(document (code_block \"foo\\tbaz\\t\\tbim\\n\"))");
+
+    /* 2 個目のタブは内容に残る */
+    test_expect(dialect, LIT("\t\tfoo"), "(document (code_block \"\\tfoo\\n\"))");
+
+    /* スペース 1 個とタブ（桁 0〜4）の後のスペースは内容に残り、3 個のスペースとタブでは部分消費が残らない */
+    test_expect(dialect, LIT(" \t  a"), "(document (code_block \"  a\\n\"))");
+    test_expect(dialect, LIT("   \ta"), "(document (code_block \"a\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(indented_code_partial_tab_after_block_quote_marker)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /*
+     * 仕様の例 6: `>` の後のタブは 1 桁だけ引用の記号として消費され、残りの 2 桁と 2 個目のタブ（4 桁）の
+     * 計 6 桁のうち 4 桁が字下げとして除かれ、残りの 2 桁がコードの内容の先頭のスペースになる
+     */
+    test_expect(dialect, LIT(">\t\tfoo"), "(document (block_quote (code_block \"  foo\\n\")))");
+
+    /* 引用の中で続く行も同じ */
+    test_expect(dialect, LIT(">\t\tfoo\n>\t\tbar"), "(document (block_quote (code_block \"  foo\\n  bar\\n\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(indented_code_does_not_interrupt_paragraph)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 段落の直後の字下げ行は段落の続き */
+    test_expect(dialect, LIT("Foo\n    bar"), "(document (paragraph (text \"Foo\\nbar\")))");
+
+    /* 遅延継続の位置（`>` のない行）の字下げ行も段落の続き */
+    test_expect(dialect, LIT("> foo\n    bar"), "(document (block_quote (paragraph (text \"foo\\nbar\"))))");
+
+    /* 空行の後なら始まる */
+    test_expect(dialect, LIT("Foo\n\n    bar"), "(document (paragraph (text \"Foo\")) (code_block \"bar\\n\"))");
+
+    /* 引用が閉じた後（遅延継続の候補でない位置）なら始まる */
+    test_expect(dialect, LIT(">     a\n    b"), "(document (block_quote (code_block \"a\\n\")) (code_block \"b\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(indented_code_keeps_inner_blank_lines)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 仕様の例 111: 字下げ 3 以下の空行は空の行になる */
+    test_expect(dialect, LIT("    chunk1\n\n    chunk2\n  \n \n \n    chunk3"),
+                "(document (code_block \"chunk1\\n\\nchunk2\\n\\n\\n\\nchunk3\\n\"))");
+
+    /* 仕様の例 112: 4 桁を超える空白は空行でも内容に残る */
+    test_expect(dialect, LIT("    chunk1\n      \n      chunk2"),
+                "(document (code_block \"chunk1\\n  \\n  chunk2\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(indented_code_strips_trailing_blank_lines)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 4 桁を超える空白だけの行を含めて、末尾の空行は除く */
+    test_expect(dialect, LIT("    foo\n    \n      \n\n"), "(document (code_block \"foo\\n\"))");
+    test_expect(dialect, LIT("    foo\n\n\nbar"), "(document (code_block \"foo\\n\") (paragraph (text \"bar\")))");
+
+    /* 内容の行の末尾の空白は残る */
+    test_expect(dialect, LIT("    foo  \n\t\n"), "(document (code_block \"foo  \\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+/* ---- フェンスコード（5.5） ---- */
+
+NAOS_TEST(fenced_code_backtick_and_tilde)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    test_expect(dialect, LIT("```\n<\n >\n```"), "(document (code_block \"<\\n >\\n\"))");
+    test_expect(dialect, LIT("~~~\n<\n >\n~~~"), "(document (code_block \"<\\n >\\n\"))");
+
+    /* 空のフェンスコード */
+    test_expect(dialect, LIT("```\n```"), "(document (code_block \"\"))");
+
+    /* 2 個以下はフェンスでない */
+    test_expect(dialect, LIT("``\nfoo\n``"), "(document (paragraph (text \"``\\nfoo\\n``\")))");
+
+    /* 字下げ 4 はフェンスでない（インデントコードになる） */
+    test_expect(dialect, LIT("    ```\n    aaa\n    ```"), "(document (code_block \"```\\naaa\\n```\\n\"))");
+
+    /* 閉じの後の行は次のブロック */
+    test_expect(dialect, LIT("~~~\na\n~~~\nb"), "(document (code_block \"a\\n\") (paragraph (text \"b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_closing_fence_rules)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 開きより短い閉じは内容、長い閉じは閉じ */
+    test_expect(dialect, LIT("````\naaa\n```\n``````"), "(document (code_block \"aaa\\n```\\n\"))");
+    test_expect(dialect, LIT("~~~~\naaa\n~~~\n~~~~~~~\nb"),
+                "(document (code_block \"aaa\\n~~~\\n\") (paragraph (text \"b\")))");
+
+    /* 文字の異なるフェンスは閉じない */
+    test_expect(dialect, LIT("```\naaa\n~~~\n```"), "(document (code_block \"aaa\\n~~~\\n\"))");
+    test_expect(dialect, LIT("~~~\naaa\n```\n~~~"), "(document (code_block \"aaa\\n```\\n\"))");
+
+    /* 閉じの後ろはスペースとタブだけ。他の文字が続けば内容 */
+    test_expect(dialect, LIT("```\naaa\n```  \t\nb"), "(document (code_block \"aaa\\n\") (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("```\naaa\n``` aaa\n```"), "(document (code_block \"aaa\\n``` aaa\\n\"))");
+
+    /* 閉じの字下げは 3 以下（開きの字下げに関係しない）。4 なら内容 */
+    test_expect(dialect, LIT("```\naaa\n   ```\nb"), "(document (code_block \"aaa\\n\") (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("   ```\naaa\n  ```"), "(document (code_block \"aaa\\n\"))");
+    test_expect(dialect, LIT("```\naaa\n    ```"), "(document (code_block \"aaa\\n    ```\\n\"))");
+
+    /* 閉じの並びの中の空白は閉じにならない */
+    test_expect(dialect, LIT("```\naaa\n``` ``"), "(document (code_block \"aaa\\n``` ``\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_strips_opening_indent)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 開きの字下げの分だけ（多くても）除き、少ない行は持つ空白だけを除く */
+    test_expect(dialect, LIT(" ```\n aaa\naaa\n```"), "(document (code_block \"aaa\\naaa\\n\"))");
+    test_expect(dialect, LIT("  ```\naaa\n  aaa\naaa\n  ```"), "(document (code_block \"aaa\\naaa\\naaa\\n\"))");
+    test_expect(dialect, LIT("   ```\n   aaa\n    aaa\n  aaa\n   ```"),
+                "(document (code_block \"aaa\\n aaa\\naaa\\n\"))");
+
+    /* 字下げのタブは桁で数えて部分的に消費される */
+    test_expect(dialect, LIT("  ```\n\taaa\n```"), "(document (code_block \"  aaa\\n\"))");
+
+    /* 開きの字下げがなければ内容のタブは残る */
+    test_expect(dialect, LIT("```\n\tfoo\n```"), "(document (code_block \"\\tfoo\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_info_string)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 前後の空白を除く */
+    test_expect(dialect, LIT("```ruby\ndef\n```"), "(document (code_block info=\"ruby\" \"def\\n\"))");
+    test_expect(dialect, LIT("~~~~    ruby startline=3 $%@#$  \t\ndef\n~~~~"),
+                "(document (code_block info=\"ruby startline=3 $%@#$\" \"def\\n\"))");
+
+    /* エスケープと文字参照を解決する */
+    test_expect(dialect, LIT("``` f&ouml;&ouml; \\*\\a &#65; &amp;\nx\n```"),
+                "(document (code_block info=\"f\xC3\xB6\xC3\xB6 *\\\\a A &\" \"x\\n\"))");
+    test_expect(dialect, LIT("~~~ \\`a\\` &bogus;\n~~~"), "(document (code_block info=\"`a` &bogus;\" \"\"))");
+
+    /* `` ` `` のフェンスの info は `` ` `` を含まない（フェンスにならない）。`~` のフェンスでは含めてよい */
+    test_expect(dialect, LIT("``` aa ```\nfoo"), "(document (paragraph (text \"``` aa ```\\nfoo\")))");
+    test_expect(dialect, LIT("```a`b\nfoo"), "(document (paragraph (text \"```a`b\\nfoo\")))");
+    test_expect(dialect, LIT("~~~ aa ``` ~~~\nfoo\n~~~"), "(document (code_block info=\"aa ``` ~~~\" \"foo\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_interrupts_paragraph)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    test_expect(dialect, LIT("foo\n```\nbar\n```\nbaz"),
+                "(document (paragraph (text \"foo\")) (code_block \"bar\\n\") (paragraph (text \"baz\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_keeps_blank_lines_and_runs_to_end_without_closing)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 内容の空行（空白を含む）はそのまま。閉じがなければ文書の終わりまで */
+    test_expect(dialect, LIT("```\n\n  \naaa"), "(document (code_block \"\\n  \\naaa\\n\"))");
+    test_expect(dialect, LIT("```"), "(document (code_block \"\"))");
+    test_expect(dialect, LIT("`````\n\n```\naaa"), "(document (code_block \"\\n```\\naaa\\n\"))");
+
+    /* 末尾の空行も除かない */
+    test_expect(dialect, LIT("```\naaa\n\n\n```"), "(document (code_block \"aaa\\n\\n\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_unclosed_in_block_quote)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+
+    /* 閉じのないフェンスは引用の終わり（`>` のない行）で閉じる。フェンスは遅延継続を受け付けない */
+    test_expect(dialect, LIT("> ```\n> aaa\n\nbbb"),
+                "(document (block_quote (code_block \"aaa\\n\")) (paragraph (text \"bbb\")))");
+    test_expect(dialect, LIT("> ```\naaa"), "(document (block_quote (code_block \"\")) (paragraph (text \"aaa\")))");
+    test_expect(dialect, LIT("> ```\n>  a\n> ```\n```"),
+                "(document (block_quote (code_block \" a\\n\")) (code_block \"\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(fenced_code_does_not_record_blank_lines)
+{
+    amark_dialect_t *dialect = test_code_dialect();
+    const amark_block_syntax_t *list[2];
+
+    list[0] = test_syntax_block(TEST_BLOCK_ITEM);
+    list[1] = test_syntax_block(TEST_BLOCK_LIST);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_extension(dialect, "user_list", list, 2));
+
+    /* 項目の最後の子のフェンスが空行で終わっても（閉じのないまま項目が閉じても）、空行を記録しないため tight */
+    test_expect(dialect, LIT("- ```\n  a\n\n- b"),
+                "(document (list bullet tight (item (code_block \"a\\n\\n\")) (item (paragraph (text \"b\")))))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -763,7 +1017,21 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(setext_heading_takes_precedence_over_thematic_break),
     NAOS_ADD_TEST(setext_heading_without_paragraph_is_text),
     NAOS_ADD_TEST(setext_heading_underline_at_lazy_position_is_thematic_break),
-    NAOS_ADD_TEST(setext_heading_takes_lines_left_by_paragraph_processor)
+    NAOS_ADD_TEST(setext_heading_takes_lines_left_by_paragraph_processor),
+    NAOS_ADD_TEST(indented_code_strips_four_columns),
+    NAOS_ADD_TEST(indented_code_indent_with_tabs),
+    NAOS_ADD_TEST(indented_code_partial_tab_after_block_quote_marker),
+    NAOS_ADD_TEST(indented_code_does_not_interrupt_paragraph),
+    NAOS_ADD_TEST(indented_code_keeps_inner_blank_lines),
+    NAOS_ADD_TEST(indented_code_strips_trailing_blank_lines),
+    NAOS_ADD_TEST(fenced_code_backtick_and_tilde),
+    NAOS_ADD_TEST(fenced_code_closing_fence_rules),
+    NAOS_ADD_TEST(fenced_code_strips_opening_indent),
+    NAOS_ADD_TEST(fenced_code_info_string),
+    NAOS_ADD_TEST(fenced_code_interrupts_paragraph),
+    NAOS_ADD_TEST(fenced_code_keeps_blank_lines_and_runs_to_end_without_closing),
+    NAOS_ADD_TEST(fenced_code_unclosed_in_block_quote),
+    NAOS_ADD_TEST(fenced_code_does_not_record_blank_lines)
 )
 
 NAOS_MAIN(
