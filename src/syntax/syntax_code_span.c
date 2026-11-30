@@ -191,6 +191,8 @@ static amark_error_t code_span_append(amark_inline_context_t *ctx, amark_slice_t
     size_t i;
     amark_error_t err;
 
+    text.data = NULL; /* MSVC の C4701（未初期化の可能性）を避ける。使うのは err == AMARK_OK で代入した後だけ */
+    text.len = 0;
     amark_buffer_init(&literal);
     err = amark_buffer_reserve(&literal, raw.len);
 
