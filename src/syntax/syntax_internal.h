@@ -130,4 +130,53 @@ amark_error_t amark_syntax_decode_entity(amark_slice_t text, size_t offset, amar
  */
 amark_error_t amark_syntax_unescape(amark_slice_t text, amark_buffer_t *out);
 
+/* ---- リンクの走査（LinkScan、src/syntax/syntax_link_scan.c） ----
+ * リンク参照定義とインラインリンクで共有する。エスケープは `\` と続く ASCII 句読点の 2 バイトとして読み飛ばす。
+ * 行末は LF、CR、CR LF。空白はスペース、タブ、行末。
+ */
+
+/*
+ * text の位置 offset が '[' のとき、エスケープされない最初の ']' までのバイト数（両方の括弧を含む）を返す。
+ * 内容がエスケープされない '[' を含む、閉じの ']' がない、または内容が AMARK_SYNTAX_MAX_LABEL_LENGTH 文字を
+ * 超える（その時点で走査を打ち切る、要件 5.8、9.1）なら 0。offset が '[' でないか text.len 以上でも 0。
+ * 空白だけの内容は不成立にしない（amark_syntax_is_valid_label で判定する）
+ */
+size_t amark_syntax_scan_link_label(amark_slice_t text, size_t offset);
+
+/*
+ * label（括弧を除くラベルの内容）が、AMARK_SYNTAX_MAX_LABEL_LENGTH 文字以下で、空白でない文字を含み、
+ * エスケープされない角括弧を含まないなら真（要件 5.8）。ショートカット・省略の参照でリンクテキストを
+ * ラベルとして使う場合にも使う
+ */
+bool amark_syntax_is_valid_label(amark_slice_t label);
+
+/*
+ * label（括弧を除くラベルの内容、妥当な UTF-8）を正規化して out に追記する: 各文字を大文字小文字の
+ * 畳み込み（状態 C と F）で置き換え、前後の空白を除き、連続する空白を 1 個のスペースにする（要件 7.7）。
+ * エスケープは解決しない。1 回の走査で、出力は入力の高々 3 倍のコードポイント。引数が不正なら
+ * AMARK_ERROR_INVALID_ARGUMENT、追記に失敗すればそのエラーを返し、どちらでも out を呼び出し前の長さに戻す
+ */
+amark_error_t amark_syntax_normalize_label(amark_slice_t label, amark_buffer_t *out);
+
+/*
+ * text の位置 offset から始まるリンクの宛先を走査する。`<` で始まれば山括弧の形（行末とエスケープされない
+ * `<` を含まず、エスケープされない `>` で閉じる。空でもよい）、そうでなければ括弧の釣り合う形（空でなく、
+ * ASCII の制御文字とスペースを含まず、エスケープされない括弧が釣り合い、入れ子が AMARK_SYNTAX_MAX_PAREN_DEPTH
+ * 段以下。釣り合わない `)`、スペース、制御文字、内容の末尾の手前で終わる）。成立すれば真を返し、*end に
+ * 宛先の直後の位置、*raw に生の範囲（山括弧の形では括弧を除く。エスケープは未解決）、*bracketed に山括弧の
+ * 形かを書く。不成立なら偽を返し、出力引数を変えない（要件 9.5）。offset が text.len 以上、または出力引数が
+ * NULL なら偽
+ */
+bool amark_syntax_scan_link_destination(amark_slice_t text, size_t offset, size_t *end, amark_slice_t *raw,
+                                        bool *bracketed);
+
+/*
+ * text の位置 offset から始まるリンクの title（`"..."`、`'...'`、`(...)`）を走査する。閉じと同じ文字
+ * （`(...)` では `(` と `)`）はエスケープされたものだけを含められる。行末を含んでよいが空行（行末の後に
+ * スペースとタブだけが続いて行末）を含まない。成立すれば真を返し、*end に閉じの直後の位置、*raw に引用を
+ * 除く生の内容（エスケープは未解決）を書く。不成立なら偽を返し、出力引数を変えない。offset が text.len 以上、
+ * または出力引数が NULL なら偽
+ */
+bool amark_syntax_scan_link_title(amark_slice_t text, size_t offset, size_t *end, amark_slice_t *raw);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */

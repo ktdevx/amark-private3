@@ -127,3 +127,9 @@ target_sources(amark PRIVATE
     syntax/syntax_entity_data.c
     syntax/syntax_entity_decode.c
 )
+
+# commonmark: 規則の層の共有部品 LinkScan（リンクのラベル・宛先・title の走査とラベルの正規化）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_link_scan.c
+)

@@ -4,9 +4,10 @@
  */
 
 /*
- * 規則の層のインライン構文の境界のテスト。規則の層の共有部品（src/syntax/syntax_entity_decode.c と、その依存の
- * src/syntax/syntax_chars.c、src/base/unicode_class.c、生成物の表）をこの実行ファイルへ直接コンパイルし、
- * src/ を include パスに加えて非公開ヘッダを include する（これらのソースは公開 API だけを呼ぶ）。確かめること:
+ * 規則の層のインライン構文の境界のテスト。規則の層の共有部品（src/syntax/syntax_entity_decode.c、
+ * src/syntax/syntax_link_scan.c と、その依存の src/syntax/syntax_chars.c、src/base/unicode_class.c、生成物の表）
+ * をこの実行ファイルへ直接コンパイルし、src/ を include パスに加えて非公開ヘッダを include する（これらの
+ * ソースは公開 API だけを呼ぶ）。確かめること:
  * - 名前付き文字参照の照合（`amp`、2 コードポイントの `ngE`、最長の名前）と、`;` なし・未知の名前・大文字小文字の
  *   違いの不成立（要件 6.2、6.3）
  * - 数値参照の範囲: `&#0;`、`&#xD800;`、`&#x110000;` は U+FFFD、10 進 7 桁は成立して 8 桁は不成立、16 進 6 桁は
@@ -15,6 +16,9 @@
  * - エスケープと文字参照の解決（宛先・title・info 文字列に使う）
  * - 出力がすべて妥当な UTF-8（要件 11.4）
  * - 追記の確保に失敗したときにエラーを返し、確保した領域が残らない
+ * - リンクの走査（src/syntax/syntax_link_scan.c）: 999 / 1000 文字のラベル（文字で数える）、エスケープされた
+ *   括弧とされない括弧、空白だけのラベル、正規化（空白の畳み込みと大文字小文字の畳み込み、`ẞ` と `SS` の一致、
+ *   失敗時に出力を戻す）、宛先の 2 つの形と括弧 32 / 33 段、title の 3 種類の引用と行末・空行（要件 5.8、7.7、9.5）
  */
 #include "syntax/syntax_internal.h"
 
@@ -397,6 +401,435 @@ NAOS_TEST(allocation_failure)
     test_allocator_uninstall();
 }
 
+/* ---- リンクの走査（LinkScan） ---- */
+
+/* 内容が unit（NUL 終端）を count 回並べたものになるラベル（open と close で囲む）を out に作る */
+static void test_build_repeat(amark_buffer_t *out, const char *open, const char *unit, size_t count, const char *close)
+{
+    size_t i;
+
+    amark_buffer_init(out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(out, open));
+    for (i = 0; i < count; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(out, unit));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(out, close));
+}
+
+/* input の先頭からラベルを走査した結果が expected になることを確かめる */
+static void test_check_label(const char *input, size_t expected)
+{
+    NAOS_CHECK_UINT_EQ(expected, amark_syntax_scan_link_label(amark_slice_make(input, strlen(input)), 0));
+}
+
+/* input（NUL 終端）がラベルとして妥当かが expected であることを確かめる */
+static void test_check_valid_label(const char *input, bool expected)
+{
+    NAOS_CHECK_TRUE(amark_syntax_is_valid_label(amark_slice_make(input, strlen(input))) == expected);
+}
+
+/* input を正規化して expected（NUL 終端）になることを確かめる */
+static void test_check_normalize(const char *input, const char *expected)
+{
+    amark_buffer_t out;
+    amark_slice_t out_slice;
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_normalize_label(amark_slice_make(input, strlen(input)), &out));
+    out_slice = amark_buffer_as_slice(&out);
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), out_slice.data, out_slice.len);
+    NAOS_CHECK_TRUE(test_valid_utf8(&out));
+    amark_buffer_deinit(&out);
+}
+
+/*
+ * input の先頭から宛先を走査し、expected_raw が NULL なら不成立（出力引数が変わらない）を、そうでなければ
+ * 成立と終わりの位置 expected_end、生の範囲 expected_raw、山括弧の形か expected_bracketed を確かめる
+ */
+static void test_check_destination(const char *input, size_t expected_end, const char *expected_raw,
+                                   bool expected_bracketed)
+{
+    amark_slice_t text = amark_slice_make(input, strlen(input));
+    size_t end = 777u;
+    amark_slice_t raw = amark_slice_make("?", 1u);
+    bool bracketed = !expected_bracketed;
+    bool ok = amark_syntax_scan_link_destination(text, 0, &end, &raw, &bracketed);
+
+    if (expected_raw == NULL)
+    {
+        NAOS_CHECK_FALSE(ok);
+        NAOS_CHECK_UINT_EQ(777u, end);
+        NAOS_CHECK_MEM_EQ("?", 1u, raw.data, raw.len);
+    }
+    else
+    {
+        NAOS_REQUIRE_TRUE(ok);
+        NAOS_CHECK_UINT_EQ(expected_end, end);
+        NAOS_CHECK_MEM_EQ(expected_raw, strlen(expected_raw), raw.data, raw.len);
+        NAOS_CHECK_TRUE(bracketed == expected_bracketed);
+    }
+}
+
+/* title について test_check_destination と同じことを確かめる */
+static void test_check_title(const char *input, size_t expected_end, const char *expected_raw)
+{
+    amark_slice_t text = amark_slice_make(input, strlen(input));
+    size_t end = 777u;
+    amark_slice_t raw = amark_slice_make("?", 1u);
+    bool ok = amark_syntax_scan_link_title(text, 0, &end, &raw);
+
+    if (expected_raw == NULL)
+    {
+        NAOS_CHECK_FALSE(ok);
+        NAOS_CHECK_UINT_EQ(777u, end);
+        NAOS_CHECK_MEM_EQ("?", 1u, raw.data, raw.len);
+    }
+    else
+    {
+        NAOS_REQUIRE_TRUE(ok);
+        NAOS_CHECK_UINT_EQ(expected_end, end);
+        NAOS_CHECK_MEM_EQ(expected_raw, strlen(expected_raw), raw.data, raw.len);
+    }
+}
+
+NAOS_TEST(label_length_limit)
+{
+    amark_buffer_t label;
+    amark_slice_t content;
+
+    /* 999 文字は成立し、1000 文字は打ち切る（要件 5.8） */
+    test_build_repeat(&label, "[", "a", 999u, "]");
+    NAOS_CHECK_UINT_EQ(1001u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    content = amark_slice_make(label.data + 1, label.len - 2u);
+    NAOS_CHECK_TRUE(amark_syntax_is_valid_label(content));
+    amark_buffer_deinit(&label);
+
+    test_build_repeat(&label, "[", "a", 1000u, "]");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    content = amark_slice_make(label.data + 1, label.len - 2u);
+    NAOS_CHECK_FALSE(amark_syntax_is_valid_label(content));
+    amark_buffer_deinit(&label);
+
+    /* 数えるのはバイトではなく文字（3 バイトの文字の 999 個は成立、1000 個は不成立） */
+    test_build_repeat(&label, "[", "\xE3\x81\x82", 999u, "]");
+    NAOS_CHECK_UINT_EQ(2u + (3u * 999u), amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    content = amark_slice_make(label.data + 1, label.len - 2u);
+    NAOS_CHECK_TRUE(amark_syntax_is_valid_label(content));
+    amark_buffer_deinit(&label);
+
+    test_build_repeat(&label, "[", "\xE3\x81\x82", 1000u, "]");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    content = amark_slice_make(label.data + 1, label.len - 2u);
+    NAOS_CHECK_FALSE(amark_syntax_is_valid_label(content));
+    amark_buffer_deinit(&label);
+
+    /* エスケープは 2 文字として数える（`\]` 499 個と `a` で 999 文字） */
+    test_build_repeat(&label, "[a", "\\]", 499u, "]");
+    NAOS_CHECK_UINT_EQ(1001u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    amark_buffer_deinit(&label);
+
+    test_build_repeat(&label, "[aa", "\\]", 499u, "]");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    amark_buffer_deinit(&label);
+
+    /* 閉じのない 1000 文字を超える内容も打ち切る */
+    test_build_repeat(&label, "[", "a", 5000u, "");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(amark_buffer_as_slice(&label), 0));
+    amark_buffer_deinit(&label);
+}
+
+NAOS_TEST(label_brackets)
+{
+    test_check_label("[foo]", 5u);
+    test_check_label("[foo] bar", 5u);
+    test_check_label("[]", 2u);
+    test_check_label("[a]b]", 3u);
+
+    /* エスケープされた括弧は内容に含められる */
+    test_check_label("[a\\]b]", 6u);
+    test_check_label("[a\\[b]", 6u);
+
+    /* `\\` はバックスラッシュのエスケープで、続く `]` が閉じになる */
+    test_check_label("[a\\\\]b]", 5u);
+
+    /* エスケープされない `[` は不成立 */
+    test_check_label("[a[b]", 0u);
+    test_check_label("[a\\\\[b]", 0u);
+
+    /* 行末を含んでよい */
+    test_check_label("[a\nb]", 5u);
+    test_check_label("[a\r\nb]", 6u);
+
+    /* 閉じがない、'[' で始まらない */
+    test_check_label("[abc", 0u);
+    test_check_label("[abc\\]", 0u);
+    test_check_label("abc]", 0u);
+    test_check_label("", 0u);
+
+    /* 途中の位置から */
+    NAOS_CHECK_UINT_EQ(3u, amark_syntax_scan_link_label(SLICE("x[a]"), 1));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(SLICE("x[a]"), 4));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_link_label(SLICE("x[a]"), 100));
+}
+
+NAOS_TEST(label_validity)
+{
+    test_check_valid_label("foo", true);
+    test_check_valid_label(" foo ", true);
+    test_check_valid_label("a\\]b", true);
+    test_check_valid_label("a\\[b", true);
+    test_check_valid_label("\\\\", true);
+
+    /* 空、空白だけ（スペース、タブ、行末）は不成立 */
+    test_check_valid_label("", false);
+    test_check_valid_label(" ", false);
+    test_check_valid_label(" \t\n\r\n  ", false);
+
+    /* エスケープされない括弧は不成立 */
+    test_check_valid_label("a]b", false);
+    test_check_valid_label("a[b", false);
+    test_check_valid_label("a\\\\]b", false);
+    test_check_valid_label("[a]", false);
+}
+
+NAOS_TEST(label_normalize)
+{
+    amark_buffer_t left;
+    amark_buffer_t right;
+    amark_slice_t left_slice;
+    amark_slice_t right_slice;
+
+    test_check_normalize("Foo", "foo");
+    test_check_normalize("  Foo \t\n  BAR\r\nbaz  ", "foo bar baz");
+    test_check_normalize(" \t\n ", "");
+    test_check_normalize("", "");
+
+    /* エスケープは解決しない */
+    test_check_normalize("Foo\\!", "foo\\!");
+
+    /* 畳み込み: ギリシャ文字、1 文字から複数文字への畳み込み */
+    test_check_normalize("\xCE\x91\xCE\x93\xCE\xA9", "\xCE\xB1\xCE\xB3\xCF\x89");
+    test_check_normalize("\xE1\xBA\x9E", "ss");
+
+    /* `ẞ` と `SS` の正規化の結果が一致する（要件 7.7） */
+    amark_buffer_init(&left);
+    amark_buffer_init(&right);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_normalize_label(SLICE("\xE1\xBA\x9E"), &left));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_normalize_label(SLICE("SS"), &right));
+    left_slice = amark_buffer_as_slice(&left);
+    right_slice = amark_buffer_as_slice(&right);
+    NAOS_CHECK_MEM_EQ(left_slice.data, left_slice.len, right_slice.data, right_slice.len);
+    amark_buffer_deinit(&left);
+    amark_buffer_deinit(&right);
+
+    /* 追記である */
+    amark_buffer_init(&left);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&left, 'x'));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_normalize_label(SLICE(" A  B "), &left));
+    left_slice = amark_buffer_as_slice(&left);
+    NAOS_CHECK_MEM_EQ("xa b", 4u, left_slice.data, left_slice.len);
+    amark_buffer_deinit(&left);
+
+    /* 不正な引数 */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_normalize_label(SLICE("a"), NULL));
+}
+
+NAOS_TEST(label_normalize_allocation_failure)
+{
+    size_t successes;
+
+    test_allocator_install();
+
+    for (successes = 0; successes < 16u; successes++)
+    {
+        amark_buffer_t out;
+        amark_error_t error;
+
+        amark_buffer_init(&out);
+        test_allocator_never_fail();
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&out, 'x'));
+        test_allocator_fail_after(successes);
+        error = amark_syntax_normalize_label(
+            SLICE("  Some \xE1\xBA\x9E Long  Label That Grows The Buffer Several Times Over And Over  "), &out);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            NAOS_CHECK_UINT_EQ(1u + strlen("some ss long label that grows the buffer several times over and over"),
+                               amark_buffer_as_slice(&out).len);
+        }
+        else
+        {
+            /* 失敗したら呼び出し前の長さに戻る */
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_MEM_EQ("x", 1u, amark_buffer_as_slice(&out).data, amark_buffer_as_slice(&out).len);
+        }
+
+        amark_buffer_deinit(&out);
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+    }
+
+    test_allocator_uninstall();
+}
+
+NAOS_TEST(destination_bracketed)
+{
+    test_check_destination("<a b>", 5u, "a b", true);
+    test_check_destination("<a b> \"t\"", 5u, "a b", true);
+    test_check_destination("<>", 2u, "", true);
+    test_check_destination("<a\\>b>", 6u, "a\\>b", true);
+    test_check_destination("<a\\<b>", 6u, "a\\<b", true);
+    test_check_destination("<a(b>", 5u, "a(b", true);
+
+    /* 行末とエスケープされない `<` を含まない。閉じがなければ不成立（括弧の釣り合う形に戻らない） */
+    test_check_destination("<a\nb>", 0u, NULL, false);
+    test_check_destination("<a\rb>", 0u, NULL, false);
+    test_check_destination("<a<b>", 0u, NULL, false);
+    test_check_destination("<abc", 0u, NULL, false);
+    test_check_destination("<abc\\>", 0u, NULL, false);
+}
+
+NAOS_TEST(destination_plain)
+{
+    test_check_destination("/url", 4u, "/url", false);
+    test_check_destination("/url \"title\"", 4u, "/url", false);
+    test_check_destination("a\tb", 1u, "a", false);
+    test_check_destination("a\nb", 1u, "a", false);
+    test_check_destination("ab\x01"
+                           "c",
+                           2u, "ab", false);
+    test_check_destination("ab\x7F"
+                           "c",
+                           2u, "ab", false);
+    test_check_destination("foo(bar)baz rest", 11u, "foo(bar)baz", false);
+    test_check_destination("a)b", 1u, "a", false);
+    test_check_destination("a\\(b", 4u, "a\\(b", false);
+    test_check_destination("a\\)b)", 4u, "a\\)b", false);
+    test_check_destination("a>b", 3u, "a>b", false);
+    test_check_destination("\xC2\xA0x", 3u, "\xC2\xA0x", false);
+
+    /* 釣り合わない `(`、空、スペースで始まる、`)` で始まるものは不成立 */
+    test_check_destination("(a", 0u, NULL, false);
+    test_check_destination("a(b(c)", 0u, NULL, false);
+    test_check_destination("", 0u, NULL, false);
+    test_check_destination(" a", 0u, NULL, false);
+    test_check_destination(")a", 0u, NULL, false);
+
+    /* 途中の位置から、範囲外 */
+    {
+        size_t end = 0;
+        amark_slice_t raw = amark_slice_make(NULL, 0);
+        bool bracketed = true;
+
+        NAOS_REQUIRE_TRUE(amark_syntax_scan_link_destination(SLICE("](/u) x"), 2, &end, &raw, &bracketed));
+        NAOS_CHECK_UINT_EQ(4u, end);
+        NAOS_CHECK_MEM_EQ("/u", 2u, raw.data, raw.len);
+        NAOS_CHECK_FALSE(bracketed);
+        NAOS_CHECK_FALSE(amark_syntax_scan_link_destination(SLICE("ab"), 2, &end, &raw, &bracketed));
+        NAOS_CHECK_FALSE(amark_syntax_scan_link_destination(SLICE("ab"), 9, &end, &raw, &bracketed));
+    }
+}
+
+NAOS_TEST(destination_paren_depth)
+{
+    amark_buffer_t open;
+    amark_buffer_t dest;
+    size_t i;
+    size_t end;
+    amark_slice_t raw;
+    bool bracketed;
+
+    /* 32 段は成立、33 段は不成立（要件 9.5） */
+    test_build_repeat(&open, "", "(", 32u, "a");
+    test_build_repeat(&dest, open.data, ")", 32u, " x");
+    NAOS_REQUIRE_TRUE(amark_syntax_scan_link_destination(amark_buffer_as_slice(&dest), 0, &end, &raw, &bracketed));
+    NAOS_CHECK_UINT_EQ(65u, end);
+    NAOS_CHECK_UINT_EQ(65u, raw.len);
+    NAOS_CHECK_FALSE(bracketed);
+    amark_buffer_deinit(&open);
+    amark_buffer_deinit(&dest);
+
+    test_build_repeat(&open, "", "(", 33u, "a");
+    test_build_repeat(&dest, open.data, ")", 33u, " x");
+    NAOS_CHECK_FALSE(amark_syntax_scan_link_destination(amark_buffer_as_slice(&dest), 0, &end, &raw, &bracketed));
+    amark_buffer_deinit(&open);
+    amark_buffer_deinit(&dest);
+
+    /* 入れ子でなく並んだ括弧は段を増やさない */
+    amark_buffer_init(&dest);
+    for (i = 0; i < 100u; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&dest, "(a)"));
+    }
+
+    NAOS_REQUIRE_TRUE(amark_syntax_scan_link_destination(amark_buffer_as_slice(&dest), 0, &end, &raw, &bracketed));
+    NAOS_CHECK_UINT_EQ(300u, end);
+    amark_buffer_deinit(&dest);
+
+    /* エスケープされた括弧は段に数えない */
+    test_build_repeat(&dest, "", "\\(", 40u, "a");
+    NAOS_REQUIRE_TRUE(amark_syntax_scan_link_destination(amark_buffer_as_slice(&dest), 0, &end, &raw, &bracketed));
+    NAOS_CHECK_UINT_EQ(81u, end);
+    amark_buffer_deinit(&dest);
+}
+
+NAOS_TEST(title_forms)
+{
+    test_check_title("\"title\"", 7u, "title");
+    test_check_title("'title' x", 7u, "title");
+    test_check_title("(title)", 7u, "title");
+    test_check_title("\"\"", 2u, "");
+    test_check_title("()", 2u, "");
+
+    /* 閉じと同じ文字はエスケープされたものだけ。ほかの引用は含めてよい */
+    test_check_title("\"a\\\"b\"", 6u, "a\\\"b");
+    test_check_title("\"a'b\"", 5u, "a'b");
+    test_check_title("'a\"b'", 5u, "a\"b");
+    test_check_title("'a\\'b'", 6u, "a\\'b");
+    test_check_title("(a\\(b\\)c)", 9u, "a\\(b\\)c");
+    test_check_title("\"a\\\\\"b", 5u, "a\\\\");
+    test_check_title("\"a\"b\"", 3u, "a");
+
+    /* `(...)` ではエスケープされない `(` を含まない */
+    test_check_title("(a(b)", 0u, NULL);
+
+    /* 閉じがない、引用で始まらない */
+    test_check_title("\"abc", 0u, NULL);
+    test_check_title("\"abc\\\"", 0u, NULL);
+    test_check_title("(abc", 0u, NULL);
+    test_check_title("abc", 0u, NULL);
+    test_check_title("", 0u, NULL);
+}
+
+NAOS_TEST(title_line_endings)
+{
+    size_t end = 0;
+    amark_slice_t raw = amark_slice_make(NULL, 0);
+
+    /* 行末を含んでよい */
+    test_check_title("\"a\nb\"", 5u, "a\nb");
+    test_check_title("'a\r\nb'", 6u, "a\r\nb");
+    test_check_title("(a\rb)", 5u, "a\rb");
+    test_check_title("\"\nb\"", 4u, "\nb");
+    test_check_title("\"a\n  b\nc\"", 9u, "a\n  b\nc");
+
+    /* 空行（スペースとタブだけの行を含む）を含まない */
+    test_check_title("\"a\n\nb\"", 0u, NULL);
+    test_check_title("\"a\n \t \nb\"", 0u, NULL);
+    test_check_title("'a\r\n\r\nb'", 0u, NULL);
+    test_check_title("(a\r\rb)", 0u, NULL);
+    test_check_title("\"\n\n\"", 0u, NULL);
+    test_check_title("\"a\n  \n\"", 0u, NULL);
+
+    /* 途中の位置から、範囲外 */
+    NAOS_REQUIRE_TRUE(amark_syntax_scan_link_title(SLICE("x 'ab' y"), 2, &end, &raw));
+    NAOS_CHECK_UINT_EQ(6u, end);
+    NAOS_CHECK_MEM_EQ("ab", 2u, raw.data, raw.len);
+    NAOS_CHECK_FALSE(amark_syntax_scan_link_title(SLICE("'a'"), 3, &end, &raw));
+    NAOS_CHECK_FALSE(amark_syntax_scan_link_title(SLICE("'a'"), 30, &end, &raw));
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -411,7 +844,21 @@ NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(allocation_failure)
 )
 
+NAOS_SUITE(link_scan,
+    NAOS_ADD_TEST(label_length_limit),
+    NAOS_ADD_TEST(label_brackets),
+    NAOS_ADD_TEST(label_validity),
+    NAOS_ADD_TEST(label_normalize),
+    NAOS_ADD_TEST(label_normalize_allocation_failure),
+    NAOS_ADD_TEST(destination_bracketed),
+    NAOS_ADD_TEST(destination_plain),
+    NAOS_ADD_TEST(destination_paren_depth),
+    NAOS_ADD_TEST(title_forms),
+    NAOS_ADD_TEST(title_line_endings)
+)
+
 NAOS_MAIN(
-    NAOS_ADD_SUITE(entity_and_escape)
+    NAOS_ADD_SUITE(entity_and_escape),
+    NAOS_ADD_SUITE(link_scan)
 )
 /* clang-format on */
