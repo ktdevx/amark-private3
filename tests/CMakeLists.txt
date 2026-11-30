@@ -272,3 +272,10 @@ naos_add_executable(amark_cmark_pathological_test
     LIBRARIES Amark::amark amark_test_support
     PROPERTIES TIMEOUT 300)
 amark_target_warnings(amark_cmark_pathological_test)
+
+# commonmark: 失敗注入のテスト
+# 17 の規則の生成、方言プリセットの生成、全構文を含む代表的な文書の解析（一括・断片の供給・簡易パース）、
+# 簡易変換について、確保の n 回目の失敗を成功するまで順に注入し、各回で確保失敗かつ出力先が不変、または成功で
+# あることと、後片付けの後の生存ブロック数 0 を確かめる
+naos_add_executable(amark_cmark_error_test SOURCES cmark_error_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_cmark_error_test)
