@@ -19,6 +19,10 @@
  * - リンクの走査（src/syntax/syntax_link_scan.c）: 999 / 1000 文字のラベル（文字で数える）、エスケープされた
  *   括弧とされない括弧、空白だけのラベル、正規化（空白の畳み込みと大文字小文字の畳み込み、`ẞ` と `SS` の一致、
  *   失敗時に出力を戻す）、宛先の 2 つの形と括弧 32 / 33 段、title の 3 種類の引用と行末・空行（要件 5.8、7.7、9.5）
+ * - HTML の走査（src/syntax/syntax_html_scan.c）: 開き・閉じタグ（属性の各形、引用符付きの値、高々 1 つの行末を
+ *   含む空白）、コメント（`<!-->`、`<!--->`）、処理命令、宣言、CDATA の成立と不成立の境界、閉じの並びの記憶
+ *   （記録の位置、記憶による即時の不成立、閉じのない構造を 30 万個並べた内容で記録が最初の探索の位置から
+ *   変わらず時間内に終わる）、HTML ブロックの種類 1〜7 の開始条件と種類 1〜5 の終了条件（要件 5.6、6.7、9.1）
  */
 #include "syntax/syntax_internal.h"
 
@@ -33,7 +37,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 /* 文字列リテラル（NUL を含んでよい）の slice */
 #define SLICE(s) amark_slice_make((s), sizeof(s) - 1)
@@ -830,6 +836,527 @@ NAOS_TEST(title_line_endings)
     NAOS_CHECK_FALSE(amark_syntax_scan_link_title(SLICE("'a'"), 30, &end, &raw));
 }
 
+/* ---- HTML の走査（HtmlScan） ---- */
+
+/* input（NUL 終端）の先頭から記憶なしで生 HTML を走査した結果が expected になることを確かめる */
+static void test_check_html(const char *input, size_t expected)
+{
+    amark_slice_t text = amark_slice_make(input, strlen(input));
+    amark_syntax_html_memo_t memo;
+
+    NAOS_CHECK_UINT_EQ(expected, amark_syntax_scan_html_inline(text, 0, NULL));
+
+    /* 新しい記憶を使っても同じ */
+    amark_syntax_html_memo_init(&memo);
+    NAOS_CHECK_UINT_EQ(expected, amark_syntax_scan_html_inline(text, 0, &memo));
+}
+
+/* input（NUL 終端）の HTML ブロックの開始条件の判定が expected になることを確かめる */
+static void test_check_block_start(const char *input, bool can_be_kind7, int expected)
+{
+    NAOS_CHECK_INT_EQ(expected, amark_syntax_html_block_start(amark_slice_make(input, strlen(input)), can_be_kind7));
+}
+
+/* input（NUL 終端）が種類 kind の終了条件を含むかが expected であることを確かめる */
+static void test_check_block_ends(int kind, const char *input, bool expected)
+{
+    NAOS_CHECK_TRUE(amark_syntax_html_block_ends(kind, amark_slice_make(input, strlen(input))) == expected);
+}
+
+NAOS_TEST(html_open_tags)
+{
+    /* 仕様の例の形 */
+    test_check_html("<a><bab>", 3u);
+    test_check_html("<bab>", 5u);
+    test_check_html("<c2c>", 5u);
+    test_check_html("<a/>", 4u);
+    test_check_html("<b2/>", 5u);
+    test_check_html("<a  />", 6u);
+    test_check_html("<b2\ndata=\"foo\" >", 16u);
+    test_check_html("<a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 />", 63u);
+    test_check_html("<Foo>", 5u);
+    test_check_html("<responsive-image src=\"foo.jpg\" />", 34u);
+    test_check_html("<a-1->", 6u);
+
+    /* 属性の値の 3 つの形と、`=` の前後の空白（行末を 1 つまで） */
+    test_check_html("<a b=c>", 7u);
+    test_check_html("<a b='c'>", 9u);
+    test_check_html("<a b=\"c\">", 9u);
+    test_check_html("<a b=''>", 8u);
+    test_check_html("<a b=\"\">", 8u);
+    test_check_html("<a b =\tc>", 9u);
+    test_check_html("<a b\n=\nc>", 9u);
+    test_check_html("<a b\r\n= c>", 10u);
+    test_check_html("<a b=\"x\ny\">", 11u);
+    test_check_html("<a _b :c d.e-f:1>", 17u);
+    test_check_html("<a b c=d e>", 11u);
+    test_check_html("<a\tb>", 5u);
+    test_check_html("<a\r\nb>", 6u);
+    test_check_html("<a \n b>", 7u);
+    test_check_html("<a\n/>", 5u);
+    test_check_html("<a b='\"'>", 9u);
+
+    /* タグ名の誤り */
+    test_check_html("<33>", 0u);
+    test_check_html("<__>", 0u);
+    test_check_html("< a>", 0u);
+    test_check_html("<>", 0u);
+    test_check_html("<", 0u);
+    test_check_html("<a", 0u);
+    test_check_html("<a_b>", 0u);
+
+    /* 属性名の誤り、属性の前の空白がない */
+    test_check_html("<a h*#ref=\"hi\">", 0u);
+    test_check_html("<a 1b>", 0u);
+    test_check_html("<a -b>", 0u);
+    test_check_html("<a href='bar'title=title>", 0u);
+    test_check_html("<a b=\"c\"d>", 0u);
+
+    /* 値の誤り */
+    test_check_html("<a href=\"hi'>", 0u);
+    test_check_html("<a href=hi'>", 0u);
+    test_check_html("<a b=>", 0u);
+    test_check_html("<a b= >", 0u);
+    test_check_html("<a b=c`d>", 0u);
+    test_check_html("<a b=c=d>", 0u);
+    test_check_html("<a b=c<d>", 0u);
+    test_check_html("<a b='c>", 0u);
+    test_check_html("<a b=\"c", 0u);
+    test_check_html("<foo bar=baz\nbim!bop />", 0u);
+
+    /* `/` の後の空白、`/` の重複 */
+    test_check_html("<bar/ >", 0u);
+    test_check_html("<a//>", 0u);
+
+    /* 空白の中の行末は 1 つまで */
+    test_check_html("<a\n\n>", 0u);
+    test_check_html("<a\n \nb>", 0u);
+    test_check_html("<a\r\r>", 0u);
+    test_check_html("<a\n\r>", 0u);
+    test_check_html("<a b\n\n=c>", 0u);
+    test_check_html("<a b=\n\nc>", 0u);
+}
+
+NAOS_TEST(html_closing_tags)
+{
+    test_check_html("</a>", 4u);
+    test_check_html("</foo >", 7u);
+    test_check_html("</A-1\t>", 7u);
+    test_check_html("</a\n>", 5u);
+    test_check_html("</a\r\n >", 7u);
+
+    test_check_html("</a href=\"foo\">", 0u);
+    test_check_html("</a/>", 0u);
+    test_check_html("</>", 0u);
+    test_check_html("</ a>", 0u);
+    test_check_html("</1>", 0u);
+    test_check_html("</a", 0u);
+    test_check_html("</", 0u);
+    test_check_html("</a\n\n>", 0u);
+}
+
+NAOS_TEST(html_comments)
+{
+    /* 0.31.2 の短い形 */
+    test_check_html("<!-->", 5u);
+    test_check_html("<!--->", 6u);
+    test_check_html("<!-->-->", 5u);
+    test_check_html("<!--->-->", 6u);
+
+    test_check_html("<!---->", 7u);
+    test_check_html("<!-- foo -->", 12u);
+    test_check_html("<!-- a -- b -->", 15u);
+    test_check_html("<!-- a\n\nb -->", 13u);
+    test_check_html("<!-- a --->", 11u);
+    test_check_html("<!-- a --> -->", 10u);
+    test_check_html("<!--a-->", 8u);
+
+    test_check_html("<!--", 0u);
+    test_check_html("<!-- a", 0u);
+    test_check_html("<!-- a ->", 0u);
+    test_check_html("<!-- a -- >", 0u);
+    test_check_html("<!-", 0u);
+    test_check_html("<!->", 0u);
+    test_check_html("<!-a-->", 0u);
+}
+
+NAOS_TEST(html_processing_instructions)
+{
+    test_check_html("<?php echo $a; ?>", 17u);
+    test_check_html("<?\?>", 4u);
+    test_check_html("<?a?>", 5u);
+    test_check_html("<?\n?>", 5u);
+    test_check_html("<?>?>", 5u);
+    test_check_html("<?a?>?>", 5u);
+
+    test_check_html("<?>", 0u);
+    test_check_html("<?", 0u);
+    test_check_html("<?a ? >", 0u);
+    test_check_html("<?a?", 0u);
+}
+
+NAOS_TEST(html_declarations)
+{
+    test_check_html("<!ELEMENT br EMPTY>", 19u);
+    test_check_html("<!a>", 4u);
+    test_check_html("<!DOCTYPE html>", 15u);
+    test_check_html("<!a\nb>", 6u);
+    test_check_html("<!a>>", 4u);
+
+    test_check_html("<!>", 0u);
+    test_check_html("<!1>", 0u);
+    test_check_html("<! a>", 0u);
+    test_check_html("<!A", 0u);
+    test_check_html("<!A b", 0u);
+}
+
+NAOS_TEST(html_cdata)
+{
+    test_check_html("<![CDATA[>&<]]>", 15u);
+    test_check_html("<![CDATA[]]>", 12u);
+    test_check_html("<![CDATA[a]]b]]>", 16u);
+    test_check_html("<![CDATA[\n]]>", 13u);
+    test_check_html("<![CDATA[]]>]]>", 12u);
+
+    test_check_html("<![CDATA[", 0u);
+    test_check_html("<![CDATA[ ]]", 0u);
+    test_check_html("<![CDATA[ ]>", 0u);
+    test_check_html("<![cdata[a]]>", 0u);
+    test_check_html("<![CDATA", 0u);
+    test_check_html("<![", 0u);
+}
+
+NAOS_TEST(html_scan_offset)
+{
+    amark_slice_t text = SLICE("ab <x> </y> <!-- c --> d");
+
+    NAOS_CHECK_UINT_EQ(3u, amark_syntax_scan_html_inline(text, 3, NULL));
+    NAOS_CHECK_UINT_EQ(4u, amark_syntax_scan_html_inline(text, 7, NULL));
+    NAOS_CHECK_UINT_EQ(10u, amark_syntax_scan_html_inline(text, 12, NULL));
+
+    /* '<' でない位置、範囲外 */
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 0, NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 4, NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, text.len, NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, text.len + 10u, NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(amark_slice_make(NULL, 0), 0, NULL));
+
+    /* 内容の末尾で終わるタグ */
+    NAOS_CHECK_UINT_EQ(3u, amark_syntax_scan_html_inline(SLICE("a<b>"), 1, NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(SLICE("a<b"), 1, NULL));
+}
+
+NAOS_TEST(html_memo_records)
+{
+    amark_syntax_html_memo_t memo;
+    amark_slice_t text;
+
+    /* 初期化ですべて未調査 */
+    memo.no_comment_end_from = 1u;
+    memo.no_pi_end_from = 2u;
+    memo.no_cdata_end_from = 3u;
+    memo.no_declaration_end_from = 4u;
+    amark_syntax_html_memo_init(&memo);
+    NAOS_CHECK_UINT_EQ(SIZE_MAX, memo.no_comment_end_from);
+    NAOS_CHECK_UINT_EQ(SIZE_MAX, memo.no_pi_end_from);
+    NAOS_CHECK_UINT_EQ(SIZE_MAX, memo.no_cdata_end_from);
+    NAOS_CHECK_UINT_EQ(SIZE_MAX, memo.no_declaration_end_from);
+    amark_syntax_html_memo_init(NULL);
+
+    /* 見つからなかった探索は開始位置（開きの並びの直後）を記録する。種類ごとに別の項目 */
+    text = SLICE("x <!-- <? <![CDATA[ <!A ");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 20, &memo));
+    NAOS_CHECK_UINT_EQ(23u, memo.no_declaration_end_from);
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 10, &memo));
+    NAOS_CHECK_UINT_EQ(19u, memo.no_cdata_end_from);
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 7, &memo));
+    NAOS_CHECK_UINT_EQ(9u, memo.no_pi_end_from);
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 2, &memo));
+    NAOS_CHECK_UINT_EQ(6u, memo.no_comment_end_from);
+    NAOS_CHECK_UINT_EQ(23u, memo.no_declaration_end_from);
+
+    /* 後ろから前へ探すと、記録はより前の開始位置に下がる */
+    amark_syntax_html_memo_init(&memo);
+    text = SLICE("<!-- a <!-- b");
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 7, &memo));
+    NAOS_CHECK_UINT_EQ(11u, memo.no_comment_end_from);
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 0, &memo));
+    NAOS_CHECK_UINT_EQ(4u, memo.no_comment_end_from);
+
+    /* 成立した探索と、探索の要らない短い形は記録しない */
+    amark_syntax_html_memo_init(&memo);
+    NAOS_CHECK_UINT_EQ(10u, amark_syntax_scan_html_inline(SLICE("<!-- a -->"), 0, &memo));
+    NAOS_CHECK_UINT_EQ(5u, amark_syntax_scan_html_inline(SLICE("<!-->"), 0, &memo));
+    NAOS_CHECK_UINT_EQ(6u, amark_syntax_scan_html_inline(SLICE("<!--->"), 0, &memo));
+    NAOS_CHECK_UINT_EQ(SIZE_MAX, memo.no_comment_end_from);
+}
+
+NAOS_TEST(html_memo_short_circuits)
+{
+    amark_syntax_html_memo_t memo;
+    amark_slice_t text = SLICE("<!-- a --> <? b ?> <![CDATA[ c ]]> <!D e>");
+
+    /* 記録の位置以降から始まる同種の探索は、閉じがあっても読まずに不成立にする */
+    amark_syntax_html_memo_init(&memo);
+    memo.no_comment_end_from = 4u;
+    memo.no_pi_end_from = 13u;
+    memo.no_cdata_end_from = 28u;
+    memo.no_declaration_end_from = 37u;
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 0, &memo));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 11, &memo));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 19, &memo));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 35, &memo));
+
+    /* 記録が変わらない。タグは記憶の影響を受けない */
+    NAOS_CHECK_UINT_EQ(4u, memo.no_comment_end_from);
+    NAOS_CHECK_UINT_EQ(13u, memo.no_pi_end_from);
+    NAOS_CHECK_UINT_EQ(28u, memo.no_cdata_end_from);
+    NAOS_CHECK_UINT_EQ(37u, memo.no_declaration_end_from);
+    NAOS_CHECK_UINT_EQ(3u, amark_syntax_scan_html_inline(SLICE("<a>"), 0, &memo));
+
+    /* 記録の位置より前から始まる探索は、記録の位置の手前から始まる閉じがあれば成立する */
+    amark_syntax_html_memo_init(&memo);
+    memo.no_comment_end_from = 8u;
+    NAOS_CHECK_UINT_EQ(10u, amark_syntax_scan_html_inline(text, 0, &memo));
+    memo.no_comment_end_from = 7u;
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_scan_html_inline(text, 0, &memo));
+    NAOS_CHECK_UINT_EQ(4u, memo.no_comment_end_from);
+}
+
+/* 閉じのない構造の連続の類型で確かめる記憶の項目 */
+typedef enum test_html_memo_field
+{
+    TEST_MEMO_COMMENT,
+    TEST_MEMO_PI,
+    TEST_MEMO_CDATA,
+    TEST_MEMO_DECLARATION
+} test_html_memo_field_t;
+
+static size_t test_memo_value(const amark_syntax_html_memo_t *memo, test_html_memo_field_t field)
+{
+    switch (field)
+    {
+    case TEST_MEMO_COMMENT:
+        return memo->no_comment_end_from;
+    case TEST_MEMO_PI:
+        return memo->no_pi_end_from;
+    case TEST_MEMO_CDATA:
+        return memo->no_cdata_end_from;
+    default:
+        return memo->no_declaration_end_from;
+    }
+}
+
+/*
+ * 内容 prefix + unit × count（unit は '<' で始まる）の各 '<' から記憶を使って走査し、どれも成立しないことと、
+ * field の記録が最初の探索の開始位置 expected_from に定まって最後まで変わらないこと（2 個目以降の探索は記憶で
+ * 読まずに不成立になるため、閉じの並びの探索で読むバイト数は内容の長さ以下、走査全体でその定数倍）を確かめる。
+ * 記憶なしでは探索ごとに内容の末尾まで読む二乗の仕事になるため、CPU 時間 5 秒以内（要件 9.2 の目安）も確かめる
+ */
+static void test_check_unclosed_repeat(const char *prefix, const char *unit, size_t count, test_html_memo_field_t field,
+                                       size_t expected_from)
+{
+    amark_buffer_t content;
+    amark_slice_t text;
+    amark_syntax_html_memo_t memo;
+    size_t matched = 0;
+    size_t starts = 0;
+    bool stable = true;
+    size_t i;
+    clock_t begin;
+    double seconds;
+
+    test_build_repeat(&content, prefix, unit, count, "");
+    text = amark_buffer_as_slice(&content);
+    amark_syntax_html_memo_init(&memo);
+
+    begin = clock();
+    for (i = 0; i < text.len; i++)
+    {
+        if (text.data[i] != '<')
+        {
+            continue;
+        }
+
+        starts++;
+        matched += amark_syntax_scan_html_inline(text, i, &memo);
+        if ((starts > 1u) && (test_memo_value(&memo, field) != expected_from))
+        {
+            stable = false;
+        }
+    }
+
+    seconds = (double)(clock() - begin) / (double)CLOCKS_PER_SEC;
+    NAOS_CHECK_UINT_EQ(0u, matched);
+    NAOS_CHECK_TRUE(starts >= count);
+    NAOS_CHECK_UINT_EQ(expected_from, test_memo_value(&memo, field));
+    NAOS_CHECK_TRUE(stable);
+    NAOS_CHECK_TRUE(seconds < 5.0);
+    amark_buffer_deinit(&content);
+}
+
+NAOS_TEST(html_unclosed_repeat_is_linear)
+{
+    /* `"</" + "<!--"×300000`: 最初の `<!--`（位置 2）の探索が位置 6 から末尾まで読み、以後は記憶で不成立 */
+    test_check_unclosed_repeat("</", "<!--", 300000u, TEST_MEMO_COMMENT, 6u);
+    test_check_unclosed_repeat("", "<?", 300000u, TEST_MEMO_PI, 2u);
+    test_check_unclosed_repeat("", "<![CDATA[", 300000u, TEST_MEMO_CDATA, 9u);
+    test_check_unclosed_repeat("", "<!A ", 300000u, TEST_MEMO_DECLARATION, 3u);
+}
+
+NAOS_TEST(html_block_start_kinds_1_to_5)
+{
+    /* 種類 1: pre、script、style、textarea（大文字小文字を区別しない）の後にスペース、タブ、`>`、行末 */
+    test_check_block_start("<pre>", false, 1);
+    test_check_block_start("<script", false, 1);
+    test_check_block_start("<STYLE type=\"x\"", false, 1);
+    test_check_block_start("<textarea\t", false, 1);
+    test_check_block_start("<TextArea\n", false, 1);
+    test_check_block_start("<pre\r\n", false, 1);
+    test_check_block_start("<pre>x</pre>", false, 1);
+    test_check_block_start("<pree>", false, 0);
+    test_check_block_start("<pre/>", false, 0);
+    test_check_block_start("<pre/>", true, 0);
+    test_check_block_start("</pre>", false, 0);
+    test_check_block_start("<scripts>", true, 7);
+
+    /* 種類 2〜5 */
+    test_check_block_start("<!--", false, 2);
+    test_check_block_start("<!-- a -->", false, 2);
+    test_check_block_start("<!-->", false, 2);
+    test_check_block_start("<!-", false, 0);
+    test_check_block_start("<?", false, 3);
+    test_check_block_start("<?php", false, 3);
+    test_check_block_start("<!A", false, 4);
+    test_check_block_start("<!doctype html>", false, 4);
+    test_check_block_start("<!1", false, 0);
+    test_check_block_start("<!", false, 0);
+    test_check_block_start("<![CDATA[", false, 5);
+    test_check_block_start("<![CDATA[x]]>", false, 5);
+    test_check_block_start("<![CDATA", false, 0);
+    test_check_block_start("<![cdata[", false, 0);
+
+    /* '<' で始まらない、空 */
+    test_check_block_start(" <pre>", true, 0);
+    test_check_block_start("pre", true, 0);
+    test_check_block_start("", true, 0);
+    test_check_block_start("<", true, 0);
+}
+
+NAOS_TEST(html_block_start_kind_6)
+{
+    static const char *const names[] = {
+        "address",  "article",    "aside",  "base",    "basefont", "blockquote", "body",     "caption",  "center",
+        "col",      "colgroup",   "dd",     "details", "dialog",   "dir",        "div",      "dl",       "dt",
+        "fieldset", "figcaption", "figure", "footer",  "form",     "frame",      "frameset", "h1",       "h2",
+        "h3",       "h4",         "h5",     "h6",      "head",     "header",     "hr",       "html",     "iframe",
+        "legend",   "li",         "link",   "main",    "menu",     "menuitem",   "nav",      "noframes", "ol",
+        "optgroup", "option",     "p",      "param",   "search",   "section",    "summary",  "table",    "tbody",
+        "td",       "tfoot",      "th",     "thead",   "title",    "tr",         "track",    "ul"};
+    char line[32];
+    size_t i;
+
+    NAOS_CHECK_UINT_EQ(62u, sizeof(names) / sizeof(names[0]));
+    for (i = 0; i < (sizeof(names) / sizeof(names[0])); i++)
+    {
+        size_t len = strlen(names[i]);
+
+        NAOS_REQUIRE_TRUE((len + 4u) < sizeof(line));
+        line[0] = '<';
+        memcpy(line + 1, names[i], len);
+        line[len + 1u] = '\0';
+        test_check_block_start(line, false, 6);
+        line[len + 1u] = '>';
+        line[len + 2u] = '\0';
+        test_check_block_start(line, false, 6);
+        line[0] = '<';
+        line[1] = '/';
+        memcpy(line + 2, names[i], len);
+        line[len + 2u] = '/';
+        line[len + 3u] = '>';
+        line[len + 4u] = '\0';
+        test_check_block_start(line, false, 6);
+    }
+
+    /* 続く文字: スペース、タブ、行末、`>`、`/>`。大文字小文字を区別しない */
+    test_check_block_start("<DIV class=\"x\"", false, 6);
+    test_check_block_start("<div\t", false, 6);
+    test_check_block_start("<div\n", false, 6);
+    test_check_block_start("<div\r\n", false, 6);
+    test_check_block_start("</Table>", false, 6);
+    test_check_block_start("<hr/>", false, 6);
+    test_check_block_start("<div *?\?\?-&&&-<---", false, 6);
+
+    /* 名前の一部だけの一致、その他の続く文字 */
+    test_check_block_start("<divs>", false, 0);
+    test_check_block_start("<divs>", true, 7);
+    test_check_block_start("<div-x>", true, 7);
+    test_check_block_start("<h7>", true, 7);
+    test_check_block_start("<h1x", true, 0);
+    test_check_block_start("<div/", false, 0);
+    test_check_block_start("<div/ >", true, 0);
+    test_check_block_start("</ div>", true, 0);
+}
+
+NAOS_TEST(html_block_start_kind_7)
+{
+    /* 完全な開きタグか閉じタグの後にスペースとタブだけ。段落を中断できるときは判定しない */
+    test_check_block_start("<a href=\"foo\">", true, 7);
+    test_check_block_start("<a href=\"foo\">", false, 0);
+    test_check_block_start("</ins>", true, 7);
+    test_check_block_start("<Warning>  \t", true, 7);
+    test_check_block_start("<del>\n", true, 7);
+    test_check_block_start("<del>\r\n", true, 7);
+    test_check_block_start("<a/>", true, 7);
+    test_check_block_start("</pre >", true, 7);
+    test_check_block_start("</script>", true, 7);
+
+    /* タグの後に別の文字、不完全なタグ、開きタグの名前が種類 1 のもの */
+    test_check_block_start("<del>*foo*</del>", true, 0);
+    test_check_block_start("<a> b", true, 0);
+    test_check_block_start("<a href=\"foo\"", true, 0);
+    test_check_block_start("<a h*ref>", true, 0);
+    test_check_block_start("<script/>", true, 0);
+    test_check_block_start("<style/>", true, 0);
+    test_check_block_start("<textarea/>", true, 0);
+    test_check_block_start("<!-- a", true, 2);
+}
+
+NAOS_TEST(html_block_ends)
+{
+    /* 種類 1: どの終わりのタグでもよい（大文字小文字を区別しない） */
+    test_check_block_ends(1, "</pre>", true);
+    test_check_block_ends(1, "a </SCRIPT> b", true);
+    test_check_block_ends(1, "</style>", true);
+    test_check_block_ends(1, "</TextArea>", true);
+    test_check_block_ends(1, "<pre> </script>", true);
+    test_check_block_ends(1, "</pre", false);
+    test_check_block_ends(1, "</pre >", false);
+    test_check_block_ends(1, "</div>", false);
+    test_check_block_ends(1, "< /pre>", false);
+    test_check_block_ends(1, "</<pre>", false);
+    test_check_block_ends(1, "<</pre>", true);
+
+    test_check_block_ends(2, "a -->", true);
+    test_check_block_ends(2, "<!-->", true);
+    test_check_block_ends(2, "-- >", false);
+    test_check_block_ends(2, "->", false);
+    test_check_block_ends(3, "a ?>", true);
+    test_check_block_ends(3, "? >", false);
+    test_check_block_ends(4, "a >", true);
+    test_check_block_ends(4, "a", false);
+    test_check_block_ends(5, "a ]]>", true);
+    test_check_block_ends(5, "]] >", false);
+    test_check_block_ends(5, "]>", false);
+
+    /* 種類 6・7 とそれ以外は常に偽 */
+    test_check_block_ends(6, "</div>", false);
+    test_check_block_ends(7, "</a> -->", false);
+    test_check_block_ends(0, "-->", false);
+    test_check_block_ends(8, "-->", false);
+    test_check_block_ends(2, "", false);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -857,8 +1384,26 @@ NAOS_SUITE(link_scan,
     NAOS_ADD_TEST(title_line_endings)
 )
 
+NAOS_SUITE(html_scan,
+    NAOS_ADD_TEST(html_open_tags),
+    NAOS_ADD_TEST(html_closing_tags),
+    NAOS_ADD_TEST(html_comments),
+    NAOS_ADD_TEST(html_processing_instructions),
+    NAOS_ADD_TEST(html_declarations),
+    NAOS_ADD_TEST(html_cdata),
+    NAOS_ADD_TEST(html_scan_offset),
+    NAOS_ADD_TEST(html_memo_records),
+    NAOS_ADD_TEST(html_memo_short_circuits),
+    NAOS_ADD_TEST(html_unclosed_repeat_is_linear),
+    NAOS_ADD_TEST(html_block_start_kinds_1_to_5),
+    NAOS_ADD_TEST(html_block_start_kind_6),
+    NAOS_ADD_TEST(html_block_start_kind_7),
+    NAOS_ADD_TEST(html_block_ends)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
-    NAOS_ADD_SUITE(link_scan)
+    NAOS_ADD_SUITE(link_scan),
+    NAOS_ADD_SUITE(html_scan)
 )
 /* clang-format on */

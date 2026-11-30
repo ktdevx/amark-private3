@@ -179,4 +179,47 @@ bool amark_syntax_scan_link_destination(amark_slice_t text, size_t offset, size_
  */
 bool amark_syntax_scan_link_title(amark_slice_t text, size_t offset, size_t *end, amark_slice_t *raw);
 
+/* ---- HTML の走査（HtmlScan、src/syntax/syntax_html_scan.c） ----
+ * 生 HTML（インライン）と HTML ブロックで共有する（CommonMark 0.31.2 の 4.6 HTML blocks と 6.6 Raw HTML）。
+ * タグの空白はスペース、タブと高々 1 つの行末（LF、CR、CR LF）。タグ名と属性名は ASCII だけで、大文字小文字を
+ * 区別しない照合は ASCII の範囲で行う。
+ */
+
+/*
+ * 閉じの並びの探索の記憶（要件 9.1）。1 つのインライン対象の内容ごとに amark_syntax_html_memo_init で初期化し、
+ * 同じ内容の走査で使い回す。各項目は「この位置以降から始まる閉じの並びがない」ことが分かった位置
+ * （SIZE_MAX なら未調査）。閉じの並びが見つからなかった探索はその開始位置を記録し、以後その位置以降から
+ * 始まる同種の探索を読まずに不成立にする（閉じのない `<!--` の連続などを線形にする）
+ */
+typedef struct amark_syntax_html_memo
+{
+    size_t no_comment_end_from;     /* この位置以降に "-->" がない（SIZE_MAX なら未調査） */
+    size_t no_pi_end_from;          /* "?>" */
+    size_t no_cdata_end_from;       /* "]]>" */
+    size_t no_declaration_end_from; /* ">" */
+} amark_syntax_html_memo_t;
+
+/* memo のすべての項目を未調査（SIZE_MAX）にする。memo が NULL なら何もしない */
+void amark_syntax_html_memo_init(amark_syntax_html_memo_t *memo);
+
+/*
+ * text の位置 offset が '<' のとき、そこから生 HTML（開きタグ、閉じタグ、コメント、処理命令、宣言、CDATA）
+ * として成立するバイト数を返す（なければ 0）。offset が text.len 以上か '<' でなければ 0。memo が NULL なら
+ * 記憶を使わない。memo は同じ text に対して初期化したものを渡す
+ */
+size_t amark_syntax_scan_html_inline(amark_slice_t text, size_t offset, amark_syntax_html_memo_t *memo);
+
+/*
+ * rest（行の最初の空白でない位置から行末まで。行末を含んでもよい）が HTML ブロックの開始条件を満たせば
+ * 種類 1〜7 を返す（なければ 0）。条件は種類の番号の順に調べる。種類 7 は can_be_kind7 が真のときだけ
+ * （段落を中断できない）
+ */
+int amark_syntax_html_block_start(amark_slice_t rest, bool can_be_kind7);
+
+/*
+ * 種類 kind（1〜5）の HTML ブロックの終了条件の並びを rest（1 行）が含めば真。種類 6・7（空行で終わる）と
+ * それ以外の値では常に偽
+ */
+bool amark_syntax_html_block_ends(int kind, amark_slice_t rest);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */

@@ -249,6 +249,7 @@ naos_add_executable(amark_syntax_inline_test
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_data.c
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_entity_decode.c
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_link_scan.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_html_scan.c
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_inline_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_inline_test)

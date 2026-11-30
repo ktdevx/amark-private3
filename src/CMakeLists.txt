@@ -133,3 +133,9 @@ target_sources(amark PRIVATE
 target_sources(amark PRIVATE
     syntax/syntax_link_scan.c
 )
+
+# commonmark: 規則の層の共有部品 HtmlScan（HTML の構造の走査と HTML ブロックの開始・終了条件）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_html_scan.c
+)
