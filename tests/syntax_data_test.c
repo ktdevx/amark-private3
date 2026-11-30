@@ -19,6 +19,11 @@
  *   先頭に出典の URL・取得日・SHA-256・CC BY 4.0 の帰属がある（要件 10.1、10.3、10.5）
  * 生成物のパスはコンパイル定義 AMARK_SOURCE_DIR からたどる。
  */
+/* MSVC の C4996（fopen は安全でない）を /W4 /WX のもとで警告にしない。標準の fopen で十分な用途のため */
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "base/unicode_class.h"
 #include "syntax/syntax_internal.h"
 

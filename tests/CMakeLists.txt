@@ -209,12 +209,10 @@ naos_add_executable(amark_test_spec_examples_test SOURCES test_spec_examples_tes
 amark_target_warnings(amark_test_spec_examples_test)
 target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
 
-# 適合テストの実行ファイル。全 652 例をプリセットの方言で解析し、生 HTML と危険な URL を許可した HTML と
-# 期待 HTML をバイト比較して、不一致の詳細と節ごとの一致数を報告する。現時点では CTest に登録せず
-# （add_executable で作り、手動の報告として使う）、全例の一致を CTest の合格条件にするのはタスク 6.2 である。
-# 引数で別の spec.txt のパスと --summary（不一致の詳細を省く）を渡せる
-add_executable(amark_cmark_spec_test cmark_spec_test.c)
-target_link_libraries(amark_cmark_spec_test PRIVATE Amark::amark amark_test_support)
+# 適合テスト。CTest の合格条件は、例の数 652、全例の期待 HTML とのバイト比較（生 HTML と危険な URL を許可した
+# HTML）、全例の 1 バイトずつの供給と一括の解析の同一性、木の文字列の UTF-8 妥当性、処理後の生存ブロック数 0。
+# 手動の報告として `amark_cmark_spec_test --summary [spec.txt のパス]` で節ごとの一致数を出せる（Naos を通さない）
+naos_add_executable(amark_cmark_spec_test SOURCES cmark_spec_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_cmark_spec_test)
 target_compile_definitions(amark_cmark_spec_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
 

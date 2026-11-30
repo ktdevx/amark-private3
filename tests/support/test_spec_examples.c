@@ -8,6 +8,11 @@
  * 3 つの状態を行ごとに遷移させて例を集める。ライブラリのアロケータの計測に混ざらないよう、メモリは
  * C の標準ライブラリの malloc 系で確保する。
  */
+/* MSVC の C4996（fopen は安全でない）を /W4 /WX のもとで警告にしない。標準の fopen で十分な用途のため */
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "support/test_spec_examples.h"
 
 #include <stdbool.h>
