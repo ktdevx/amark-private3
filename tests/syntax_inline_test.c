@@ -32,6 +32,9 @@
  *     `&#32;&#32;` の直後の行末がソフト改行で文字参照のスペースが残ること、段落と見出しの最後の `\` が
  *     テキストになること（要件 6.6）
  *   - 規則を外した方言では元の文字のままテキストになること、確保の失敗が解析の失敗になり領域を残さないこと
+ *   - 強調と強い強調: flanking（Unicode の空白と句読点、内容の端を行末とみなす）、`_` の単語内の制限、入れ子、
+ *     rule of 3、強調を外した方言でのテキスト、cmark の病的入力の類型が時間内に規定の個数のノードになること、
+ *     確保の失敗（要件 1.3、7.1、7.2）
  */
 #include "syntax/syntax_internal.h"
 
@@ -1829,6 +1832,286 @@ NAOS_TEST(code_span_allocation_failure)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 強調と強い強調 ---- */
+
+/* 強調の規則に、記号の扱いを確かめるバックスラッシュエスケープとコードスパンの規則を加えた方言 */
+static amark_dialect_t *test_emphasis_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create, amark_syntax_code_span_create,
+                                                    amark_syntax_emphasis_create};
+
+    return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+NAOS_TEST(emphasis_basic)
+{
+    amark_dialect_t *dialect = test_emphasis_dialect();
+
+    /* 強調と強い強調（仕様の例 350、357、378、382） */
+    test_expect(dialect, LIT("*foo bar*"), "(document (paragraph (emphasis (text \"foo bar\"))))");
+    test_expect(dialect, LIT("_foo bar_"), "(document (paragraph (emphasis (text \"foo bar\"))))");
+    test_expect(dialect, LIT("**foo bar**"), "(document (paragraph (strong (text \"foo bar\"))))");
+    test_expect(dialect, LIT("__foo bar__"), "(document (paragraph (strong (text \"foo bar\"))))");
+
+    /* 単語内の `*` は開閉できる（仕様の例 355） */
+    test_expect(dialect, LIT("foo*bar*"), "(document (paragraph (text \"foo\") (emphasis (text \"bar\"))))");
+
+    /* 単語内の `_` は開閉しない（仕様の例 360、374、376） */
+    test_expect(dialect, LIT("foo_bar_"), "(document (paragraph (text \"foo_bar_\")))");
+    test_expect(dialect, LIT("_foo_bar"), "(document (paragraph (text \"_foo_bar\")))");
+    test_expect(dialect, LIT("_foo_bar_baz_"), "(document (paragraph (emphasis (text \"foo_bar_baz\"))))");
+
+    /* 空白の前後の並びは開かない・閉じない（仕様の例 351、366） */
+    test_expect(dialect, LIT("a * foo bar*"), "(document (paragraph (text \"a * foo bar*\")))");
+    test_expect(dialect, LIT("*foo bar *"), "(document (paragraph (text \"*foo bar *\")))");
+
+    /* 内容の端は行末（空白）とみなす（`*` の直前が内容の先頭、直後が内容の終わり） */
+    test_expect(dialect, LIT("*"), "(document (paragraph (text \"*\")))");
+    test_expect(dialect, LIT("**a"), "(document (paragraph (text \"**a\")))");
+    test_expect(dialect, LIT("a**"), "(document (paragraph (text \"a**\")))");
+
+    /* エスケープされた記号とコードスパンの中の記号は区切りにならない */
+    test_expect(dialect, LIT("*a\\*"), "(document (paragraph (text \"*a*\")))");
+    test_expect(dialect, LIT("*a `*`"), "(document (paragraph (text \"*a \") (code \"*\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(emphasis_unicode_flanking)
+{
+    amark_dialect_t *dialect = test_emphasis_dialect();
+
+    /* Unicode の句読点（`£` は Sc）の直後の `*` は、直前が英字なら left-flanking にならない（仕様の例 354 の形） */
+    test_expect(dialect, LIT("*\xC2\xA3*bar."), "(document (paragraph (text \"*\xC2\xA3*bar.\")))");
+    test_expect(dialect,
+                LIT("a*\xC2\xA3"
+                    "b*"),
+                "(document (paragraph (text \"a*\xC2\xA3"
+                "b*\")))");
+
+    /* `、`（Po）を挟む並び: 句読点の後の開きと句読点の前の閉じは成り立つ */
+    test_expect(dialect, LIT("\xE3\x80\x81*a*\xE3\x80\x81"),
+                "(document (paragraph (text \"\xE3\x80\x81\") (emphasis (text \"a\")) (text \"\xE3\x80\x81\")))");
+    test_expect(dialect,
+                LIT("a*\xE3\x80\x81"
+                    "b*"),
+                "(document (paragraph (text \"a*\xE3\x80\x81"
+                "b*\")))");
+    test_expect(dialect,
+                LIT("*\xE3\x80\x81"
+                    "a\xE3\x80\x81*"),
+                "(document (paragraph (emphasis (text \"\xE3\x80\x81"
+                "a\xE3\x80\x81\"))))");
+
+    /* Unicode の空白（U+00A0 は Zs）の後の並びは開かない（仕様の例 353） */
+    test_expect(dialect,
+                LIT("*\xC2\xA0"
+                    "a\xC2\xA0*"),
+                "(document (paragraph (text \"*\xC2\xA0"
+                "a\xC2\xA0*\")))");
+
+    /* `_` は Unicode の英字に挟まれても単語内（仕様の例 362 の形） */
+    test_expect(dialect, LIT("\xD0\xBF\xD1\x80_\xD1\x81_"),
+                "(document (paragraph (text \"\xD0\xBF\xD1\x80_\xD1\x81_\")))");
+
+    /* 句読点に挟まれた `_` は開閉できる（仕様の例 364 の形） */
+    test_expect(dialect, LIT("(_foo_)"), "(document (paragraph (text \"(\") (emphasis (text \"foo\")) (text \")\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(emphasis_nesting)
+{
+    amark_dialect_t *dialect = test_emphasis_dialect();
+
+    /* 強調の中の強い強調（仕様の例 411、410） */
+    test_expect(dialect, LIT("*foo**bar**baz*"),
+                "(document (paragraph (emphasis (text \"foo\") (strong (text \"bar\")) (text \"baz\"))))");
+    test_expect(dialect, LIT("*foo **bar** baz*"),
+                "(document (paragraph (emphasis (text \"foo \") (strong (text \"bar\")) (text \" baz\"))))");
+
+    /* 3 個以上の並び（仕様の例 467、468） */
+    test_expect(dialect, LIT("***foo***"), "(document (paragraph (emphasis (strong (text \"foo\")))))");
+    test_expect(dialect, LIT("_____foo_____"), "(document (paragraph (emphasis (strong (strong (text \"foo\"))))))");
+
+    /* 長さの異なる組（仕様の例 442、443、445） */
+    test_expect(dialect, LIT("**foo*"), "(document (paragraph (text \"*\") (emphasis (text \"foo\"))))");
+    test_expect(dialect, LIT("*foo**"), "(document (paragraph (emphasis (text \"foo\")) (text \"*\")))");
+    test_expect(dialect, LIT("****foo*"), "(document (paragraph (text \"***\") (emphasis (text \"foo\"))))");
+
+    /* 近い開きが先に使われる（仕様の例 469、472） */
+    test_expect(dialect, LIT("*foo _bar* baz_"),
+                "(document (paragraph (emphasis (text \"foo _bar\")) (text \" baz_\")))");
+    test_expect(dialect, LIT("*foo *bar baz*"),
+                "(document (paragraph (text \"*foo \") (emphasis (text \"bar baz\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(emphasis_rule_of_three)
+{
+    amark_dialect_t *dialect = test_emphasis_dialect();
+
+    /* 両用の並びとの和が 3 の倍数なら一致しない（仕様の例 412 と、閉じを `**` にした形） */
+    test_expect(dialect, LIT("*foo**bar*"), "(document (paragraph (emphasis (text \"foo**bar\"))))");
+    test_expect(dialect, LIT("*foo**bar**"), "(document (paragraph (text \"*foo\") (strong (text \"bar\"))))");
+
+    /* 両方の長さが 3 の倍数なら一致する（仕様の例 416、417） */
+    test_expect(dialect, LIT("foo***bar***baz"),
+                "(document (paragraph (text \"foo\") (emphasis (strong (text \"bar\"))) (text \"baz\")))");
+    test_expect(dialect, LIT("foo******bar*********baz"),
+                "(document (paragraph (text \"foo\") (strong (strong (strong (text \"bar\")))) (text \"***baz\")))");
+
+    /* 和が 3 の倍数でも、どちらも両用でなければ一致する（仕様の例 414） */
+    test_expect(dialect, LIT("*foo **bar***"),
+                "(document (paragraph (emphasis (text \"foo \") (strong (text \"bar\")))))");
+
+    /* 仕様の例 418、429 */
+    test_expect(dialect, LIT("*foo **bar *baz* bim** bop*"),
+                "(document (paragraph (emphasis (text \"foo \") (strong (text \"bar \") (emphasis (text \"baz\")) "
+                "(text \" bim\")) (text \" bop\"))))");
+    test_expect(dialect, LIT("**foo*bar*baz**"),
+                "(document (paragraph (strong (text \"foo\") (emphasis (text \"bar\")) (text \"baz\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(emphasis_removed_is_text)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create};
+    amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    /* 強調を外した方言では `*` と `_` がテキストのまま */
+    test_expect(dialect, LIT("*a* __b__"), "(document (paragraph (text \"*a* __b__\")))");
+    amark_dialect_destroy(dialect);
+}
+
+/* root の子孫のうち種別が type のノードの個数（再帰を使わない前順の走査） */
+static size_t test_count_type(const amark_node_t *root, amark_node_type_t type)
+{
+    const amark_node_t *node = amark_node_get_first_child(root);
+    size_t count = 0;
+
+    while (node != NULL)
+    {
+        if (amark_node_get_type(node) == type)
+        {
+            count++;
+        }
+
+        if (amark_node_get_first_child(node) != NULL)
+        {
+            node = amark_node_get_first_child(node);
+            continue;
+        }
+
+        while ((node != root) && (amark_node_get_next(node) == NULL))
+        {
+            node = amark_node_get_parent(node);
+        }
+
+        node = (node == root) ? NULL : amark_node_get_next(node);
+    }
+
+    return count;
+}
+
+/*
+ * open + unit×count + middle + tail×count の内容を解析し、CPU 時間 5 秒以内（要件 9.2 の目安）と、
+ * 強調・強い強調のノードの個数を確かめる
+ */
+static void test_check_emphasis_repeat(amark_dialect_t *dialect, const char *unit, size_t count, const char *middle,
+                                       const char *tail, size_t emphasis, size_t strong)
+{
+    amark_buffer_t input;
+    amark_slice_t data;
+    amark_node_t *doc = NULL;
+    size_t i;
+    clock_t begin;
+    double seconds;
+
+    test_build_repeat(&input, "", unit, count, middle);
+    for (i = 0; i < count; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, tail));
+    }
+
+    data = amark_buffer_as_slice(&input);
+    begin = clock();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data.data, data.len, NULL, &doc));
+    seconds = (double)(clock() - begin) / (double)CLOCKS_PER_SEC;
+    NAOS_CHECK_TRUE(seconds < 5.0);
+    NAOS_CHECK_UINT_EQ(emphasis, test_count_type(doc, AMARK_NODE_EMPHASIS));
+    NAOS_CHECK_UINT_EQ(strong, test_count_type(doc, AMARK_NODE_STRONG));
+
+    amark_node_destroy(doc);
+    amark_buffer_deinit(&input);
+}
+
+/* cmark の病的入力（pathological_tests.py）の強調の類型が時間内に規定の木になる */
+NAOS_TEST(emphasis_pathological_is_linear)
+{
+    amark_dialect_t *dialect = test_emphasis_dialect();
+
+    /* nested strong emph */
+    test_check_emphasis_repeat(dialect, "*a **a ", 32500u, "b", " a** a*", 32500u, 32500u);
+
+    /* many emph closers / openers（閉じだけ・開きだけの並び） */
+    test_check_emphasis_repeat(dialect, "a_ ", 32500u, "", "", 0u, 0u);
+    test_check_emphasis_repeat(dialect, "_a ", 32500u, "", "", 0u, 0u);
+    test_check_emphasis_repeat(dialect, "a* ", 32500u, "", "", 0u, 0u);
+    test_check_emphasis_repeat(dialect, "**a ", 32500u, "", "", 0u, 0u);
+
+    /* 両用の並びの連続: 隣り合う 2 つずつが組になる（"*a*a" は <em>a</em>a、"a**a**" は a<strong>a</strong>） */
+    test_check_emphasis_repeat(dialect, "*a", 30000u, "", "", 15000u, 0u);
+    test_check_emphasis_repeat(dialect, "a**", 30000u, "", "", 0u, 15000u);
+
+    /* mismatched openers and closers */
+    test_check_emphasis_repeat(dialect, "*a_ ", 25000u, "", "", 0u, 0u);
+
+    /* `*` と `_` が交互の両用の並び: 3 つごとに外側の 2 つが組になり間の 1 つを囲む（"*_*" で <em>_</em>） */
+    test_check_emphasis_repeat(dialect, "*_", 30000u, "", "", 20000u, 0u);
+
+    /* issue 389: 後ろの `*` の並びが前の開きと 1 つずつ一致する */
+    test_check_emphasis_repeat(dialect, "*a ", 20000u, "", "_a*_ ", 20000u, 0u);
+
+    /* openers and closers multiple of 3 */
+    test_check_emphasis_repeat(dialect, "a**b", 1u, "", "c* ", 0u, 0u);
+    test_check_emphasis_repeat(dialect, "c* ", 25000u, "a**b", "", 0u, 0u);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(emphasis_allocation_failure)
+{
+    static const char input[] = "*a **b** _c_ ***d*** e*";
+    amark_dialect_t *dialect = test_emphasis_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗（デリミタスタック、ノード）は解析の失敗になり、領域を残さない */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    test_expect(dialect, input, sizeof(input) - 1,
+                "(document (paragraph (emphasis (text \"a \") (strong (text \"b\")) (text \" \") "
+                "(emphasis (text \"c\")) (text \" \") (emphasis (strong (text \"d\"))) (text \" e\"))))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -1901,11 +2184,24 @@ NAOS_SUITE(code_span,
     NAOS_ADD_TEST(code_span_allocation_failure)
 )
 
+NAOS_SUITE(emphasis,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(emphasis_basic),
+    NAOS_ADD_TEST(emphasis_unicode_flanking),
+    NAOS_ADD_TEST(emphasis_nesting),
+    NAOS_ADD_TEST(emphasis_rule_of_three),
+    NAOS_ADD_TEST(emphasis_removed_is_text),
+    NAOS_ADD_TEST(emphasis_pathological_is_linear),
+    NAOS_ADD_TEST(emphasis_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
     NAOS_ADD_SUITE(link_scan),
     NAOS_ADD_SUITE(html_scan),
     NAOS_ADD_SUITE(text_rules),
-    NAOS_ADD_SUITE(code_span)
+    NAOS_ADD_SUITE(code_span),
+    NAOS_ADD_SUITE(emphasis)
 )
 /* clang-format on */

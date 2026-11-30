@@ -254,12 +254,12 @@ NAOS_TEST(preset_documents_use_implemented_rules)
 
     /*
      * 実装済みの規則（ブロック引用、区切り線、ATX 見出し、Setext 見出し、インデントコード、フェンスコード、
-     * HTML ブロック）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、それ以外は段落と
-     * テキストだけになる（各規則を実装するタスクで期待値を更新する）
+     * HTML ブロック、強調）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、それ以外は段落と
+     * テキストだけになる（各規則を実装するタスクで期待値を更新する）。HTML ブロックの中の `*h*` は強調にならない
      */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
     test_expect(dialect, LIT("# a\n\n*b*\n\n> c\n\n***"),
-                "(document (heading level=1 (text \"a\")) (paragraph (text \"*b*\")) "
+                "(document (heading level=1 (text \"a\")) (paragraph (emphasis (text \"b\"))) "
                 "(block_quote (paragraph (text \"c\"))) (thematic_break))");
     test_expect(dialect, LIT("d\n===\n\n    e\n\n```f\ng\n```\n\n<div>\n*h*\n\ni"),
                 "(document (heading level=1 (text \"d\")) (code_block \"e\\n\") (code_block info=\"f\" \"g\\n\") "
