@@ -19,6 +19,11 @@
  * - ATX 見出し（要件 5.2）: `#` 1〜6 個とその後の空白か行末、7 個の `#` と空白のない `#` の不成立、前後の空白と
  *   閉じの `#` の並びの除去（空白に続く並びだけが閉じであり、`#` で終わる語は内容に残る）、空の見出し、
  *   字下げ 4 の不成立、段落の中断、次の行に続かないこと
+ * - Setext 見出し（要件 5.1、5.3）: `=` の下線はレベル 1、`-` はレベル 2、段落の行全体（複数行）を引き取る
+ *   こと、内容の末尾の空白の除去、下線の後ろの空白と字下げ 3 以下、下線の中の空白・字下げ 4 の不成立、
+ *   区切り線より優先されること、段落がない `===` が段落のテキストになること、遅延継続の位置（引用の中の
+ *   段落の後の `>` のない行）の `---` が区切り線になること、段落の内容の処理器が段落を消費し尽くしたときは
+ *   見出しにならず、一部を消費したときは残りの行が見出しになること（処理器はテストの "~" の行を消費する）
  */
 #include "syntax/syntax_internal.h"
 
@@ -81,6 +86,15 @@ static amark_dialect_t *test_leaf_dialect(void)
 {
     static const test_rule_create_fn_t creates[] = {amark_syntax_thematic_break_create,
                                                     amark_syntax_atx_heading_create};
+
+    return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* Setext 見出しと区切り線の規則だけの方言 */
+static amark_dialect_t *test_setext_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create,
+                                                    amark_syntax_thematic_break_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -536,6 +550,188 @@ NAOS_TEST(atx_heading_interrupts_paragraph_and_ends_at_line)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- Setext 見出し（5.1、5.3） ---- */
+
+/* 段落の先頭から、最初の文字が '~' の行を消費する段落の内容の処理器（リンク参照定義の代わり） */
+static amark_error_t test_tilde_process(amark_block_context_t *ctx, amark_slice_t content, size_t *consumed_lines,
+                                        void *user_data)
+{
+    size_t pos = 0;
+    size_t lines = 0;
+
+    (void)ctx;
+    (void)user_data;
+
+    while ((pos < content.len) && (content.data[pos] == '~'))
+    {
+        while ((pos < content.len) && (content.data[pos] != '\n'))
+        {
+            pos++;
+        }
+
+        lines++;
+
+        if (pos < content.len)
+        {
+            pos++;
+        }
+    }
+
+    *consumed_lines = lines;
+
+    return AMARK_OK;
+}
+
+static const amark_paragraph_processor_t test_tilde_processor = {
+    {"test_tilde", sizeof("test_tilde") - 1}, /* name */
+    100,                                      /* priority */
+    test_tilde_process,                       /* process */
+    NULL                                      /* user_data */
+};
+
+static const amark_paragraph_processor_t *const test_tilde_processors[] = {&test_tilde_processor};
+
+static const amark_extension_desc_t test_tilde_desc = {
+    {"test_tilde", sizeof("test_tilde") - 1}, /* name */
+    NULL,                                     /* node_kinds */
+    0,                                        /* node_kind_count */
+    NULL,                                     /* block_syntaxes */
+    0,                                        /* block_syntax_count */
+    NULL,                                     /* inline_syntaxes */
+    0,                                        /* inline_syntax_count */
+    test_tilde_processors,                    /* paragraph_processors */
+    1,                                        /* paragraph_processor_count */
+    NULL,                                     /* postprocessors */
+    0,                                        /* postprocessor_count */
+    NULL,                                     /* state_create */
+    NULL,                                     /* state_destroy */
+    NULL                                      /* user_data */
+};
+
+NAOS_TEST(setext_heading_levels_by_underline_char)
+{
+    amark_dialect_t *dialect = test_setext_dialect();
+
+    test_expect(dialect, LIT("Foo *bar*\n========="), "(document (heading level=1 (text \"Foo *bar*\")))");
+    test_expect(dialect, LIT("Foo *bar*\n---------"), "(document (heading level=2 (text \"Foo *bar*\")))");
+
+    /* 下線の長さは任意（1 文字でもよい） */
+    test_expect(dialect, LIT("Foo\n="), "(document (heading level=1 (text \"Foo\")))");
+    test_expect(dialect, LIT("Foo\n-"), "(document (heading level=2 (text \"Foo\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_takes_all_paragraph_lines)
+{
+    amark_dialect_t *dialect = test_setext_dialect();
+
+    test_expect(dialect, LIT("Foo\nbar\n==="), "(document (heading level=1 (text \"Foo\\nbar\")))");
+    test_expect(dialect, LIT("  Foo\n bar\n  baz\n---"), "(document (heading level=2 (text \"Foo\\nbar\\nbaz\")))");
+
+    /* 見出しの後の行は新しい段落になり、段落は空行で区切られる */
+    test_expect(dialect, LIT("Foo\nBar\n---\nBaz"),
+                "(document (heading level=2 (text \"Foo\\nBar\")) (paragraph (text \"Baz\")))");
+    test_expect(dialect, LIT("Foo\n\nbar\n==="),
+                "(document (paragraph (text \"Foo\")) (heading level=1 (text \"bar\")))");
+    test_expect(dialect, LIT("Foo\n\n==="), "(document (paragraph (text \"Foo\")) (paragraph (text \"===\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_strips_trailing_whitespace)
+{
+    amark_dialect_t *dialect = test_setext_dialect();
+
+    test_expect(dialect, LIT("  Foo *bar\nbaz*\t\n===="), "(document (heading level=1 (text \"Foo *bar\\nbaz*\")))");
+    test_expect(dialect, LIT("Foo  \n-----"), "(document (heading level=2 (text \"Foo\")))");
+    test_expect(dialect, LIT("Foo \t \n==="), "(document (heading level=1 (text \"Foo\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_underline_indent_and_trailing_space)
+{
+    amark_dialect_t *dialect = test_setext_dialect();
+
+    test_expect(dialect, LIT("Foo\n   ----      "), "(document (heading level=2 (text \"Foo\")))");
+    test_expect(dialect, LIT("Foo\n= \t"), "(document (heading level=1 (text \"Foo\")))");
+
+    /* 字下げ 4 の下線は段落の遅延継続行になる */
+    test_expect(dialect, LIT("Foo\n    ---"), "(document (paragraph (text \"Foo\\n---\")))");
+
+    /* 下線の中に空白や他の文字があれば下線でない */
+    test_expect(dialect, LIT("Foo\n= ="), "(document (paragraph (text \"Foo\\n= =\")))");
+    test_expect(dialect, LIT("Foo\n==a"), "(document (paragraph (text \"Foo\\n==a\")))");
+    test_expect(dialect, LIT("Foo\n=-"), "(document (paragraph (text \"Foo\\n=-\")))");
+    test_expect(dialect, LIT("Foo\n--- -"), "(document (paragraph (text \"Foo\")) (thematic_break))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_takes_precedence_over_thematic_break)
+{
+    amark_dialect_t *dialect = test_setext_dialect();
+
+    test_expect(dialect, LIT("Foo\n---"), "(document (heading level=2 (text \"Foo\")))");
+    test_expect(dialect, LIT("---\nFoo\n---\nBar\n---\nBaz"),
+                "(document (thematic_break) (heading level=2 (text \"Foo\")) (heading level=2 (text \"Bar\")) "
+                "(paragraph (text \"Baz\")))");
+
+    /* 段落がなければ `---` は区切り線 */
+    test_expect(dialect, LIT("---"), "(document (thematic_break))");
+    test_expect(dialect, LIT("Foo\n\n---"), "(document (paragraph (text \"Foo\")) (thematic_break))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_without_paragraph_is_text)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create};
+    amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    test_expect(dialect, LIT("==="), "(document (paragraph (text \"===\")))");
+    test_expect(dialect, LIT("  =="), "(document (paragraph (text \"==\")))");
+
+    /* 区切り線の規則がない方言では、段落がない `---` も段落のテキスト */
+    test_expect(dialect, LIT("---"), "(document (paragraph (text \"---\")))");
+
+    /* 段落のテキストになった `===` の次の下線は、その段落を見出しにする */
+    test_expect(dialect, LIT("===\n==="), "(document (heading level=1 (text \"===\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_underline_at_lazy_position_is_thematic_break)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
+                                                    amark_syntax_thematic_break_create};
+    amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    test_expect(dialect, LIT("> Foo\n---"), "(document (block_quote (paragraph (text \"Foo\"))) (thematic_break))");
+
+    /* `===` は区切り線にならず、遅延継続行として引用の中の段落に加わる */
+    test_expect(dialect, LIT("> foo\nbar\n==="), "(document (block_quote (paragraph (text \"foo\\nbar\\n===\"))))");
+
+    /* 引用の中の段落の後の `>` の付いた下線は見出しになる */
+    test_expect(dialect, LIT("> Foo\n> ---"), "(document (block_quote (heading level=2 (text \"Foo\"))))");
+    test_expect(dialect, LIT("> Foo\n> bar\n> ==="), "(document (block_quote (heading level=1 (text \"Foo\\nbar\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(setext_heading_takes_lines_left_by_paragraph_processor)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create,
+                                                    amark_syntax_thematic_break_create};
+    amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+    amark_extension_t *ext = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_extension_create(&test_tilde_desc, &ext));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+
+    /* 処理器が段落を消費し尽くせば見出しにならず、`===` は段落のテキスト、`---` は区切り線になる */
+    test_expect(dialect, LIT("~a\n==="), "(document (paragraph (text \"===\")))");
+    test_expect(dialect, LIT("~a\n~b\n---"), "(document (thematic_break))");
+
+    /* 処理器が消費しなかった残りの行だけが見出しになる */
+    test_expect(dialect, LIT("~a\nFoo\nbar\n==="), "(document (heading level=1 (text \"Foo\\nbar\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -559,7 +755,15 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(atx_heading_strips_surrounding_whitespace),
     NAOS_ADD_TEST(atx_heading_removes_closing_sequence),
     NAOS_ADD_TEST(atx_heading_may_be_empty),
-    NAOS_ADD_TEST(atx_heading_interrupts_paragraph_and_ends_at_line)
+    NAOS_ADD_TEST(atx_heading_interrupts_paragraph_and_ends_at_line),
+    NAOS_ADD_TEST(setext_heading_levels_by_underline_char),
+    NAOS_ADD_TEST(setext_heading_takes_all_paragraph_lines),
+    NAOS_ADD_TEST(setext_heading_strips_trailing_whitespace),
+    NAOS_ADD_TEST(setext_heading_underline_indent_and_trailing_space),
+    NAOS_ADD_TEST(setext_heading_takes_precedence_over_thematic_break),
+    NAOS_ADD_TEST(setext_heading_without_paragraph_is_text),
+    NAOS_ADD_TEST(setext_heading_underline_at_lazy_position_is_thematic_break),
+    NAOS_ADD_TEST(setext_heading_takes_lines_left_by_paragraph_processor)
 )
 
 NAOS_MAIN(
