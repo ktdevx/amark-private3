@@ -2112,6 +2112,313 @@ NAOS_TEST(emphasis_allocation_failure)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- リンクと画像 ---- */
+
+/*
+ * リンクの規則に、定義を作るリンク参照定義の規則と、記号の扱いを確かめるバックスラッシュエスケープ・
+ * 文字参照・コードスパン・強調の規則を加えた方言
+ */
+static amark_dialect_t *test_link_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                                    amark_syntax_backslash_escape_create,
+                                                    amark_syntax_entity_create,
+                                                    amark_syntax_code_span_create,
+                                                    amark_syntax_emphasis_create,
+                                                    amark_syntax_link_create};
+
+    return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+NAOS_TEST(link_inline_forms)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* 宛先と title（仕様の例 482、483、484） */
+    test_expect(dialect, LIT("[link](/uri \"title\")"),
+                "(document (paragraph (link url=\"/uri\" title=\"title\" (text \"link\"))))");
+    test_expect(dialect, LIT("[link](/uri)"), "(document (paragraph (link url=\"/uri\" (text \"link\"))))");
+    test_expect(dialect, LIT("[](./target.md)"), "(document (paragraph (link url=\"./target.md\")))");
+
+    /* 宛先の省略と空の山括弧（仕様の例 485、487） */
+    test_expect(dialect, LIT("[link]()"), "(document (paragraph (link url=\"\" (text \"link\"))))");
+    test_expect(dialect, LIT("[link](<>)"), "(document (paragraph (link url=\"\" (text \"link\"))))");
+
+    /* 3 種の title、空白と行末 1 つ（仕様の例 505、508） */
+    test_expect(dialect, LIT("[a](/u 't') [b](/u (t)) [c](\n/u\n\"t\"\n)"),
+                "(document (paragraph (link url=\"/u\" title=\"t\" (text \"a\")) (text \" \") "
+                "(link url=\"/u\" title=\"t\" (text \"b\")) (text \" \") (link url=\"/u\" title=\"t\" (text \"c\"))))");
+
+    /* title と宛先を隔てる空白がなければ宛先の一部（仕様の例 488 の類） */
+    test_expect(dialect, LIT("[link](\"title\")"),
+                "(document (paragraph (link url=\"\\\"title\\\"\" (text \"link\"))))");
+
+    /* 宛先と title のエスケープと文字参照の解決（仕様の例 500、503） */
+    test_expect(dialect, LIT("[link](foo\\)\\:&amp;x \"a\\\"&quot;b\")"),
+                "(document (paragraph (link url=\"foo):&x\" title=\"a\\\"\\\"b\" (text \"link\"))))");
+
+    /* 空白を含む宛先、行末を含む山括弧の宛先は不成立（仕様の例 488、490） */
+    test_expect(dialect, LIT("[link](/my uri)"), "(document (paragraph (text \"[link](/my uri)\")))");
+    test_expect(dialect, LIT("[link](<foo\nbar>)"), "(document (paragraph (text \"[link](<foo\\nbar>)\")))");
+
+    /* 釣り合う括弧と山括弧の中の括弧（仕様の例 494、495） */
+    test_expect(dialect, LIT("[link](foo(and(bar)))"),
+                "(document (paragraph (link url=\"foo(and(bar))\" (text \"link\"))))");
+    test_expect(dialect, LIT("[link](<foo(and(bar)>)"),
+                "(document (paragraph (link url=\"foo(and(bar)\" (text \"link\"))))");
+
+    /* 閉じの `)` がない */
+    test_expect(dialect, LIT("[a](/u \"t\" x)"), "(document (paragraph (text \"[a](/u \\\"t\\\" x)\")))");
+    test_expect(dialect, LIT("[a](/u"), "(document (paragraph (text \"[a](/u\")))");
+
+    /* リンクテキストの中の強調とコードスパン（仕様の例 517、520） */
+    test_expect(dialect, LIT("[link *foo **bar** `#`*](/uri)"),
+                "(document (paragraph (link url=\"/uri\" (text \"link \") (emphasis (text \"foo \") "
+                "(strong (text \"bar\")) (text \" \") (code \"#\")))))");
+    test_expect(dialect, LIT("[link] bar](/uri)"), "(document (paragraph (text \"[link] bar](/uri)\")))");
+    test_expect(dialect, LIT("[link [foo [bar]]](/uri)"),
+                "(document (paragraph (link url=\"/uri\" (text \"link [foo [bar]]\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_no_link_in_link)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* リンクの中にリンクを作らない（仕様の例 526、527） */
+    test_expect(dialect, LIT("[foo [bar](/uri)](/uri)"),
+                "(document (paragraph (text \"[foo \") (link url=\"/uri\" (text \"bar\")) (text \"](/uri)\")))");
+    test_expect(dialect, LIT("[foo *[bar [baz](/uri)](/uri)*](/uri)"),
+                "(document (paragraph (text \"[foo \") (emphasis (text \"[bar \") (link url=\"/uri\" (text \"baz\")) "
+                "(text \"](/uri)\")) (text \"](/uri)\")))");
+
+    /* 参照のリンクでも同じ（仕様の例 541） */
+    test_expect(dialect, LIT("[ref]: /r\n\n[foo [bar](/uri)][ref]"),
+                "(document (paragraph (text \"[foo \") (link url=\"/uri\" (text \"bar\")) (text \"]\") "
+                "(link url=\"/r\" (text \"ref\"))))");
+
+    /* 画像の開きは無効にならず、画像の中のリンクは作る（仕様の例 528） */
+    test_expect(dialect, LIT("![[[foo](uri1)](uri2)](uri3)"),
+                "(document (paragraph (image url=\"uri3\" (text \"[\") (link url=\"uri1\" (text \"foo\")) "
+                "(text \"](uri2)\"))))");
+
+    /* リンクの中の画像は作る（仕様の例 525） */
+    test_expect(dialect, LIT("[![moon](moon.jpg)](/uri)"),
+                "(document (paragraph (link url=\"/uri\" (image url=\"moon.jpg\" (text \"moon\")))))");
+
+    /* リンクの後に積んだ開きは有効 */
+    test_expect(dialect, LIT("[a](/x) [b](/y)"),
+                "(document (paragraph (link url=\"/x\" (text \"a\")) (text \" \") (link url=\"/y\" (text \"b\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_images)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* 画像の各形（仕様の例 572、573、580、583、587、590） */
+    test_expect(dialect, LIT("![foo](/url \"title\")"),
+                "(document (paragraph (image url=\"/url\" title=\"title\" (text \"foo\"))))");
+    test_expect(dialect, LIT("![foo *bar*](train.jpg)"),
+                "(document (paragraph (image url=\"train.jpg\" (text \"foo \") (emphasis (text \"bar\")))))");
+    test_expect(dialect, LIT("![foo *bar*][foobar]\n\n[FOOBAR]: train.jpg \"t\""),
+                "(document (paragraph (image url=\"train.jpg\" title=\"t\" (text \"foo \") "
+                "(emphasis (text \"bar\")))))");
+    test_expect(dialect, LIT("![foo][]\n\n[foo]: /url"), "(document (paragraph (image url=\"/url\" (text \"foo\"))))");
+    test_expect(dialect, LIT("![foo]\n\n[foo]: /url"), "(document (paragraph (image url=\"/url\" (text \"foo\"))))");
+    test_expect(dialect, LIT("!\\[foo]\n\n[foo]: /url"), "(document (paragraph (text \"![foo]\")))");
+    test_expect(dialect, LIT("\\![foo]\n\n[foo]: /url"),
+                "(document (paragraph (text \"!\") (link url=\"/url\" (text \"foo\"))))");
+
+    /* `[` の続かない `!` と閉じのない `![` はテキスト */
+    test_expect(dialect, LIT("a! ![b"), "(document (paragraph (text \"a! ![b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_references)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* 完全・省略・ショートカットの参照（仕様の例 526、553、562） */
+    test_expect(dialect, LIT("[foo][bar]\n\n[bar]: /url \"title\""),
+                "(document (paragraph (link url=\"/url\" title=\"title\" (text \"foo\"))))");
+    test_expect(dialect, LIT("[foo][]\n\n[foo]: /url \"title\""),
+                "(document (paragraph (link url=\"/url\" title=\"title\" (text \"foo\"))))");
+    test_expect(dialect, LIT("[foo]\n\n[foo]: /url \"title\""),
+                "(document (paragraph (link url=\"/url\" title=\"title\" (text \"foo\"))))");
+
+    /* ラベルの正規化: 大文字小文字の畳み込みと空白（仕様の例 540、543） */
+    test_expect(dialect, LIT("[Foo\n  bar]: /url\n\n[Baz][Foo bar]"),
+                "(document (paragraph (link url=\"/url\" (text \"Baz\"))))");
+    test_expect(dialect, LIT("[\xe1\xba\x9e]\n\n[SS]: /url"),
+                "(document (paragraph (link url=\"/url\" (text \"\xe1\xba\x9e\"))))");
+
+    /* 省略・ショートカットのリンクテキストの強調はラベルでは生のまま（仕様の例 554、563） */
+    test_expect(dialect, LIT("[*foo* bar][]\n\n[*foo* bar]: /url"),
+                "(document (paragraph (link url=\"/url\" (emphasis (text \"foo\")) (text \" bar\"))))");
+
+    /* エスケープされない括弧を含むテキストはラベルにならない（仕様の例 545、547） */
+    test_expect(dialect, LIT("[foo][ref[]\n\n[ref[]: /uri"),
+                "(document (paragraph (text \"[foo][ref[]\")) (paragraph (text \"[ref[]: /uri\")))");
+    test_expect(dialect, LIT("[[foo]]\n\n[[foo]]: /url"),
+                "(document (paragraph (text \"[[foo]]\")) (paragraph (text \"[[foo]]: /url\")))");
+
+    /* 空白だけのラベル（仕様の例 552） */
+    test_expect(dialect, LIT("[\n ]\n\n[\n ]: /uri"),
+                "(document (paragraph (text \"[\\n]\")) (paragraph (text \"[\\n]: /uri\")))");
+
+    /* インラインの形が優先し、不成立なら参照を試す（仕様の例 568、569） */
+    test_expect(dialect, LIT("[foo]()\n\n[foo]: /url1"), "(document (paragraph (link url=\"\" (text \"foo\"))))");
+    test_expect(dialect, LIT("[foo](not a link)\n\n[foo]: /url1"),
+                "(document (paragraph (link url=\"/url1\" (text \"foo\")) (text \"(not a link)\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_undefined_and_failed_references)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* 未定義の参照は括弧をテキストにし、中は通常どおり解釈する（要件 7.6） */
+    test_expect(dialect, LIT("[foo] [*bar*][] [baz][x]"),
+                "(document (paragraph (text \"[foo] [\") (emphasis (text \"bar\")) (text \"][] [baz][x]\")))");
+
+    /* 完全参照が不成立なら `[label]` は消費せず、後ろのラベルが別のリンクになる（仕様の例 570、571） */
+    test_expect(dialect, LIT("[foo][bar][baz]\n\n[baz]: /url"),
+                "(document (paragraph (text \"[foo]\") (link url=\"/url\" (text \"bar\"))))");
+    test_expect(dialect, LIT("[foo][bar][baz]\n\n[baz]: /url1\n[bar]: /url2"),
+                "(document (paragraph (link url=\"/url2\" (text \"foo\")) (link url=\"/url1\" (text \"baz\"))))");
+    test_expect(dialect, LIT("[foo][bar][baz]\n\n[baz]: /url1\n[foo]: /url2"),
+                "(document (paragraph (text \"[foo]\") (link url=\"/url1\" (text \"bar\"))))");
+
+    /* 完全参照が不成立ならショートカットを試さない */
+    test_expect(dialect, LIT("[foo][x]\n\n[foo]: /url"), "(document (paragraph (text \"[foo][x]\")))");
+
+    /* 開きのない `]` */
+    test_expect(dialect, LIT("a] b"), "(document (paragraph (text \"a] b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_removed_is_text)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create};
+    amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    /* リンクの規則を外した方言では括弧がテキストのまま */
+    test_expect(dialect, LIT("[a](/u) ![b](/v) [c]\n\n[c]: /w"),
+                "(document (paragraph (text \"[a](/u) ![b](/v) [c]\")))");
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * "[a]: " + url（長さ url_len）の定義の後に、長さ prefix_len の段落と、"[a] " を count 個並べた段落を解析する
+ * （"[a][a]" は 1 つの完全参照になるのでスペースで隔てる）
+ */
+static amark_node_t *test_parse_expansion(amark_dialect_t *dialect, size_t url_len, size_t prefix_len, size_t count)
+{
+    amark_buffer_t input;
+    amark_slice_t data;
+    amark_node_t *doc = NULL;
+    size_t i;
+
+    amark_buffer_init(&input);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, "[a]: /"));
+    for (i = 1; i < url_len; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, 'u'));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, "\n\n"));
+    if (prefix_len > 0u)
+    {
+        /* `[` を含む内容は、リンクの規則が見た内容の合計の長さに数えられる */
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, '['));
+        for (i = 1; i < prefix_len; i++)
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, 'x'));
+        }
+
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, "\n\n"));
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, "[a] "));
+    }
+
+    data = amark_buffer_as_slice(&input);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data.data, data.len, NULL, &doc));
+    amark_buffer_deinit(&input);
+
+    return doc;
+}
+
+/* 展開量の上限の境界: 複製した url の合計が上限ちょうどまではリンク、超える参照からテキスト（要件 9.4） */
+static void test_check_expansion(amark_dialect_t *dialect, size_t url_len, size_t prefix_len, size_t count,
+                                 size_t links)
+{
+    amark_node_t *doc = test_parse_expansion(dialect, url_len, prefix_len, count);
+
+    NAOS_CHECK_UINT_EQ(links, test_count_type(doc, AMARK_NODE_LINK));
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(link_expansion_limit)
+{
+    amark_dialect_t *dialect = test_link_dialect();
+
+    /* 下限 100000 バイト: 1000 バイトの url は 100 回まで複製し、101 回目からテキスト */
+    test_check_expansion(dialect, 1000u, 0u, 100u, 100u);
+    test_check_expansion(dialect, 1000u, 0u, 101u, 100u);
+    test_check_expansion(dialect, 1000u, 0u, 150u, 100u);
+
+    /* 1 回で上限ちょうど近くまで複製した後は、次の参照が上限を超えるので不成立 */
+    test_check_expansion(dialect, 99999u, 0u, 2u, 1u);
+
+    /* インライン解析した内容の合計が 100000 を超えれば上限はその長さになる（150000 + "[a] "×N の段落の長さ） */
+    test_check_expansion(dialect, 1000u, 150000u, 150u, 150u);
+    test_check_expansion(dialect, 1000u, 150000u, 160u, 150u);
+
+    /* インラインのリンクは上限に数えない */
+    test_expect(dialect, LIT("[a](/u)"), "(document (paragraph (link url=\"/u\" (text \"a\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_allocation_failure)
+{
+    static const char input[] = "[r]: /r\\*&amp; \"t\"\n\n[a *b*](/u\\) \"t&quot;\") ![c][r] [r] [d][]";
+    amark_dialect_t *dialect = test_link_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗（ブラケット、一時バッファ、ノード、正規化の鍵）は解析の失敗になり、領域を残さない */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    test_expect(dialect, input, sizeof(input) - 1,
+                "(document (paragraph (link url=\"/u)\" title=\"t\\\"\" (text \"a \") (emphasis (text \"b\"))) "
+                "(text \" \") (image url=\"/r*&\" title=\"t\" (text \"c\")) (text \" \") "
+                "(link url=\"/r*&\" title=\"t\" (text \"r\")) (text \" [d][]\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -2196,12 +2503,26 @@ NAOS_SUITE(emphasis,
     NAOS_ADD_TEST(emphasis_allocation_failure)
 )
 
+NAOS_SUITE(link,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(link_inline_forms),
+    NAOS_ADD_TEST(link_no_link_in_link),
+    NAOS_ADD_TEST(link_images),
+    NAOS_ADD_TEST(link_references),
+    NAOS_ADD_TEST(link_undefined_and_failed_references),
+    NAOS_ADD_TEST(link_removed_is_text),
+    NAOS_ADD_TEST(link_expansion_limit),
+    NAOS_ADD_TEST(link_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
     NAOS_ADD_SUITE(link_scan),
     NAOS_ADD_SUITE(html_scan),
     NAOS_ADD_SUITE(text_rules),
     NAOS_ADD_SUITE(code_span),
-    NAOS_ADD_SUITE(emphasis)
+    NAOS_ADD_SUITE(emphasis),
+    NAOS_ADD_SUITE(link)
 )
 /* clang-format on */
