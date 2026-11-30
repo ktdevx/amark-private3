@@ -1414,10 +1414,9 @@ static amark_dialect_t *test_rule_dialect(const test_rule_create_fn_t *creates, 
  */
 static amark_dialect_t *test_text_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {
-        amark_syntax_atx_heading_create, amark_syntax_backslash_escape_create,
-        amark_syntax_entity_create,      amark_syntax_emphasis_create,
-        amark_syntax_link_create,        amark_syntax_line_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_atx_heading_create, amark_syntax_backslash_escape_create,
+                                             amark_syntax_entity_create,      amark_syntax_emphasis_create,
+                                             amark_syntax_link_create,        amark_syntax_line_break_create};
 
     return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -1581,7 +1580,7 @@ NAOS_TEST(trailing_backslash_is_text)
 
 NAOS_TEST(removed_rules_leave_text)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_emphasis_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_emphasis_create};
     amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     /* 規則のない方言では `\`、文字参照、行末が元の文字のままテキストになる */
@@ -1629,8 +1628,7 @@ NAOS_TEST(text_rules_allocation_failure)
 /* コードスパンと、コードスパンの中でエスケープが効かないことを確かめるためのバックスラッシュエスケープの方言 */
 static amark_dialect_t *test_code_span_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create,
-                                                    amark_syntax_code_span_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create, amark_syntax_code_span_create};
 
     return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -1842,8 +1840,8 @@ NAOS_TEST(code_span_allocation_failure)
 /* 強調の規則に、記号の扱いを確かめるバックスラッシュエスケープとコードスパンの規則を加えた方言 */
 static amark_dialect_t *test_emphasis_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create, amark_syntax_code_span_create,
-                                                    amark_syntax_emphasis_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create, amark_syntax_code_span_create,
+                                             amark_syntax_emphasis_create};
 
     return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -1979,7 +1977,7 @@ NAOS_TEST(emphasis_rule_of_three)
 
 NAOS_TEST(emphasis_removed_is_text)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create};
     amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     /* 強調を外した方言では `*` と `_` がテキストのまま */
@@ -2125,12 +2123,12 @@ NAOS_TEST(emphasis_allocation_failure)
  */
 static amark_dialect_t *test_link_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
-                                                    amark_syntax_backslash_escape_create,
-                                                    amark_syntax_entity_create,
-                                                    amark_syntax_code_span_create,
-                                                    amark_syntax_emphasis_create,
-                                                    amark_syntax_link_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                             amark_syntax_backslash_escape_create,
+                                             amark_syntax_entity_create,
+                                             amark_syntax_code_span_create,
+                                             amark_syntax_emphasis_create,
+                                             amark_syntax_link_create};
 
     return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -2305,7 +2303,7 @@ NAOS_TEST(link_undefined_and_failed_references)
 
 NAOS_TEST(link_removed_is_text)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create};
     amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     /* リンクの規則を外した方言では括弧がテキストのまま */
@@ -2429,14 +2427,14 @@ NAOS_TEST(link_allocation_failure)
 /* オートリンクと生 HTML に、優先順位を確かめるためのエスケープ・コードスパン・強調・リンクの規則を加えた方言 */
 static amark_dialect_t *test_angle_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
-                                                    amark_syntax_backslash_escape_create,
-                                                    amark_syntax_entity_create,
-                                                    amark_syntax_code_span_create,
-                                                    amark_syntax_emphasis_create,
-                                                    amark_syntax_link_create,
-                                                    amark_syntax_autolink_create,
-                                                    amark_syntax_html_inline_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                             amark_syntax_backslash_escape_create,
+                                             amark_syntax_entity_create,
+                                             amark_syntax_code_span_create,
+                                             amark_syntax_emphasis_create,
+                                             amark_syntax_link_create,
+                                             amark_syntax_autolink_create,
+                                             amark_syntax_html_inline_create};
 
     return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -2686,10 +2684,9 @@ NAOS_TEST(angle_precedence)
 
 NAOS_TEST(angle_rules_removed)
 {
-    static const test_rule_create_fn_t without_html[] = {amark_syntax_backslash_escape_create,
-                                                         amark_syntax_emphasis_create, amark_syntax_autolink_create};
-    static const test_rule_create_fn_t without_both[] = {amark_syntax_backslash_escape_create,
-                                                         amark_syntax_emphasis_create};
+    const test_rule_create_fn_t without_html[] = {amark_syntax_backslash_escape_create, amark_syntax_emphasis_create,
+                                                  amark_syntax_autolink_create};
+    const test_rule_create_fn_t without_both[] = {amark_syntax_backslash_escape_create, amark_syntax_emphasis_create};
     amark_dialect_t *dialect = test_rule_dialect(without_html, sizeof(without_html) / sizeof(without_html[0]));
 
     /* 生 HTML を外した方言ではタグがテキストになり、中の記号は他の規則で解釈され、オートリンクは残る */

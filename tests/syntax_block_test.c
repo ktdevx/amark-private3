@@ -101,7 +101,7 @@ static amark_dialect_t *test_block_dialect(const test_rule_create_fn_t *creates,
 /* ブロック引用の規則だけの方言 */
 static amark_dialect_t *test_quote_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -109,8 +109,7 @@ static amark_dialect_t *test_quote_dialect(void)
 /* 区切り線と ATX 見出しの規則だけの方言 */
 static amark_dialect_t *test_leaf_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_thematic_break_create,
-                                                    amark_syntax_atx_heading_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_thematic_break_create, amark_syntax_atx_heading_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -118,8 +117,7 @@ static amark_dialect_t *test_leaf_dialect(void)
 /* Setext 見出しと区切り線の規則だけの方言 */
 static amark_dialect_t *test_setext_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create,
-                                                    amark_syntax_thematic_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create, amark_syntax_thematic_break_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -127,8 +125,8 @@ static amark_dialect_t *test_setext_dialect(void)
 /* ブロック引用、インデントコード、フェンスコードの規則だけの方言 */
 static amark_dialect_t *test_code_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_indented_code_create,
-                                                    amark_syntax_fenced_code_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_indented_code_create,
+                                             amark_syntax_fenced_code_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -136,7 +134,7 @@ static amark_dialect_t *test_code_dialect(void)
 /* ブロック引用と HTML ブロックの規則だけの方言 */
 static amark_dialect_t *test_html_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_html_block_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_html_block_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -492,8 +490,7 @@ NAOS_TEST(thematic_break_interrupts_paragraph)
 
 NAOS_TEST(thematic_break_inside_block_quote)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create,
-                                                    amark_syntax_thematic_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_thematic_break_create};
     amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     test_expect(dialect, LIT("> a\n> ***\n> b"),
@@ -756,7 +753,7 @@ NAOS_TEST(setext_heading_takes_precedence_over_thematic_break)
 
 NAOS_TEST(setext_heading_without_paragraph_is_text)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create};
     amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     test_expect(dialect, LIT("==="), "(document (paragraph (text \"===\")))");
@@ -772,8 +769,8 @@ NAOS_TEST(setext_heading_without_paragraph_is_text)
 
 NAOS_TEST(setext_heading_underline_at_lazy_position_is_thematic_break)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
-                                                    amark_syntax_thematic_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
+                                             amark_syntax_thematic_break_create};
     amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     test_expect(dialect, LIT("> Foo\n---"), "(document (block_quote (paragraph (text \"Foo\"))) (thematic_break))");
@@ -789,8 +786,7 @@ NAOS_TEST(setext_heading_underline_at_lazy_position_is_thematic_break)
 
 NAOS_TEST(setext_heading_takes_lines_left_by_paragraph_processor)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create,
-                                                    amark_syntax_thematic_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_setext_heading_create, amark_syntax_thematic_break_create};
     amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
     amark_extension_t *ext = NULL;
 
@@ -1290,9 +1286,9 @@ static amark_dialect_t *test_definition_dialect(const test_rule_create_fn_t *cre
 /* リンク参照定義、ブロック引用、Setext 見出し、区切り線の規則と後処理の方言 */
 static amark_dialect_t *test_reference_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
-                                                    amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
-                                                    amark_syntax_thematic_break_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                             amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
+                                             amark_syntax_thematic_break_create};
 
     return test_definition_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -1506,7 +1502,7 @@ NAOS_TEST(link_reference_definition_allocation_failure)
 NAOS_TEST(link_reference_definition_removed_dialect_makes_paragraph)
 {
     static const char *const keys[] = {"foo", NULL};
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
     amark_dialect_t *dialect = test_definition_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     /* リンク参照定義の規則がない方言では、定義の行は段落のテキストで、定義テーブルに何も登録されない */
@@ -1520,8 +1516,8 @@ NAOS_TEST(link_reference_definition_removed_dialect_makes_paragraph)
 /* リスト、ブロック引用、区切り線、インデントコードの規則だけの方言 */
 static amark_dialect_t *test_list_dialect(void)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_thematic_break_create,
-                                                    amark_syntax_indented_code_create, amark_syntax_list_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_thematic_break_create,
+                                             amark_syntax_indented_code_create, amark_syntax_list_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -1767,7 +1763,7 @@ NAOS_TEST(list_allocation_failure)
 
 NAOS_TEST(list_removed_dialect_makes_paragraph)
 {
-    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+    const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
     amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 
     /* リストの規則がない方言では、項目の行は段落のテキスト */

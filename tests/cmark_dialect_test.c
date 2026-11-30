@@ -382,7 +382,7 @@ NAOS_TEST(all_rules_can_be_removed)
 
 NAOS_TEST(preset_equals_dialect_built_from_rules)
 {
-    static amark_error_t (*const creates[])(amark_extension_t **ext) = {
+    amark_error_t (*const creates[])(amark_extension_t **ext) = {
         amark_syntax_thematic_break_create,
         amark_syntax_atx_heading_create,
         amark_syntax_setext_heading_create,

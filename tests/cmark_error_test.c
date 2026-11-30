@@ -33,6 +33,95 @@
 #include <stdio.h>
 #include <string.h>
 
+/*
+ * 規則の生成関数を呼ぶだけのファイル内の関数。動的構成の MSVC では dllimport の関数のアドレスが定数でないため
+ * （C4232）、静的な表には公開関数ではなくこれらのアドレスを置く
+ */
+static amark_error_t test_rule_atx_heading_create(amark_extension_t **ext)
+{
+    return amark_syntax_atx_heading_create(ext);
+}
+
+static amark_error_t test_rule_autolink_create(amark_extension_t **ext)
+{
+    return amark_syntax_autolink_create(ext);
+}
+
+static amark_error_t test_rule_backslash_escape_create(amark_extension_t **ext)
+{
+    return amark_syntax_backslash_escape_create(ext);
+}
+
+static amark_error_t test_rule_block_quote_create(amark_extension_t **ext)
+{
+    return amark_syntax_block_quote_create(ext);
+}
+
+static amark_error_t test_rule_code_span_create(amark_extension_t **ext)
+{
+    return amark_syntax_code_span_create(ext);
+}
+
+static amark_error_t test_rule_emphasis_create(amark_extension_t **ext)
+{
+    return amark_syntax_emphasis_create(ext);
+}
+
+static amark_error_t test_rule_entity_create(amark_extension_t **ext)
+{
+    return amark_syntax_entity_create(ext);
+}
+
+static amark_error_t test_rule_fenced_code_create(amark_extension_t **ext)
+{
+    return amark_syntax_fenced_code_create(ext);
+}
+
+static amark_error_t test_rule_html_block_create(amark_extension_t **ext)
+{
+    return amark_syntax_html_block_create(ext);
+}
+
+static amark_error_t test_rule_html_inline_create(amark_extension_t **ext)
+{
+    return amark_syntax_html_inline_create(ext);
+}
+
+static amark_error_t test_rule_indented_code_create(amark_extension_t **ext)
+{
+    return amark_syntax_indented_code_create(ext);
+}
+
+static amark_error_t test_rule_line_break_create(amark_extension_t **ext)
+{
+    return amark_syntax_line_break_create(ext);
+}
+
+static amark_error_t test_rule_link_create(amark_extension_t **ext)
+{
+    return amark_syntax_link_create(ext);
+}
+
+static amark_error_t test_rule_link_reference_definition_create(amark_extension_t **ext)
+{
+    return amark_syntax_link_reference_definition_create(ext);
+}
+
+static amark_error_t test_rule_list_create(amark_extension_t **ext)
+{
+    return amark_syntax_list_create(ext);
+}
+
+static amark_error_t test_rule_setext_heading_create(amark_extension_t **ext)
+{
+    return amark_syntax_setext_heading_create(ext);
+}
+
+static amark_error_t test_rule_thematic_break_create(amark_extension_t **ext)
+{
+    return amark_syntax_thematic_break_create(ext);
+}
+
 /* 文字列リテラル（NUL を含んでよい）とその長さ */
 #define LIT(s) (s), (sizeof(s) - 1)
 
@@ -53,23 +142,23 @@ typedef struct test_rule
 
 /* 17 の規則（規則の表の順） */
 static const test_rule_t test_rules[] = {
-    {amark_syntax_thematic_break_create, AMARK_SYNTAX_THEMATIC_BREAK_NAME},
-    {amark_syntax_atx_heading_create, AMARK_SYNTAX_ATX_HEADING_NAME},
-    {amark_syntax_setext_heading_create, AMARK_SYNTAX_SETEXT_HEADING_NAME},
-    {amark_syntax_indented_code_create, AMARK_SYNTAX_INDENTED_CODE_NAME},
-    {amark_syntax_fenced_code_create, AMARK_SYNTAX_FENCED_CODE_NAME},
-    {amark_syntax_html_block_create, AMARK_SYNTAX_HTML_BLOCK_NAME},
-    {amark_syntax_link_reference_definition_create, AMARK_SYNTAX_LINK_REFERENCE_DEFINITION_NAME},
-    {amark_syntax_block_quote_create, AMARK_SYNTAX_BLOCK_QUOTE_NAME},
-    {amark_syntax_list_create, AMARK_SYNTAX_LIST_NAME},
-    {amark_syntax_backslash_escape_create, AMARK_SYNTAX_BACKSLASH_ESCAPE_NAME},
-    {amark_syntax_entity_create, AMARK_SYNTAX_ENTITY_NAME},
-    {amark_syntax_code_span_create, AMARK_SYNTAX_CODE_SPAN_NAME},
-    {amark_syntax_emphasis_create, AMARK_SYNTAX_EMPHASIS_NAME},
-    {amark_syntax_link_create, AMARK_SYNTAX_LINK_NAME},
-    {amark_syntax_autolink_create, AMARK_SYNTAX_AUTOLINK_NAME},
-    {amark_syntax_html_inline_create, AMARK_SYNTAX_HTML_INLINE_NAME},
-    {amark_syntax_line_break_create, AMARK_SYNTAX_LINE_BREAK_NAME},
+    {test_rule_thematic_break_create, AMARK_SYNTAX_THEMATIC_BREAK_NAME},
+    {test_rule_atx_heading_create, AMARK_SYNTAX_ATX_HEADING_NAME},
+    {test_rule_setext_heading_create, AMARK_SYNTAX_SETEXT_HEADING_NAME},
+    {test_rule_indented_code_create, AMARK_SYNTAX_INDENTED_CODE_NAME},
+    {test_rule_fenced_code_create, AMARK_SYNTAX_FENCED_CODE_NAME},
+    {test_rule_html_block_create, AMARK_SYNTAX_HTML_BLOCK_NAME},
+    {test_rule_link_reference_definition_create, AMARK_SYNTAX_LINK_REFERENCE_DEFINITION_NAME},
+    {test_rule_block_quote_create, AMARK_SYNTAX_BLOCK_QUOTE_NAME},
+    {test_rule_list_create, AMARK_SYNTAX_LIST_NAME},
+    {test_rule_backslash_escape_create, AMARK_SYNTAX_BACKSLASH_ESCAPE_NAME},
+    {test_rule_entity_create, AMARK_SYNTAX_ENTITY_NAME},
+    {test_rule_code_span_create, AMARK_SYNTAX_CODE_SPAN_NAME},
+    {test_rule_emphasis_create, AMARK_SYNTAX_EMPHASIS_NAME},
+    {test_rule_link_create, AMARK_SYNTAX_LINK_NAME},
+    {test_rule_autolink_create, AMARK_SYNTAX_AUTOLINK_NAME},
+    {test_rule_html_inline_create, AMARK_SYNTAX_HTML_INLINE_NAME},
+    {test_rule_line_break_create, AMARK_SYNTAX_LINE_BREAK_NAME},
 };
 
 #define TEST_RULE_COUNT (sizeof(test_rules) / sizeof(test_rules[0]))
