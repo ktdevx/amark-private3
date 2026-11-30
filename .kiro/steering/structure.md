@@ -63,10 +63,12 @@
 ### テストデータ
 **Location**: `tests/data/`
 **Purpose**: テストが読むデータ（例: `tests/data/commonmark/` の仕様の例）
+**Pattern**: 上流から取得したデータは改変せずに固定し、版をファイル名に含める（例: `tests/data/commonmark/spec-0.31.2.txt`）。ライセンス・出典・SHA-256 を同じディレクトリの `LICENSE.txt` に記し、`THIRD_PARTY_NOTICES.md` にも載せる。パスはコンパイル定義（例: `AMARK_CMARK_SPEC_PATH`）でテストに渡す
 
 ### 生成ツール
 **Location**: `tools/`
 **Purpose**: 表などを生成するスクリプト（例: Unicode の分類表、HTML の実体参照表）。手で実行し、生成物を `src/` にコミットする。ビルドや CI からは実行しない
+**Pattern**: 開発時だけの Python スクリプト（ビルドは Python を必要としない）。生成物の先頭に著作権ヘッダと出典・版・SHA-256・ライセンスを書く。現在の生成器: `tools/generate_unicode_tables.py`（UnicodeData.txt と CaseFolding.txt → `src/base/unicode_class_data.c`、`src/syntax/syntax_case_fold_data.c`）、`tools/generate_entity_table.py`（entities.json → `src/syntax/syntax_entity_data.c`）
 
 ### ビルド補助
 **Location**: `cmake/`
@@ -117,4 +119,4 @@
 ---
 _Document patterns, not file trees. New files following patterns shouldn't require updates_
 
-_updated_at: 2026-11-28 — 規則（`src/syntax/`、`amark/syntax.h`、方言の接頭辞なしの拡張名）と方言プリセット（`src/cmark/`）を分ける構成に変更。2026-11-27 — foundation の実装に同期: テストからの include の書き方を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。CommonMark モジュールの名前を `cmark` に。`src/` をサブディレクトリに分割。各 spec の設計に合わせて公開ヘッダの配置、テスト補助の命名、テストデータ・生成ツールの置き場所、共有の骨組みファイルの追記規則を反映。レンダラ共通層（旧 `src/render/`）を廃し、フック表と走査駆動部を node-tree の非公開モジュール `src/tree/node_walk` へ移した。`version.h` を生成から手書き（バージョンの唯一の出所）に変更_
+_updated_at: 2026-11-30 — 開発用の生成器（`tools/generate_unicode_tables.py`、`tools/generate_entity_table.py`）と固定したテストデータ（`tests/data/commonmark/`）の約束を追記。2026-11-28 — 規則（`src/syntax/`、`amark/syntax.h`、方言の接頭辞なしの拡張名）と方言プリセット（`src/cmark/`）を分ける構成に変更。2026-11-27 — foundation の実装に同期: テストからの include の書き方を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。CommonMark モジュールの名前を `cmark` に。`src/` をサブディレクトリに分割。各 spec の設計に合わせて公開ヘッダの配置、テスト補助の命名、テストデータ・生成ツールの置き場所、共有の骨組みファイルの追記規則を反映。レンダラ共通層（旧 `src/render/`）を廃し、フック表と走査駆動部を node-tree の非公開モジュール `src/tree/node_walk` へ移した。`version.h` を生成から手書き（バージョンの唯一の出所）に変更_

@@ -7,7 +7,10 @@
  * CommonMark 方言プリセットのテスト。方言の生成の空ポインタの拒否、プリセットが 17 の規則を規則の拡張名で
  * 表の順に含み凍結されていないこと、後から自作の拡張を追加できること、規則の拡張名での取り外しによる
  * 部分集合、プリセットと規則の生成関数で同じ規則を並べた方言の解析結果が同一であること、生成の途中の
- * 失敗で作りかけの方言と拡張が残らず出力先が変わらないことを確かめる。
+ * 失敗で作りかけの方言と拡張が残らず出力先が変わらないことを確かめる。簡易パース（amark_cmark_parse）と
+ * HTML への簡易変換（amark_cmark_convert_to_html）について、通常のパースとの木の同一性、方言を保持しなくても
+ * 文書が使えること、出力先の既存の内容への追記、既定の安全性、空ポインタと長さの検査、失敗時に出力先が
+ * 変わらないことを確かめる。
  *
  * parser-core に適用済みの契約（commonmark の設計の Cross-Spec Change Note）に依存する振る舞いの確認:
  * - C1（寿命の義務の限定）: 本ファイルの standard_kind_document_outlives_dialect_and_parser で確かめる。
@@ -17,10 +20,13 @@
  *   テスト（タスク 5.2）の内容ごとの記憶の初期化の確認で確かめる。
  */
 #include <amark/block_syntax.h>
+#include <amark/buffer.h>
 #include <amark/cmark.h>
+#include <amark/cmark_html.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/extension.h>
+#include <amark/html.h>
 #include <amark/memory.h>
 #include <amark/node.h>
 #include <amark/node_iter.h>
@@ -513,6 +519,335 @@ NAOS_TEST(dialect_create_failure_releases_everything)
     NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
 }
 
+/* ---- 簡易パース（3.1、3.3〜3.6） ---- */
+
+/* 簡易パースと通常のパースで比べる、全構文を含む入力 */
+static const char test_all_syntax_input[] = "# h\n\nd\n===\n\n---\n\n    code\n\n```f\ng\n```\n\n<div>\n*x*\n</div>\n\n"
+                                            "[r]: /url \"t\"\n\n- a\n- b\n\n1. c\n\n> q *e* **s** `c` [l](u) [r] "
+                                            "![i](/p) <a> <http://x.y> &amp; &#35; \\* x  \ny\n";
+
+NAOS_TEST(quick_parse_rejects_invalid_arguments)
+{
+    amark_node_t *doc = (amark_node_t *)(void *)&test_sentinel;
+    amark_node_t *const sentinel = doc;
+    amark_parser_options_t opts;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_parse(LIT("a"), NULL, NULL));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_parse(NULL, 1, NULL, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().allocations);
+
+    /* 不正な解析オプション（深さの上限 0）は parser-core が拒否し、*doc は変わらない */
+    amark_parser_options_init(&opts);
+    opts.max_nesting_depth = 0;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_parse(LIT("a"), &opts, &doc));
+    NAOS_CHECK_PTR_EQ(sentinel, doc);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
+NAOS_TEST(quick_parse_accepts_empty_input)
+{
+    amark_node_t *doc = NULL;
+    char *dump;
+
+    /* len == 0 なら data は NULL でよく、空の文書になる */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(NULL, 0, NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+    NAOS_CHECK_STR_EQ("(document)", dump);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(quick_parse_equals_normal_parse)
+{
+    amark_parser_options_t opts;
+    amark_dialect_t *dialect = NULL;
+    amark_node_t *doc = NULL;
+    char *quick_dump;
+    char *normal_dump;
+
+    /* 簡易パース（既定の解析オプション）と、プリセットの方言での amark_parser_parse の木が同じ（3.6） */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(LIT(test_all_syntax_input), NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    quick_dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(quick_dump);
+    amark_node_destroy(doc);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    normal_dump = test_dump(dialect, LIT(test_all_syntax_input));
+    amark_dialect_destroy(dialect);
+
+    NAOS_CHECK_STR_EQ(normal_dump, quick_dump);
+    test_tree_dump_free(quick_dump);
+
+    /* 解析オプションを渡すと parser-core にそのまま渡る（ブロックの深さの上限 1 で入れ子が平らになる） */
+    amark_parser_options_init(&opts);
+    opts.max_nesting_depth = 1;
+    doc = NULL;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(LIT("> > a"), &opts, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    quick_dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(quick_dump);
+    amark_node_destroy(doc);
+
+    test_tree_dump_free(normal_dump);
+    dialect = NULL;
+    doc = NULL;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, LIT("> > a"), &opts, &doc));
+    normal_dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(normal_dump);
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+
+    NAOS_CHECK_STR_EQ(normal_dump, quick_dump);
+    NAOS_CHECK_STR_NE("(document (block_quote (block_quote (paragraph (text \"a\")))))", quick_dump);
+    test_tree_dump_free(quick_dump);
+    test_tree_dump_free(normal_dump);
+}
+
+NAOS_TEST(quick_parse_document_needs_no_dialect)
+{
+    amark_node_t *doc = NULL;
+    amark_node_iter_t iter;
+    amark_node_iter_event_t event;
+    size_t enters = 0;
+    char *dump;
+
+    /*
+     * 簡易パースは方言を破棄してから文書だけを返す（parser-core の C1）。返った文書は標準種別のノードだけで
+     * 走査でき、文書だけを解放すれば生存ブロックは残らない（方言と規則の拡張は残っていない）
+     */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(LIT(test_all_syntax_input), NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    amark_node_iter_init(&iter, doc);
+
+    while ((event = amark_node_iter_next(&iter)) != AMARK_NODE_ITER_DONE)
+    {
+        if (event == AMARK_NODE_ITER_ENTER)
+        {
+            amark_node_type_t type = amark_node_get_type(amark_node_iter_get_node(&iter));
+
+            NAOS_CHECK_TRUE((type != AMARK_NODE_NONE) && (type != AMARK_NODE_EXTENSION));
+            enters++;
+        }
+    }
+
+    NAOS_CHECK_UINT_GT(enters, 20u);
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+    NAOS_CHECK_STR_EQ(
+        "(document (heading level=1 (text \"h\")) (heading level=1 (text \"d\")) (thematic_break) "
+        "(code_block \"code\\n\") (code_block info=\"f\" \"g\\n\") (html_block \"<div>\\n*x*\\n</div>\\n\") "
+        "(list bullet tight (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))) "
+        "(list ordered start=1 tight (item (paragraph (text \"c\")))) "
+        "(block_quote (paragraph (text \"q \") (emphasis (text \"e\")) (text \" \") (strong (text \"s\")) "
+        "(text \" \") (code \"c\") (text \" \") (link url=\"u\" (text \"l\")) (text \" \") "
+        "(link url=\"/url\" title=\"t\" (text \"r\")) (text \" \") (image url=\"/p\" (text \"i\")) (text \" \") "
+        "(html_inline \"<a>\") (text \" \") (link url=\"http://x.y\" (text \"http://x.y\")) "
+        "(text \" & # * x\") (line_break) (text \"y\"))))",
+        dump);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
+NAOS_TEST(quick_parse_failure_leaves_output_unchanged)
+{
+    size_t successes;
+    size_t failed = 0;
+
+    /* 確保の n 回目の失敗を順に注入し、成功するまで続ける */
+    for (successes = 0;; successes++)
+    {
+        amark_node_t *doc = (amark_node_t *)(void *)&test_sentinel;
+        amark_node_t *const sentinel = doc;
+        amark_error_t err;
+
+        test_allocator_fail_after(successes);
+        err = amark_cmark_parse(LIT(test_all_syntax_input), NULL, &doc);
+        test_allocator_never_fail();
+
+        if (err == AMARK_OK)
+        {
+            NAOS_REQUIRE_NOT_NULL(doc);
+            NAOS_CHECK_TRUE(doc != sentinel);
+            amark_node_destroy(doc);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_PTR_EQ(sentinel, doc);
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+        failed++;
+    }
+
+    /* 方言の生成と解析のそれぞれに確保がある */
+    NAOS_CHECK_UINT_GT(failed, TEST_RULE_COUNT);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
+/* ---- HTML への簡易変換（3.2〜3.5） ---- */
+
+/* 簡易変換で data を変換した結果を、既存の内容 prefix の後ろに追記した out の内容と比べる */
+static void test_expect_html(const char *data, size_t len, const amark_html_options_t *html_opts, const char *prefix,
+                             const char *expected)
+{
+    amark_buffer_t out;
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, prefix));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_convert_to_html(data, len, NULL, html_opts, &out));
+    NAOS_REQUIRE_NOT_NULL(out.data);
+    NAOS_CHECK_UINT_EQ(strlen(expected), out.len);
+    NAOS_CHECK_STR_EQ(expected, out.data);
+    amark_buffer_deinit(&out);
+}
+
+NAOS_TEST(convert_appends_to_existing_content)
+{
+    /* 既存の内容の後ろに追記する */
+    test_expect_html(LIT("# a\n\n*b* `c`\n"), NULL, "pre:", "pre:<h1>a</h1>\n<p><em>b</em> <code>c</code></p>\n");
+
+    /* 空の出力先と空の入力 */
+    test_expect_html(LIT("- x\n- y\n"), NULL, "", "<ul>\n<li>x</li>\n<li>y</li>\n</ul>\n");
+    test_expect_html(NULL, 0, NULL, "keep", "keep");
+}
+
+NAOS_TEST(convert_equals_parse_and_render)
+{
+    amark_html_options_t html_opts;
+    amark_node_t *doc = NULL;
+    amark_buffer_t expected;
+    amark_buffer_t out;
+
+    /* 簡易パースの文書を amark_html_render で描画した結果と同じ（設定を明示した場合も同じ設定が渡る） */
+    amark_html_options_init(&html_opts);
+    html_opts.allow_raw_html = true;
+    html_opts.softbreak = AMARK_HTML_SOFTBREAK_HARDBREAK;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(LIT(test_all_syntax_input), NULL, &doc));
+    amark_buffer_init(&expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(doc, &html_opts, &expected));
+    amark_node_destroy(doc);
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_convert_to_html(LIT(test_all_syntax_input), NULL, &html_opts, &out));
+    NAOS_REQUIRE_NOT_NULL(out.data);
+    NAOS_REQUIRE_NOT_NULL(expected.data);
+    NAOS_CHECK_STR_EQ(expected.data, out.data);
+    NAOS_CHECK_NOT_NULL(strstr(out.data, "<div>\n*x*\n</div>\n"));
+    NAOS_CHECK_NOT_NULL(strstr(out.data, "<br />\n"));
+    amark_buffer_deinit(&out);
+    amark_buffer_deinit(&expected);
+}
+
+NAOS_TEST(convert_defaults_are_safe)
+{
+    static const char input[] = "<div>x</div>\n\n<b>i</b> [l](javascript:alert(1)) ![m](vbscript:x)\n";
+    amark_html_options_t html_opts;
+
+    /* 既定（html_opts が NULL）では生 HTML を出さず、危険な URL の href / src を空にする（3.3） */
+    test_expect_html(LIT(input), NULL, "",
+                     "<!-- raw HTML omitted -->\n<p><!-- raw HTML omitted -->i<!-- raw HTML omitted --> "
+                     "<a href=\"\">l</a> <img src=\"\" alt=\"m\" /></p>\n");
+
+    /* 明示的に許可したときだけ出力する */
+    amark_html_options_init(&html_opts);
+    html_opts.allow_raw_html = true;
+    html_opts.allow_dangerous_urls = true;
+    test_expect_html(LIT(input), &html_opts, "",
+                     "<div>x</div>\n<p><b>i</b> <a href=\"javascript:alert(1)\">l</a> "
+                     "<img src=\"vbscript:x\" alt=\"m\" /></p>\n");
+}
+
+NAOS_TEST(convert_rejects_invalid_arguments)
+{
+    amark_parser_options_t parse_opts;
+    amark_html_options_t html_opts;
+    amark_buffer_t out;
+    size_t live_before;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_convert_to_html(LIT("a"), NULL, NULL, NULL));
+
+    amark_buffer_init(&out);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_convert_to_html(NULL, 1, NULL, NULL, &out));
+    NAOS_CHECK_UINT_EQ(0u, out.len);
+    NAOS_CHECK_NULL(out.data);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().allocations);
+
+    /* 既存の内容がある出力先は、不正な設定でも変わらない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "keep"));
+    live_before = test_allocator_stats().live;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_convert_to_html(NULL, 1, NULL, NULL, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 不正な HTML の設定（未定義の softbreak）は html-renderer が拒否する */
+    amark_html_options_init(&html_opts);
+    html_opts.softbreak = (amark_html_softbreak_t)99;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_convert_to_html(LIT("a\nb"), NULL, &html_opts, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 不正な解析オプションは parser-core が拒否する */
+    amark_parser_options_init(&parse_opts);
+    parse_opts.max_bracket_depth = 0;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_convert_to_html(LIT("a"), &parse_opts, NULL, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 失敗した呼び出しは確保したものを残さない */
+    NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+    amark_buffer_deinit(&out);
+}
+
+NAOS_TEST(convert_failure_restores_output)
+{
+    size_t successes;
+    size_t failed = 0;
+
+    /* 確保の n 回目の失敗を順に注入し、成功するまで続ける。出力先には既存の内容がある */
+    for (successes = 0;; successes++)
+    {
+        amark_buffer_t out;
+        amark_error_t err;
+        size_t live_before;
+
+        amark_buffer_init(&out);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "pre:"));
+        live_before = test_allocator_stats().live;
+
+        test_allocator_fail_after(successes);
+        err = amark_cmark_convert_to_html(LIT(test_all_syntax_input), NULL, NULL, &out);
+        test_allocator_never_fail();
+
+        if (err == AMARK_OK)
+        {
+            NAOS_REQUIRE_NOT_NULL(out.data);
+            NAOS_CHECK_UINT_GT(out.len, 4u);
+            NAOS_CHECK_INT_EQ(0, memcmp(out.data, "pre:<h1>h</h1>\n", 15));
+            amark_buffer_deinit(&out);
+            break;
+        }
+
+        /* 出力先は呼び出し前の内容に戻り、出力先のブロックのほかに生存ブロックは残らない */
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_UINT_EQ(4u, out.len);
+        NAOS_REQUIRE_NOT_NULL(out.data);
+        NAOS_CHECK_STR_EQ("pre:", out.data);
+        NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+        amark_buffer_deinit(&out);
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+        failed++;
+    }
+
+    /* 方言の生成、解析、描画のそれぞれに確保がある */
+    NAOS_CHECK_UINT_GT(failed, TEST_RULE_COUNT);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
 /* clang-format off */
 NAOS_SUITE(dialect,
     NAOS_SET_SETUP(install_allocator),
@@ -526,7 +861,17 @@ NAOS_SUITE(dialect,
     NAOS_ADD_TEST(all_rules_can_be_removed),
     NAOS_ADD_TEST(preset_equals_dialect_built_from_rules),
     NAOS_ADD_TEST(standard_kind_document_outlives_dialect_and_parser),
-    NAOS_ADD_TEST(dialect_create_failure_releases_everything)
+    NAOS_ADD_TEST(dialect_create_failure_releases_everything),
+    NAOS_ADD_TEST(quick_parse_rejects_invalid_arguments),
+    NAOS_ADD_TEST(quick_parse_accepts_empty_input),
+    NAOS_ADD_TEST(quick_parse_equals_normal_parse),
+    NAOS_ADD_TEST(quick_parse_document_needs_no_dialect),
+    NAOS_ADD_TEST(quick_parse_failure_leaves_output_unchanged),
+    NAOS_ADD_TEST(convert_appends_to_existing_content),
+    NAOS_ADD_TEST(convert_equals_parse_and_render),
+    NAOS_ADD_TEST(convert_defaults_are_safe),
+    NAOS_ADD_TEST(convert_rejects_invalid_arguments),
+    NAOS_ADD_TEST(convert_failure_restores_output)
 )
 
 NAOS_MAIN(

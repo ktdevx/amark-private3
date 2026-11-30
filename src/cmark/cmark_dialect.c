@@ -4,7 +4,7 @@
  */
 
 /*
- * CommonMark 方言プリセット: 規則の生成関数の表と方言の生成。構文のロジックを持たず、規則の公開 API
+ * CommonMark 方言プリセット: 規則の生成関数の表、方言の生成、簡易パース。構文のロジックを持たず、規則の公開 API
  * （amark/syntax.h）と parser-core の公開 API だけを使う（規則の層の内部ヘッダと記述子を参照しない）。
  * 可変のグローバル状態を持たない。
  */
@@ -12,6 +12,8 @@
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/extension.h>
+#include <amark/node.h>
+#include <amark/parser.h>
 #include <amark/syntax.h>
 
 #include <stddef.h>
@@ -80,6 +82,36 @@ amark_error_t amark_cmark_dialect_create(amark_dialect_t **dialect)
     }
 
     *dialect = result;
+
+    return AMARK_OK;
+}
+
+amark_error_t amark_cmark_parse(const char *data, size_t len, const amark_parser_options_t *opts, amark_node_t **doc)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_node_t *result = NULL;
+    amark_error_t err;
+
+    if ((doc == NULL) || ((len > 0) && (data == NULL)))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    err = amark_cmark_dialect_create(&dialect);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    /* 文書は標準種別のノードだけからなり方言を参照しないため、方言を先に破棄してよい（parser-core の C1） */
+    err = amark_parser_parse(dialect, data, len, opts, &result);
+    amark_dialect_destroy(dialect);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    *doc = result;
 
     return AMARK_OK;
 }

@@ -145,3 +145,8 @@ target_sources(amark PRIVATE
 target_sources(amark PRIVATE
     syntax/syntax_block_util.c
 )
+
+# commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
+target_sources(amark PRIVATE
+    cmark/cmark_convert.c
+)
