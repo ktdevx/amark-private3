@@ -43,6 +43,12 @@
  *   間の空白の必要、不成立の形（宛先なし、空・空白だけ・括弧を含むラベル、999 文字を超えるラベル、段落の途中）、
  *   同じラベルの重複で最初が優先されること、定義だけの段落が残らないこと、定義の後の `===` が段落・`---` が
  *   区切り線になること、確保の失敗、リンク参照定義を外した方言で定義の行が段落になること
+ * - リストとリスト項目（要件 4.2〜4.7）: 箇条書きと番号付きの記号と開始番号、記号の後の空白の必要と字下げの
+ *   上限、箇条書きの文字・区切り文字・種別の変化によるリストの分割、9 桁と 10 桁の番号、段落を中断する空の
+ *   項目と番号 2 の不成立（項目の中の段落でも同じ）、内容の桁（1〜4 桁の空白、5 桁以上の空白とタブ）、空行で
+ *   始まる項目（高々 1 つの空行、空の項目が空行を記録しないこと）、遅延継続と項目の終わり、項目の間・子の間の
+ *   空行による loose と末尾の空行、`> - a` / `>` / `> - b` の loose（parser-core の契約 C2 の確認）、入れ子の
+ *   リストの tight、確保の失敗、リストを外した方言で項目の行が段落になること
  */
 #include "syntax/syntax_internal.h"
 
@@ -1477,6 +1483,266 @@ NAOS_TEST(link_reference_definition_removed_dialect_makes_paragraph)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- リストとリスト項目（4.2〜4.7） ---- */
+
+/* リスト、ブロック引用、区切り線、インデントコードの規則だけの方言 */
+static amark_dialect_t *test_list_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_thematic_break_create,
+                                                    amark_syntax_indented_code_create, amark_syntax_list_create};
+
+    return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+NAOS_TEST(list_bullet_and_ordered_items)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    test_expect(dialect, LIT("- a\n- b"),
+                "(document (list bullet tight (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
+    test_expect(dialect, LIT("1. a\n2. b"),
+                "(document (list ordered start=1 tight (item (paragraph (text \"a\"))) "
+                "(item (paragraph (text \"b\")))))");
+
+    /* 開始番号は最初の項目の番号（`)` の区切り文字、先頭の 0） */
+    test_expect(dialect, LIT("3) a\n1) b"),
+                "(document (list ordered start=3 tight (item (paragraph (text \"a\"))) "
+                "(item (paragraph (text \"b\")))))");
+    test_expect(dialect, LIT("007. a"), "(document (list ordered start=7 tight (item (paragraph (text \"a\")))))");
+
+    /* 字下げ 3 までの記号、記号の後に空白のない行と字下げ 4 は項目でない */
+    test_expect(dialect, LIT("   - a"), "(document (list bullet tight (item (paragraph (text \"a\")))))");
+    test_expect(dialect, LIT("-a\n1.b"), "(document (paragraph (text \"-a\\n1.b\")))");
+    test_expect(dialect, LIT("    - a"), "(document (code_block \"- a\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_splits_on_marker_or_delimiter_change)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 箇条書きの文字の変化（要件 4.3） */
+    test_expect(dialect, LIT("- a\n+ b\n* c"),
+                "(document (list bullet tight (item (paragraph (text \"a\")))) "
+                "(list bullet tight (item (paragraph (text \"b\")))) "
+                "(list bullet tight (item (paragraph (text \"c\")))))");
+
+    /* 番号付きの区切り文字の変化 */
+    test_expect(dialect, LIT("1. a\n2) b"),
+                "(document (list ordered start=1 tight (item (paragraph (text \"a\")))) "
+                "(list ordered start=2 tight (item (paragraph (text \"b\")))))");
+
+    /* 箇条書きと番号付きの間 */
+    test_expect(dialect, LIT("- a\n1. b"),
+                "(document (list bullet tight (item (paragraph (text \"a\")))) "
+                "(list ordered start=1 tight (item (paragraph (text \"b\")))))");
+
+    /* 入れ子の項目の中で記号が変われば、内側のリストだけが分かれる */
+    test_expect(dialect, LIT("- a\n  - b\n  + c"),
+                "(document (list bullet tight (item (paragraph (text \"a\")) "
+                "(list bullet tight (item (paragraph (text \"b\")))) "
+                "(list bullet tight (item (paragraph (text \"c\")))))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_ordered_number_has_at_most_nine_digits)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    test_expect(dialect, LIT("123456789. a"),
+                "(document (list ordered start=123456789 tight (item (paragraph (text \"a\")))))");
+    test_expect(dialect, LIT("1234567890. a"), "(document (paragraph (text \"1234567890. a\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_item_interrupting_paragraph)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 内容のある項目と番号 1 の項目は段落を中断する */
+    test_expect(dialect, LIT("a\n- b"),
+                "(document (paragraph (text \"a\")) (list bullet tight (item (paragraph (text \"b\")))))");
+    test_expect(dialect, LIT("a\n1. b"),
+                "(document (paragraph (text \"a\")) (list ordered start=1 tight (item (paragraph (text \"b\")))))");
+
+    /* 空の項目と番号 2 の項目は段落を中断しない（要件 4.4） */
+    test_expect(dialect, LIT("a\n-"), "(document (paragraph (text \"a\\n-\")))");
+    test_expect(dialect, LIT("a\n-   \nb"), "(document (paragraph (text \"a\\n-   \\nb\")))");
+    test_expect(dialect, LIT("a\n2. b"), "(document (paragraph (text \"a\\n2. b\")))");
+
+    /* 段落を中断しない位置の空の項目と番号 2 の項目は開始する */
+    test_expect(dialect, LIT("-\n2. b"),
+                "(document (list bullet tight (item)) (list ordered start=2 tight (item (paragraph (text \"b\")))))");
+
+    /* 項目の中の段落でも同じ（番号 2 は段落の続き） */
+    test_expect(dialect, LIT("- a\n  2. b"), "(document (list bullet tight (item (paragraph (text \"a\\n2. b\")))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_item_content_column)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 記号の後の空白が 1〜4 桁なら内容の桁は記号の幅 + 空白の桁 */
+    test_expect(dialect, LIT("-    a\n     b"), "(document (list bullet tight (item (paragraph (text \"a\\nb\")))))");
+    test_expect(dialect, LIT("10.  a\n\n     b"),
+                "(document (list ordered start=10 loose (item (paragraph (text \"a\")) (paragraph (text \"b\")))))");
+
+    /* 内容の桁に満たない行は項目に続かない */
+    test_expect(dialect, LIT("-    a\n\n    b"),
+                "(document (list bullet tight (item (paragraph (text \"a\")))) (code_block \"b\\n\"))");
+
+    /* 5 桁以上の空白なら内容の桁は記号の幅 + 1 で、残りの 4 桁はインデントコード（要件 4.2） */
+    test_expect(dialect, LIT("-     a\n\n  b"),
+                "(document (list bullet loose (item (code_block \"a\\n\") (paragraph (text \"b\")))))");
+    test_expect(dialect, LIT("1.      a"), "(document (list ordered start=1 tight (item (code_block \" a\\n\"))))");
+
+    /* タブの後の内容（記号の後の 1 桁をタブから読み、残りは内容の空白） */
+    test_expect(dialect, LIT("-\ta"), "(document (list bullet tight (item (paragraph (text \"a\")))))");
+    test_expect(dialect, LIT("-\t\ta"), "(document (list bullet tight (item (code_block \"  a\\n\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_item_starting_with_blank_line)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 空行で始まる項目は、次の行が内容の桁（記号の幅 + 1）以上の字下げなら続く */
+    test_expect(dialect, LIT("-\n  a\n-   \n  b"),
+                "(document (list bullet tight (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
+
+    /* 項目は高々 1 つの空行で始まれる: 子のない項目は空行で終わる */
+    test_expect(dialect, LIT("-\n\n  a"), "(document (list bullet tight (item)) (paragraph (text \"a\")))");
+
+    /* 子がなくこの行で開いた項目は空行を記録しないため、空の項目を含むリストは tight */
+    test_expect(dialect, LIT("- a\n-\n- b"),
+                "(document (list bullet tight (item (paragraph (text \"a\"))) (item) "
+                "(item (paragraph (text \"b\")))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_continuation_and_lazy_lines)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 内容の桁に満たない行は遅延継続行として段落に続く（要件 4.7） */
+    test_expect(dialect, LIT("- a\nb"), "(document (list bullet tight (item (paragraph (text \"a\\nb\")))))");
+
+    /* 段落でない行は項目を閉じ、リストも閉じる */
+    test_expect(dialect, LIT("- a\n***"),
+                "(document (list bullet tight (item (paragraph (text \"a\")))) (thematic_break))");
+
+    /* 空行の後の字下げのない行はリストの外 */
+    test_expect(dialect, LIT("- a\n\nb"),
+                "(document (list bullet tight (item (paragraph (text \"a\")))) "
+                "(paragraph (text \"b\")))");
+
+    /* 区切り線は項目より優先される */
+    test_expect(dialect, LIT("* * *"), "(document (thematic_break))");
+
+    /* ブロック引用の中のリスト */
+    test_expect(dialect, LIT("> 1. a\n>    b\n> 2. c"),
+                "(document (block_quote (list ordered start=1 tight (item (paragraph (text \"a\\nb\"))) "
+                "(item (paragraph (text \"c\"))))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_loose_by_blank_lines)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* 項目の間の空行（要件 4.5） */
+    test_expect(dialect, LIT("- a\n\n- b"),
+                "(document (list bullet loose (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
+
+    /* 項目の直接の子の間の空行 */
+    test_expect(dialect, LIT("- a\n\n  b"),
+                "(document (list bullet loose (item (paragraph (text \"a\")) (paragraph (text \"b\")))))");
+
+    /* 末尾の空行は loose にしない */
+    test_expect(dialect, LIT("- a\n- b\n\n"),
+                "(document (list bullet tight (item (paragraph (text \"a\"))) (item (paragraph (text \"b\")))))");
+
+    /* 入れ子のリストの末尾の空行は、外側の次の項目との間の空行として数える */
+    test_expect(dialect, LIT("- a\n  - b\n\n- c"),
+                "(document (list bullet loose (item (paragraph (text \"a\")) "
+                "(list bullet tight (item (paragraph (text \"b\"))))) (item (paragraph (text \"c\")))))");
+
+    /*
+     * C2（parser-core の契約: 継続判定と開始判定の後の行の残りがスペースとタブだけの行は空行。Implementation
+     * Note 1.3、設計の Cross-Spec Change Note）の確認: `>` の後が空白だけの行は空行として項目に記録され、
+     * 引用の中のリストは loose になる
+     */
+    test_expect(dialect, LIT("> - a\n>\n> - b"),
+                "(document (block_quote (list bullet loose (item (paragraph (text \"a\"))) "
+                "(item (paragraph (text \"b\"))))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_nested_tight)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    test_expect(dialect, LIT("- a\n  - b\n    - c\n- d"),
+                "(document (list bullet tight (item (paragraph (text \"a\")) "
+                "(list bullet tight (item (paragraph (text \"b\")) "
+                "(list bullet tight (item (paragraph (text \"c\"))))))) (item (paragraph (text \"d\")))))");
+
+    /* 内側のリストの子の間の空行は内側だけを loose にする */
+    test_expect(dialect, LIT("- a\n  - b\n\n    c\n- d"),
+                "(document (list bullet tight (item (paragraph (text \"a\")) "
+                "(list bullet loose (item (paragraph (text \"b\")) (paragraph (text \"c\"))))) "
+                "(item (paragraph (text \"d\")))))");
+
+    /* 番号付きの項目の中の箇条書き */
+    test_expect(dialect, LIT("1. a\n   - b\n2. c"),
+                "(document (list ordered start=1 tight (item (paragraph (text \"a\")) "
+                "(list bullet tight (item (paragraph (text \"b\"))))) (item (paragraph (text \"c\")))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_allocation_failure)
+{
+    static const char input[] = "- a\n  1. b\n\n  2) c\n+ d\n> - e\n>\n> - f";
+    amark_dialect_t *dialect = test_list_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗は解析の失敗になり、項目の状態とリストの記録を残さない（後片付けで生存ブロックがないこと） */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(list_removed_dialect_makes_paragraph)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+    amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    /* リストの規則がない方言では、項目の行は段落のテキスト */
+    test_expect(dialect, LIT("- a\n1. b"), "(document (paragraph (text \"- a\\n1. b\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -1540,7 +1806,18 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(link_reference_definition_only_paragraph_leaves_nothing),
     NAOS_ADD_TEST(link_reference_definition_then_setext_underline),
     NAOS_ADD_TEST(link_reference_definition_allocation_failure),
-    NAOS_ADD_TEST(link_reference_definition_removed_dialect_makes_paragraph)
+    NAOS_ADD_TEST(link_reference_definition_removed_dialect_makes_paragraph),
+    NAOS_ADD_TEST(list_bullet_and_ordered_items),
+    NAOS_ADD_TEST(list_splits_on_marker_or_delimiter_change),
+    NAOS_ADD_TEST(list_ordered_number_has_at_most_nine_digits),
+    NAOS_ADD_TEST(list_item_interrupting_paragraph),
+    NAOS_ADD_TEST(list_item_content_column),
+    NAOS_ADD_TEST(list_item_starting_with_blank_line),
+    NAOS_ADD_TEST(list_continuation_and_lazy_lines),
+    NAOS_ADD_TEST(list_loose_by_blank_lines),
+    NAOS_ADD_TEST(list_nested_tight),
+    NAOS_ADD_TEST(list_allocation_failure),
+    NAOS_ADD_TEST(list_removed_dialect_makes_paragraph)
 )
 
 NAOS_MAIN(
