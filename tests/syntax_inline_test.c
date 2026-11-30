@@ -41,6 +41,7 @@
 #include <amark/extension.h>
 #include <amark/memory.h>
 #include <amark/node.h>
+#include <amark/node_kind.h>
 #include <amark/parser.h>
 #include <amark/slice.h>
 #include <amark/syntax.h>
@@ -1615,6 +1616,219 @@ NAOS_TEST(text_rules_allocation_failure)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- インラインの規則（コードスパン） ---- */
+
+/* コードスパンと、コードスパンの中でエスケープが効かないことを確かめるためのバックスラッシュエスケープの方言 */
+static amark_dialect_t *test_code_span_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_backslash_escape_create,
+                                                    amark_syntax_code_span_create};
+
+    return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+NAOS_TEST(code_span_run_lengths)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    /* 開きと同じ長さの閉じの間がコード（仕様の例 328、329） */
+    test_expect(dialect, LIT("`foo`"), "(document (paragraph (code \"foo\")))");
+    test_expect(dialect, LIT("`` foo ` bar ``"), "(document (paragraph (code \"foo ` bar\")))");
+
+    /* 長さの違う並びは閉じにならず、内容の一部になる（仕様の例 330） */
+    test_expect(dialect, LIT("` `` `"), "(document (paragraph (code \"``\")))");
+
+    /* 長さの違う閉じしかない開きはテキストで、後ろの並びは別のコードスパンになりうる（仕様の例 345、346） */
+    test_expect(dialect, LIT("```foo``"), "(document (paragraph (text \"```foo``\")))");
+    test_expect(dialect, LIT("`foo``bar``"), "(document (paragraph (text \"`foo\") (code \"bar\")))");
+
+    /*
+     * 記憶の利用: 最初の `` ` `` の探索が内容の終わりまで読んで長さ 2 の並びを記録した後、`` `` `` の開きは
+     * 記録を使って開きの直後から探し、最初の長さ 2 の並びを閉じにする
+     */
+    test_expect(dialect, LIT("` `` x `` y"), "(document (paragraph (text \"` \") (code \"x\") (text \" y\")))");
+    test_expect(dialect, LIT("`a ``b`` c`"), "(document (paragraph (code \"a ``b`` c\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(code_span_spaces)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    /* 前後の両方がスペースなら 1 個ずつ除く（仕様の例 330〜332） */
+    test_expect(dialect, LIT("`  ``  `"), "(document (paragraph (code \" `` \")))");
+    test_expect(dialect, LIT("` b `"), "(document (paragraph (code \"b\")))");
+
+    /* 片方だけのスペースは除かない（仕様の例 331） */
+    test_expect(dialect, LIT("` a`"), "(document (paragraph (code \" a\")))");
+
+    /* 除くのはスペースだけで、Unicode の空白は除かない（仕様の例 332 の形） */
+    test_expect(dialect,
+                LIT("`\xC2\xA0"
+                    "b\xC2\xA0`"),
+                "(document (paragraph (code \"\xC2\xA0"
+                "b\xC2\xA0\")))");
+
+    /* 行末はスペースに置き換え、その後で前後のスペースの規則を当てる（仕様の例 335、336） */
+    test_expect(dialect, LIT("``\nfoo\nbar  \nbaz\n``"), "(document (paragraph (code \"foo bar   baz\")))");
+    test_expect(dialect, LIT("``\nfoo \n``"), "(document (paragraph (code \"foo \")))");
+    test_expect(dialect, LIT("`foo   bar \nbaz`"), "(document (paragraph (code \"foo   bar  baz\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(code_span_only_spaces)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    /* スペースだけの内容は除かない（仕様の例 333、334 の形） */
+    test_expect(dialect, LIT("` `"), "(document (paragraph (code \" \")))");
+    test_expect(dialect, LIT("`  `"), "(document (paragraph (code \"  \")))");
+
+    /* 行末から得たスペースだけの内容も除かない（継続行の先頭のスペースは段落が除く） */
+    test_expect(dialect, LIT("a ` \n ` b"), "(document (paragraph (text \"a \") (code \"  \") (text \" b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(code_span_unclosed)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    /* 閉じのない並びは全体がテキスト（仕様の例 344、347 の形） */
+    test_expect(dialect, LIT("`foo"), "(document (paragraph (text \"`foo\")))");
+    test_expect(dialect, LIT("``foo`"), "(document (paragraph (text \"``foo`\")))");
+    test_expect(dialect, LIT("a ``` b"), "(document (paragraph (text \"a ``` b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(code_span_and_backslash)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    /* コードスパンの中ではエスケープが効かず、`\` の後の `` ` `` は閉じになる（仕様の例 338） */
+    test_expect(dialect, LIT("`foo\\`bar`"), "(document (paragraph (code \"foo\\\\\") (text \"bar`\")))");
+
+    /* コードスパンの外でエスケープされた `` ` `` は開きにならず、残りの並びが開きになる */
+    test_expect(dialect, LIT("\\`foo`"), "(document (paragraph (text \"`foo`\")))");
+    test_expect(dialect, LIT("\\``foo`"), "(document (paragraph (text \"`\") (code \"foo\")))");
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * C3 の確認（commonmark の設計の Cross-Spec Change Note C3、tests/cmark_dialect_test.c の冒頭を参照）:
+ * インライン対象は 1 つずつ最後まで解析され、対象ごとに amark_inline_context_get_block のノードが異なるため、
+ * コードスパンの長さごとの位置の記憶は対象ごとに初期化される。最初の段落の探索は閉じがなく内容の終わりまで
+ * 読む（走査済みの位置が 2 つ目の段落の内容の長さを超える）。記憶が引き継がれると、2 つ目の段落の閉じが
+ * 走査済みとみなされて見つからない。対象ごとに初期化されれば 2 つ目の段落はコードになる
+ */
+NAOS_TEST(code_span_memo_per_content)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    test_expect(dialect, LIT("`` aaaaaaaa\n\n``b``"),
+                "(document (paragraph (text \"`` aaaaaaaa\")) (paragraph (code \"b\")))");
+
+    /* 逆向き: 最初の段落で記録した長さ 2 の並びは、2 つ目の段落の閉じとして使われない */
+    test_expect(dialect, LIT("` x `` yyyyyy\n\n``b"),
+                "(document (paragraph (text \"` x `` yyyyyy\")) (paragraph (text \"``b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 長さ 1〜max_len の並びを "e" を挟んで連ねた内容（cmark の病的入力 backticks と同じ形）を解析し、どの開きにも
+ * 同じ長さの閉じがなく内容全体が 1 つの段落の 1 つのテキストになることと、CPU 時間 5 秒以内（要件 9.2 の目安）を
+ * 確かめる
+ */
+static void test_check_backtick_runs(amark_dialect_t *dialect, size_t max_len)
+{
+    amark_buffer_t input;
+    amark_slice_t data;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph;
+    amark_node_t *text;
+    size_t i;
+    size_t j;
+    clock_t begin;
+    double seconds;
+
+    amark_buffer_init(&input);
+    for (i = 1; i <= max_len; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, 'e'));
+        for (j = 0; j < i; j++)
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, '`'));
+        }
+    }
+
+    data = amark_buffer_as_slice(&input);
+    begin = clock();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data.data, data.len, NULL, &doc));
+    seconds = (double)(clock() - begin) / (double)CLOCKS_PER_SEC;
+    NAOS_CHECK_TRUE(seconds < 5.0);
+
+    paragraph = amark_node_get_first_child(doc);
+    NAOS_REQUIRE_NOT_NULL(paragraph);
+    NAOS_CHECK_INT_EQ(AMARK_NODE_PARAGRAPH, amark_node_get_type(paragraph));
+    NAOS_CHECK_NULL(amark_node_get_next(paragraph));
+    text = amark_node_get_first_child(paragraph);
+    NAOS_REQUIRE_NOT_NULL(text);
+    NAOS_CHECK_INT_EQ(AMARK_NODE_TEXT, amark_node_get_type(text));
+    NAOS_CHECK_NULL(amark_node_get_next(text));
+    NAOS_CHECK_UINT_EQ(data.len, amark_node_get_literal(text).len);
+    NAOS_CHECK_TRUE(memcmp(data.data, amark_node_get_literal(text).data, data.len) == 0);
+
+    amark_node_destroy(doc);
+    amark_buffer_deinit(&input);
+}
+
+/*
+ * 長さ 1〜2499 の並び（約 3.1 MB）が時間内に 1 つの段落になる。記憶なしでは開きごとに内容の末尾まで読む
+ * 仕事（約 2.6×10^9 バイト）になり、長さ 1〜4999（約 12.5 MB、記憶なしで約 8 倍の仕事）では 5 秒を超える
+ */
+NAOS_TEST(code_span_runs_are_linear)
+{
+    amark_dialect_t *dialect = test_code_span_dialect();
+
+    test_check_backtick_runs(dialect, 2499u);
+    test_check_backtick_runs(dialect, 4999u);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(code_span_allocation_failure)
+{
+    static const char input[] = "`a\nb` ``` ` `` x `` `y\n\n`` z ``";
+    amark_dialect_t *dialect = test_code_span_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗（記憶の配列、literal、ノード）は解析の失敗になり、領域を残さない */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    test_expect(dialect, input, sizeof(input) - 1,
+                "(document (paragraph (code \"a b\") (text \" ``` \") (code \"`` x ``\") (text \"y\")) "
+                "(paragraph (code \"z\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -1674,10 +1888,24 @@ NAOS_SUITE(text_rules,
     NAOS_ADD_TEST(text_rules_allocation_failure)
 )
 
+NAOS_SUITE(code_span,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(code_span_run_lengths),
+    NAOS_ADD_TEST(code_span_spaces),
+    NAOS_ADD_TEST(code_span_only_spaces),
+    NAOS_ADD_TEST(code_span_unclosed),
+    NAOS_ADD_TEST(code_span_and_backslash),
+    NAOS_ADD_TEST(code_span_memo_per_content),
+    NAOS_ADD_TEST(code_span_runs_are_linear),
+    NAOS_ADD_TEST(code_span_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
     NAOS_ADD_SUITE(link_scan),
     NAOS_ADD_SUITE(html_scan),
-    NAOS_ADD_SUITE(text_rules)
+    NAOS_ADD_SUITE(text_rules),
+    NAOS_ADD_SUITE(code_span)
 )
 /* clang-format on */
