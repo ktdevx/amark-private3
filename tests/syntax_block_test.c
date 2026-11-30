@@ -36,6 +36,13 @@
  *   内容になること、字下げ 4 の不成立、種類 6 が段落を中断し種類 7 は中断しない（段落の後と遅延継続の位置の種類 7 の
  *   行は段落の続き）こと、ブロック引用の中と遅延継続を受け付けないこと、HTML ブロックを外した方言で `<div>`
  * の行が段落の テキストになること
+ * - リンク参照定義（要件 1.3、5.7、5.8）: 登録した値を観測用の後処理（定義テーブルの名前空間
+ *   AMARK_SYNTAX_LINK_SPACE を正規化ラベルで引いて記録する）で確かめる。宛先と title のエスケープと文字参照の
+ *   解決、正規化ラベルの鍵、山括弧の宛先と行末をまたぐ空白、複数行の title、空行を含む title の不成立、
+ *   title が不成立でも宛先が行末で終われば成立すること（同じ行の不成立の title では成立しない）、宛先と title の
+ *   間の空白の必要、不成立の形（宛先なし、空・空白だけ・括弧を含むラベル、999 文字を超えるラベル、段落の途中）、
+ *   同じラベルの重複で最初が優先されること、定義だけの段落が残らないこと、定義の後の `===` が段落・`---` が
+ *   区切り線になること、確保の失敗、リンク参照定義を外した方言で定義の行が段落になること
  */
 #include "syntax/syntax_internal.h"
 
@@ -1144,6 +1151,332 @@ NAOS_TEST(html_block_removed_dialect_makes_div_paragraph_text)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- リンク参照定義（1.3、5.7、5.8） ---- */
+
+/* 後処理が定義テーブルから引く正規化ラベル（NULL で終わる） */
+static const char *const *test_definition_keys;
+
+/* 後処理が引いた結果（"鍵=url|title;" または "鍵=none;" の連結。NUL 終端） */
+static char test_definition_record[512];
+
+/* test_definition_record に s を追記する（入りきらない分は捨てる） */
+static void test_definition_append(const char *s, size_t len)
+{
+    size_t used = strlen(test_definition_record);
+    size_t room = sizeof(test_definition_record) - 1u - used;
+
+    if (len > room)
+    {
+        len = room;
+    }
+
+    memcpy(test_definition_record + used, s, len);
+    test_definition_record[used + len] = '\0';
+}
+
+/* 定義テーブルの名前空間 AMARK_SYNTAX_LINK_SPACE から test_definition_keys の各鍵を引いて記録する後処理 */
+static amark_error_t test_definition_postprocess(amark_node_t *doc, amark_definition_table_t *definitions, void *state,
+                                                 void *user_data)
+{
+    static const amark_slice_t space = {AMARK_SYNTAX_LINK_SPACE, sizeof(AMARK_SYNTAX_LINK_SPACE) - 1};
+    size_t i;
+
+    (void)doc;
+    (void)state;
+    (void)user_data;
+
+    for (i = 0; (test_definition_keys != NULL) && (test_definition_keys[i] != NULL); i++)
+    {
+        const char *key = test_definition_keys[i];
+        const amark_syntax_link_definition_t *def = (const amark_syntax_link_definition_t *)amark_definition_table_find(
+            definitions, space, amark_slice_make(key, strlen(key)));
+
+        test_definition_append(key, strlen(key));
+        test_definition_append(LIT("="));
+        if (def == NULL)
+        {
+            test_definition_append(LIT("none;"));
+            continue;
+        }
+
+        /* 文字列は NUL 終端で、長さと一致する */
+        NAOS_CHECK_UINT_EQ(def->url_len, strlen(def->url));
+        NAOS_CHECK_UINT_EQ(def->title_len, strlen(def->title));
+        test_definition_append(def->url, def->url_len);
+        test_definition_append(LIT("|"));
+        test_definition_append(def->title, def->title_len);
+        test_definition_append(LIT(";"));
+    }
+
+    return AMARK_OK;
+}
+
+static const amark_postprocessor_t test_definition_postprocessor = {
+    {"test_definitions", sizeof("test_definitions") - 1}, /* name */
+    100,                                                  /* priority */
+    test_definition_postprocess,                          /* process */
+    NULL                                                  /* user_data */
+};
+
+static const amark_postprocessor_t *const test_definition_postprocessors[] = {&test_definition_postprocessor};
+
+static const amark_extension_desc_t test_definition_desc = {
+    {"test_definitions", sizeof("test_definitions") - 1}, /* name */
+    NULL,                                                 /* node_kinds */
+    0,                                                    /* node_kind_count */
+    NULL,                                                 /* block_syntaxes */
+    0,                                                    /* block_syntax_count */
+    NULL,                                                 /* inline_syntaxes */
+    0,                                                    /* inline_syntax_count */
+    NULL,                                                 /* paragraph_processors */
+    0,                                                    /* paragraph_processor_count */
+    test_definition_postprocessors,                       /* postprocessors */
+    1,                                                    /* postprocessor_count */
+    NULL,                                                 /* state_create */
+    NULL,                                                 /* state_destroy */
+    NULL                                                  /* user_data */
+};
+
+/* 規則の生成関数 creates[0, count) の拡張と、定義テーブルを引く後処理の拡張を持つ方言を作る */
+static amark_dialect_t *test_definition_dialect(const test_rule_create_fn_t *creates, size_t count)
+{
+    amark_dialect_t *dialect = test_block_dialect(creates, count);
+    amark_extension_t *ext = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_extension_create(&test_definition_desc, &ext));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+
+    return dialect;
+}
+
+/* リンク参照定義、ブロック引用、Setext 見出し、区切り線の規則と後処理の方言 */
+static amark_dialect_t *test_reference_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                                    amark_syntax_block_quote_create, amark_syntax_setext_heading_create,
+                                                    amark_syntax_thematic_break_create};
+
+    return test_definition_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* test_expect に加え、鍵 keys を後処理で引いた記録が record と一致することを確かめる */
+static void test_expect_definitions(amark_dialect_t *dialect, const char *data, size_t len, const char *expected,
+                                    const char *const *keys, const char *record)
+{
+    test_definition_keys = keys;
+    test_definition_record[0] = '\0';
+    test_expect(dialect, data, len, expected);
+    NAOS_CHECK_STR_EQ(record, test_definition_record);
+    test_definition_keys = NULL;
+}
+
+NAOS_TEST(link_reference_definition_registers_resolved_destination_and_title)
+{
+    static const char *const keys[] = {"foo bar", "a", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 鍵は正規化したラベル、宛先と title はエスケープと文字参照を解決したもの */
+    test_expect_definitions(dialect, LIT("[Foo   BAR]: /u\\*rl&amp;x \"t\\\"i&amp;tle\""), "(document)", keys,
+                            "foo bar=/u*rl&x|t\"i&tle;a=none;");
+
+    /* 山括弧の宛先（スペースを含めてよい）、行末をまたぐラベルの後の空白、title の 3 つの形 */
+    test_expect_definitions(dialect, LIT("[foo\nbar]:\n<my url>\n(the title)"), "(document)", keys,
+                            "foo bar=my url|the title;a=none;");
+    test_expect_definitions(dialect, LIT("[a]: <>"), "(document)", keys, "foo bar=none;a=|;");
+    test_expect_definitions(dialect, LIT("[a]: /x 't'  \t"), "(document)", keys, "foo bar=none;a=/x|t;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_multi_line_title)
+{
+    static const char *const keys[] = {"foo", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* title は行末を含んでよく、消費した行数だけ段落の行が除かれる */
+    test_expect_definitions(dialect, LIT("[foo]: /url '\ntitle\nline1\nline2\n'\nbar"),
+                            "(document (paragraph (text \"bar\")))", keys, "foo=/url|\ntitle\nline1\nline2\n;");
+
+    /* 空行を含む title は成立せず、title の行が段落に残る（宛先は行末で終わるため定義は成立する） */
+    test_expect_definitions(dialect, LIT("[foo]: /url\n'title\n\nwith blank line'"),
+                            "(document (paragraph (text \"'title\")) (paragraph (text \"with blank line'\")))", keys,
+                            "foo=/url|;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_title_failure_keeps_definition)
+{
+    static const char *const keys[] = {"foo", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 次の行の title の後に文字が続けば title は不成立だが、宛先が行末で終わるので title なしで成立する */
+    test_expect_definitions(dialect, LIT("[foo]: /url\n\"title\" ok"),
+                            "(document (paragraph (text \"\\\"title\\\" ok\")))", keys, "foo=/url|;");
+
+    /* 閉じのない title も同じ */
+    test_expect_definitions(dialect, LIT("[foo]: /url\n(title"), "(document (paragraph (text \"(title\")))", keys,
+                            "foo=/url|;");
+
+    /* 宛先と同じ行の title が不成立なら、宛先が行末で終わらないので定義は成立しない */
+    test_expect_definitions(dialect, LIT("[foo]: /url \"title\" ok"),
+                            "(document (paragraph (text \"[foo]: /url \\\"title\\\" ok\")))", keys, "foo=none;");
+
+    /* title は宛先と空白で隔てられていなければならない */
+    test_expect_definitions(dialect, LIT("[foo]: <bar>(baz)"), "(document (paragraph (text \"[foo]: <bar>(baz)\")))",
+                            keys, "foo=none;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_rejects_invalid_forms)
+{
+    static const char *const keys[] = {"foo", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 宛先がない、空のラベル、空白だけのラベル、`:` がない、ラベルの中の括弧 */
+    test_expect_definitions(dialect, LIT("[foo]:\n\n[foo]"),
+                            "(document (paragraph (text \"[foo]:\")) (paragraph (text \"[foo]\")))", keys, "foo=none;");
+    test_expect_definitions(dialect, LIT("[]: /u"), "(document (paragraph (text \"[]: /u\")))", keys, "foo=none;");
+    test_expect_definitions(dialect, LIT("[ \t]: /u"), "(document (paragraph (text \"[ \\t]: /u\")))", keys,
+                            "foo=none;");
+    test_expect_definitions(dialect, LIT("[foo] /u"), "(document (paragraph (text \"[foo] /u\")))", keys, "foo=none;");
+    test_expect_definitions(dialect, LIT("[f[o]o]: /u"), "(document (paragraph (text \"[f[o]o]: /u\")))", keys,
+                            "foo=none;");
+
+    /* 段落の途中の定義は成立しない */
+    test_expect_definitions(dialect, LIT("bar\n[foo]: /u"), "(document (paragraph (text \"bar\\n[foo]: /u\")))", keys,
+                            "foo=none;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_label_length_limit)
+{
+    amark_dialect_t *dialect = test_reference_dialect();
+    char input[1100];
+    size_t i;
+
+    /* 内容が 999 文字のラベルは成立する */
+    input[0] = '[';
+    for (i = 1; i <= 999; i++)
+    {
+        input[i] = 'x';
+    }
+
+    memcpy(input + 1000, "]: /u", 5);
+    test_expect(dialect, input, 1005, "(document)");
+
+    /* 1000 文字は成立しない（要件 5.8） */
+    input[0] = '[';
+    for (i = 1; i <= 1000; i++)
+    {
+        input[i] = 'x';
+    }
+
+    memcpy(input + 1001, "]: /u", 5);
+    {
+        static const char prefix[] = "(document (paragraph (text \"[xxx";
+        amark_node_t *doc = NULL;
+        char *dump;
+
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, input, 1006, NULL, &doc));
+        dump = test_tree_dump_create(doc);
+        NAOS_REQUIRE_NOT_NULL(dump);
+        NAOS_CHECK_INT_EQ(0, strncmp(prefix, dump, sizeof(prefix) - 1));
+        test_tree_dump_free(dump);
+        amark_node_destroy(doc);
+    }
+
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_duplicate_keeps_first)
+{
+    static const char *const keys[] = {"foo", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 同じ正規化ラベルの定義は最初が優先され、後の定義の行も段落に残らない */
+    test_expect_definitions(dialect, LIT("[foo]: /first \"one\"\n[FOO]: /second \"two\"\n\n> [Foo]: /third"),
+                            "(document (block_quote))", keys, "foo=/first|one;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_only_paragraph_leaves_nothing)
+{
+    static const char *const keys[] = {"a", "b", "c", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 連続する定義はすべて消費され、定義だけの段落は残らない */
+    test_expect_definitions(dialect, LIT("[a]: /x\n[b]: /y 'y'\n[c]:\n/z\n\nd"), "(document (paragraph (text \"d\")))",
+                            keys, "a=/x|;b=/y|y;c=/z|;");
+
+    /* 定義の後の行は段落として残る */
+    test_expect_definitions(dialect, LIT("[a]: /x\nfoo\nbar"), "(document (paragraph (text \"foo\\nbar\")))", keys,
+                            "a=/x|;b=none;c=none;");
+
+    /* ブロック引用の中の定義は、空の引用を残す */
+    test_expect_definitions(dialect, LIT("> [a]: /x\n\nb"), "(document (block_quote) (paragraph (text \"b\")))", keys,
+                            "a=/x|;b=none;c=none;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_then_setext_underline)
+{
+    static const char *const keys[] = {"foo", NULL};
+    amark_dialect_t *dialect = test_reference_dialect();
+
+    /* 定義だけの段落の後の `===` は段落、`---` は区切り線になる（見出しにならない） */
+    test_expect_definitions(dialect, LIT("[foo]: /url\n==="), "(document (paragraph (text \"===\")))", keys,
+                            "foo=/url|;");
+    test_expect_definitions(dialect, LIT("[foo]: /url\n---"), "(document (thematic_break))", keys, "foo=/url|;");
+
+    /* 定義の後に残った行は見出しになる */
+    test_expect_definitions(dialect, LIT("[foo]: /url\nbar\n==="), "(document (heading level=1 (text \"bar\")))", keys,
+                            "foo=/url|;");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_allocation_failure)
+{
+    static const char input[] = "[Foo]: /u\\*rl 't&amp;itle'\n[bar]:\n<x y>\n[foo]: /dup\n\nz";
+    amark_dialect_t *dialect = test_reference_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗は解析の失敗になり、定義の値と一時バッファを残さない（後片付けで生存ブロックがないこと） */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(link_reference_definition_removed_dialect_makes_paragraph)
+{
+    static const char *const keys[] = {"foo", NULL};
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+    amark_dialect_t *dialect = test_definition_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    /* リンク参照定義の規則がない方言では、定義の行は段落のテキストで、定義テーブルに何も登録されない */
+    test_expect_definitions(dialect, LIT("[foo]: /url \"title\""),
+                            "(document (paragraph (text \"[foo]: /url \\\"title\\\"\")))", keys, "foo=none;");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -1197,7 +1530,17 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(html_block_kind7_does_not_interrupt_paragraph),
     NAOS_ADD_TEST(html_block_keeps_whole_line_as_content),
     NAOS_ADD_TEST(html_block_in_block_quote),
-    NAOS_ADD_TEST(html_block_removed_dialect_makes_div_paragraph_text)
+    NAOS_ADD_TEST(html_block_removed_dialect_makes_div_paragraph_text),
+    NAOS_ADD_TEST(link_reference_definition_registers_resolved_destination_and_title),
+    NAOS_ADD_TEST(link_reference_definition_multi_line_title),
+    NAOS_ADD_TEST(link_reference_definition_title_failure_keeps_definition),
+    NAOS_ADD_TEST(link_reference_definition_rejects_invalid_forms),
+    NAOS_ADD_TEST(link_reference_definition_label_length_limit),
+    NAOS_ADD_TEST(link_reference_definition_duplicate_keeps_first),
+    NAOS_ADD_TEST(link_reference_definition_only_paragraph_leaves_nothing),
+    NAOS_ADD_TEST(link_reference_definition_then_setext_underline),
+    NAOS_ADD_TEST(link_reference_definition_allocation_failure),
+    NAOS_ADD_TEST(link_reference_definition_removed_dialect_makes_paragraph)
 )
 
 NAOS_MAIN(
