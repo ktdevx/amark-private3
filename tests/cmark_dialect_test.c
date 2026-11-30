@@ -253,9 +253,8 @@ NAOS_TEST(preset_documents_use_implemented_rules)
     amark_dialect_t *dialect = NULL;
 
     /*
-     * 実装済みの規則（ブロック引用、区切り線、ATX 見出し、Setext 見出し、インデントコード、フェンスコード、
-     * HTML ブロック、強調）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、それ以外は段落と
-     * テキストだけになる（各規則を実装するタスクで期待値を更新する）。HTML ブロックの中の `*h*` は強調にならない
+     * プリセットの規則（ブロック引用、区切り線、ATX 見出し、Setext 見出し、インデントコード、フェンスコード、
+     * HTML ブロック、強調など）がそれぞれの構造を作る。HTML ブロックの中の `*h*` は強調にならない
      */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
     test_expect(dialect, LIT("# a\n\n*b*\n\n> c\n\n***"),
@@ -329,7 +328,20 @@ NAOS_TEST(rules_can_be_removed_by_name)
         }
     }
 
-    /* html_block を外した方言では <div> の行は段落になる */
+    /*
+     * html_block を外した方言では <div> の行は段落になり、残りの規則（生 HTML）がタグをインラインの生 HTML に
+     * する（要件 1.3: 外した構文の記法を残りの構文の規則で解釈する。HTML ブロックのノードはできない）
+     */
+    test_expect(dialect, LIT("<div>"), "(document (paragraph (html_inline \"<div>\")))");
+    amark_dialect_destroy(dialect);
+
+    /* html_inline も外した方言ではタグもテキストになる */
+    dialect = NULL;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_dialect_remove_extension(dialect, amark_slice_from_cstr(AMARK_SYNTAX_HTML_BLOCK_NAME)));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_dialect_remove_extension(dialect, amark_slice_from_cstr(AMARK_SYNTAX_HTML_INLINE_NAME)));
     test_expect(dialect, LIT("<div>"), "(document (paragraph (text \"<div>\")))");
     amark_dialect_destroy(dialect);
 }

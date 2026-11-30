@@ -35,6 +35,11 @@
  *   - 強調と強い強調: flanking（Unicode の空白と句読点、内容の端を行末とみなす）、`_` の単語内の制限、入れ子、
  *     rule of 3、強調を外した方言でのテキスト、cmark の病的入力の類型が時間内に規定の個数のノードになること、
  *     確保の失敗（要件 1.3、7.1、7.2）
+ *   - オートリンクと生 HTML: スキーム 2 / 32 / 33 文字と英字で始まる条件、スペース・`<`・行末・制御文字での不成立、
+ *     メールの `mailto:` の前置と元の文字列の子、ドメインのラベル 63 / 64 文字と `-` の位置、生 HTML の各構造と
+ *     不成立の境界、リンクの括弧・強調・コードスパンとの優先（仕様の例 524、526、536、538、344〜347）、
+ *     生 HTML（とオートリンク）を外した方言でタグがテキストになること、記憶のインライン対象ごとの初期化、
+ *     閉じのない構造の連続が時間内にテキストになること、確保の失敗（要件 1.3、6.7、6.8、7.8、9.1）
  */
 #include "syntax/syntax_internal.h"
 
@@ -2419,6 +2424,372 @@ NAOS_TEST(link_allocation_failure)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- インラインの規則（オートリンク、生 HTML） ---- */
+
+/* オートリンクと生 HTML に、優先順位を確かめるためのエスケープ・コードスパン・強調・リンクの規則を加えた方言 */
+static amark_dialect_t *test_angle_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_link_reference_definition_create,
+                                                    amark_syntax_backslash_escape_create,
+                                                    amark_syntax_entity_create,
+                                                    amark_syntax_code_span_create,
+                                                    amark_syntax_emphasis_create,
+                                                    amark_syntax_link_create,
+                                                    amark_syntax_autolink_create,
+                                                    amark_syntax_html_inline_create};
+
+    return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* "<" + scheme（"a" と "b"×(len - 1)）+ ":x>" が成立するかを確かめる */
+static void test_check_scheme_length(amark_dialect_t *dialect, size_t len, bool expected)
+{
+    amark_buffer_t input;
+    amark_buffer_t expect;
+    amark_slice_t data;
+    amark_slice_t body;
+
+    amark_buffer_init(&input);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input, "<a"));
+    test_build_repeat(&expect, "", "b", len - 1u, ":x");
+    body = amark_buffer_as_slice(&expect);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&input, body.data, body.len));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input, '>'));
+    amark_buffer_deinit(&expect);
+
+    data = amark_buffer_as_slice(&input);
+    body = amark_slice_make(data.data + 1, data.len - 2u);
+    amark_buffer_init(&expect);
+    if (expected)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "(document (paragraph (link url=\""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, body.data, body.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\" (text \""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, body.data, body.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\"))))"));
+    }
+    else
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "(document (paragraph (text \""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, data.data, data.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\")))"));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&expect, '\0'));
+    test_expect(dialect, data.data, data.len, amark_buffer_as_slice(&expect).data);
+    amark_buffer_deinit(&expect);
+    amark_buffer_deinit(&input);
+}
+
+/* "<a@" + "b"×len + ".c>" のドメインのラベルの長さ len が成立するかを確かめる */
+static void test_check_email_label_length(amark_dialect_t *dialect, size_t len, bool expected)
+{
+    amark_buffer_t input;
+    amark_buffer_t expect;
+    amark_slice_t data;
+    amark_slice_t body;
+
+    test_build_repeat(&input, "<a@", "b", len, ".c>");
+    data = amark_buffer_as_slice(&input);
+    body = amark_slice_make(data.data + 1, data.len - 2u);
+    amark_buffer_init(&expect);
+    if (expected)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "(document (paragraph (link url=\"mailto:"));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, body.data, body.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\" (text \""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, body.data, body.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\"))))"));
+    }
+    else
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "(document (paragraph (text \""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&expect, data.data, data.len));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&expect, "\")))"));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&expect, '\0'));
+    test_expect(dialect, data.data, data.len, amark_buffer_as_slice(&expect).data);
+    amark_buffer_deinit(&expect);
+    amark_buffer_deinit(&input);
+}
+
+NAOS_TEST(autolink_uri)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    /* URI はそのまま宛先と子のテキストになり、`&` などは解決しない（仕様の例 594、595、598、601） */
+    test_expect(dialect, LIT("<http://foo.bar.baz>"),
+                "(document (paragraph (link url=\"http://foo.bar.baz\" (text \"http://foo.bar.baz\"))))");
+    test_expect(dialect, LIT("<https://a/?q=1&amp;b>"),
+                "(document (paragraph (link url=\"https://a/?q=1&amp;b\" (text \"https://a/?q=1&amp;b\"))))");
+    test_expect(dialect, LIT("<a+b+c:d>"), "(document (paragraph (link url=\"a+b+c:d\" (text \"a+b+c:d\"))))");
+    test_expect(dialect, LIT("x <localhost:5001/foo> y"),
+                "(document (paragraph (text \"x \") (link url=\"localhost:5001/foo\" (text \"localhost:5001/foo\")) "
+                "(text \" y\")))");
+
+    /* `:` の後は空でもよく、`\` はエスケープにならず、ASCII 以外の文字を含んでよい（仕様の例 603） */
+    test_expect(dialect, LIT("<ab:>"), "(document (paragraph (link url=\"ab:\" (text \"ab:\"))))");
+    test_expect(dialect, LIT("<https://e/\\[\\>"),
+                "(document (paragraph (link url=\"https://e/\\\\[\\\\\" (text \"https://e/\\\\[\\\\\"))))");
+    test_expect(dialect, LIT("<xy:\xC3\xA9>"),
+                "(document (paragraph (link url=\"xy:\xC3\xA9\" (text \"xy:\xC3\xA9\"))))");
+
+    /* スキームの長さは 2〜32 文字（仕様の例 609） */
+    test_expect(dialect, LIT("<m:abc>"), "(document (paragraph (text \"<m:abc>\")))");
+    test_check_scheme_length(dialect, 2u, true);
+    test_check_scheme_length(dialect, 32u, true);
+    test_check_scheme_length(dialect, 33u, false);
+
+    /* スキームは英字で始まり、英数字と `+ . -` だけ */
+    test_expect(dialect, LIT("<1a:b>"), "(document (paragraph (text \"<1a:b>\")))");
+    test_expect(dialect, LIT("<a_b:c>"), "(document (paragraph (text \"<a_b:c>\")))");
+
+    /* スペース、`<`、行末、制御文字を含む並び、閉じのない並び、スキームのない並び（仕様の例 602、607、608、610） */
+    test_expect(dialect, LIT("<https://foo.bar/baz bim>"),
+                "(document (paragraph (text \"<https://foo.bar/baz bim>\")))");
+    test_expect(dialect, LIT("<ab:c<d>"), "(document (paragraph (text \"<ab:c\") (html_inline \"<d>\")))");
+    test_expect(dialect, LIT("<ab:c\nd>"), "(document (paragraph (text \"<ab:c\\nd>\")))");
+    test_expect(dialect, LIT("<ab:c\x7F>"), "(document (paragraph (text \"<ab:c\\x7F>\")))");
+    test_expect(dialect, LIT("<ab:c"), "(document (paragraph (text \"<ab:c\")))");
+    test_expect(dialect, LIT("<>"), "(document (paragraph (text \"<>\")))");
+    test_expect(dialect, LIT("< https://foo.bar >"), "(document (paragraph (text \"< https://foo.bar >\")))");
+    test_expect(dialect, LIT("<foo.bar.baz>"), "(document (paragraph (text \"<foo.bar.baz>\")))");
+    test_expect(dialect, LIT("https://example.com"), "(document (paragraph (text \"https://example.com\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(autolink_email)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    /* メールは `mailto:` を前置した宛先と元の文字列の子のテキスト（仕様の例 604、605） */
+    test_expect(dialect, LIT("<foo@bar.example.com>"),
+                "(document (paragraph (link url=\"mailto:foo@bar.example.com\" (text \"foo@bar.example.com\"))))");
+    test_expect(dialect, LIT("<foo+special@Bar.baz-bar0.com>"),
+                "(document (paragraph (link url=\"mailto:foo+special@Bar.baz-bar0.com\" (text "
+                "\"foo+special@Bar.baz-bar0.com\"))))");
+    test_expect(
+        dialect, LIT("<a.!#$%&'*/=?^_`{|}~-@b>"),
+        "(document (paragraph (link url=\"mailto:a.!#$%&'*/=?^_`{|}~-@b\" (text \"a.!#$%&'*/=?^_`{|}~-@b\"))))");
+
+    /* `\` は `@` の前に使えない（仕様の例 606。エスケープが `+` をテキストにする） */
+    test_expect(dialect, LIT("<foo\\+@bar.example.com>"), "(document (paragraph (text \"<foo+@bar.example.com>\")))");
+
+    /* ドメインのラベルは英数字で始まり英数字で終わる 63 文字以下 */
+    test_check_email_label_length(dialect, 63u, true);
+    test_check_email_label_length(dialect, 64u, false);
+    test_expect(dialect, LIT("<a@-b.c>"), "(document (paragraph (text \"<a@-b.c>\")))");
+    test_expect(dialect, LIT("<a@b-.c>"), "(document (paragraph (text \"<a@b-.c>\")))");
+    test_expect(dialect, LIT("<a@b.>"), "(document (paragraph (text \"<a@b.>\")))");
+    test_expect(dialect, LIT("<a@b..c>"), "(document (paragraph (text \"<a@b..c>\")))");
+    test_expect(dialect, LIT("<@b.c>"), "(document (paragraph (text \"<@b.c>\")))");
+    test_expect(dialect, LIT("<a@b_c>"), "(document (paragraph (text \"<a@b_c>\")))");
+    test_expect(dialect, LIT("<a@>"), "(document (paragraph (text \"<a@>\")))");
+
+    /* `<` と `>` のないメールアドレスはテキスト（仕様の例 612） */
+    test_expect(dialect, LIT("foo@bar.example.com"), "(document (paragraph (text \"foo@bar.example.com\")))");
+
+    /* スキームとして読める並びは URI になる（仕様の例 597） */
+    test_expect(dialect, LIT("<MAILTO:FOO@BAR.BAZ>"),
+                "(document (paragraph (link url=\"MAILTO:FOO@BAR.BAZ\" (text \"MAILTO:FOO@BAR.BAZ\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_inline_constructs)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    /* 開きタグ（仕様の例 613、614、615、617） */
+    test_expect(dialect, LIT("<a><bab><c2c>"),
+                "(document (paragraph (html_inline \"<a>\") (html_inline \"<bab>\") (html_inline \"<c2c>\")))");
+    test_expect(dialect, LIT("<a/><b2/>"), "(document (paragraph (html_inline \"<a/>\") (html_inline \"<b2/>\")))");
+    test_expect(dialect, LIT("<a  /><b2\ndata=\"foo\" >"),
+                "(document (paragraph (html_inline \"<a  />\") (html_inline \"<b2\\ndata=\\\"foo\\\" >\")))");
+    test_expect(dialect, LIT("Foo <responsive-image src=\"foo.jpg\" />"),
+                "(document (paragraph (text \"Foo \") (html_inline \"<responsive-image src=\\\"foo.jpg\\\" />\")))");
+
+    /* 属性の値の中の `*` と文字参照・エスケープは解釈しない（仕様の例 616、630、631） */
+    test_expect(dialect, LIT("<a b='*c*' d=\"&ouml;\" e=\\*>"),
+                "(document (paragraph (html_inline \"<a b='*c*' d=\\\"&ouml;\\\" e=\\\\*>\")))");
+
+    /* 閉じタグ、コメント、処理命令、宣言、CDATA（仕様の例 623、625、627、628、629） */
+    test_expect(dialect, LIT("</a></foo >"), "(document (paragraph (html_inline \"</a>\") (html_inline \"</foo >\")))");
+    test_expect(dialect, LIT("foo <!-- a --\nb - c -->"),
+                "(document (paragraph (text \"foo \") (html_inline \"<!-- a --\\nb - c -->\")))");
+    test_expect(dialect, LIT("foo <?php echo $a; ?>"),
+                "(document (paragraph (text \"foo \") (html_inline \"<?php echo $a; ?>\")))");
+    test_expect(dialect, LIT("foo <!ELEMENT br EMPTY>"),
+                "(document (paragraph (text \"foo \") (html_inline \"<!ELEMENT br EMPTY>\")))");
+    test_expect(dialect, LIT("foo <![CDATA[>&<]]>"),
+                "(document (paragraph (text \"foo \") (html_inline \"<![CDATA[>&<]]>\")))");
+
+    /* `<!-->` と `<!--->` はそれだけでコメント（仕様の例 626） */
+    test_expect(dialect, LIT("foo <!--> foo -->"),
+                "(document (paragraph (text \"foo \") (html_inline \"<!-->\") (text \" foo -->\")))");
+    test_expect(dialect, LIT("foo <!---> foo -->"),
+                "(document (paragraph (text \"foo \") (html_inline \"<!--->\") (text \" foo -->\")))");
+
+    /* 不成立の並びはテキスト（仕様の例 618、619、620、622、624、632） */
+    test_expect(dialect, LIT("<33> <__>"), "(document (paragraph (text \"<33> <__>\")))");
+    test_expect(dialect, LIT("<a h*#ref=\"hi\">"), "(document (paragraph (text \"<a h*#ref=\\\"hi\\\">\")))");
+    test_expect(dialect, LIT("<a href=\"hi'> <a href=hi'>"),
+                "(document (paragraph (text \"<a href=\\\"hi'> <a href=hi'>\")))");
+    test_expect(dialect, LIT("<a href='bar'title=title>"),
+                "(document (paragraph (text \"<a href='bar'title=title>\")))");
+    test_expect(dialect, LIT("</a href=\"foo\">"), "(document (paragraph (text \"</a href=\\\"foo\\\">\")))");
+    test_expect(dialect, LIT("<a href=\"\\\"\">"), "(document (paragraph (text \"<a href=\\\"\\\"\\\">\")))");
+
+    /* 空白の位置と行末（仕様の例 621） */
+    test_expect(dialect, LIT("< a><\nfoo><bar/ >"), "(document (paragraph (text \"< a><\\nfoo><bar/ >\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(angle_precedence)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    /* 属性の値の中の `](...)` と `][ref]` はリンクの閉じにならない（仕様の例 524、536） */
+    test_expect(dialect, LIT("[foo <bar attr=\"](baz)\">"),
+                "(document (paragraph (text \"[foo \") (html_inline \"<bar attr=\\\"](baz)\\\">\")))");
+    test_expect(dialect, LIT("[foo <bar attr=\"][ref]\">\n\n[ref]: /uri"),
+                "(document (paragraph (text \"[foo \") (html_inline \"<bar attr=\\\"][ref]\\\">\")))");
+
+    /* オートリンクの中の `](uri)` と `][ref]` も閉じにならない（仕様の例 526、538） */
+    test_expect(dialect, LIT("[foo<https://example.com/?search=](uri)>"),
+                "(document (paragraph (text \"[foo\") (link url=\"https://example.com/?search=](uri)\" "
+                "(text \"https://example.com/?search=](uri)\"))))");
+    test_expect(dialect, LIT("[foo<https://example.com/?search=][ref]>\n\n[ref]: /uri"),
+                "(document (paragraph (text \"[foo\") (link url=\"https://example.com/?search=][ref]\" "
+                "(text \"https://example.com/?search=][ref]\"))))");
+
+    /* 強調の記号もオートリンクと生 HTML の中では解釈しない */
+    test_expect(dialect, LIT("*a <b c=\"*\"> <xy:*>"),
+                "(document (paragraph (text \"*a \") (html_inline \"<b c=\\\"*\\\">\") (text \" \") "
+                "(link url=\"xy:*\" (text \"xy:*\"))))");
+
+    /* コードスパンと生 HTML・オートリンクは左から先に始まる方が勝つ（仕様の例 344、345、346、347） */
+    test_expect(dialect, LIT("`<a href=\"`\">`"), "(document (paragraph (code \"<a href=\\\"\") (text \"\\\">`\")))");
+    test_expect(dialect, LIT("<a href=\"`\">`"),
+                "(document (paragraph (html_inline \"<a href=\\\"`\\\">\") (text \"`\")))");
+    test_expect(dialect, LIT("`<https://foo.bar.`baz>`"),
+                "(document (paragraph (code \"<https://foo.bar.\") (text \"baz>`\")))");
+    test_expect(dialect, LIT("<https://foo.bar.`baz>`"),
+                "(document (paragraph (link url=\"https://foo.bar.`baz\" (text \"https://foo.bar.`baz\")) "
+                "(text \"`\")))");
+
+    /* オートリンクはリンクの開き括弧を無効にしない（リンクのテキストの中に置かれる） */
+    test_expect(dialect, LIT("[<xy:z>](/u)"),
+                "(document (paragraph (link url=\"/u\" (link url=\"xy:z\" (text \"xy:z\")))))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(angle_rules_removed)
+{
+    static const test_rule_create_fn_t without_html[] = {amark_syntax_backslash_escape_create,
+                                                         amark_syntax_emphasis_create, amark_syntax_autolink_create};
+    static const test_rule_create_fn_t without_both[] = {amark_syntax_backslash_escape_create,
+                                                         amark_syntax_emphasis_create};
+    amark_dialect_t *dialect = test_rule_dialect(without_html, sizeof(without_html) / sizeof(without_html[0]));
+
+    /* 生 HTML を外した方言ではタグがテキストになり、中の記号は他の規則で解釈され、オートリンクは残る */
+    test_expect(dialect, LIT("<a b=\"*c*\"> <!-- x --> <xy:z>"),
+                "(document (paragraph (text \"<a b=\\\"\") (emphasis (text \"c\")) (text \"\\\"> <!-- x --> \") "
+                "(link url=\"xy:z\" (text \"xy:z\"))))");
+    amark_dialect_destroy(dialect);
+
+    /* オートリンクも外すと `<xy:z>` もテキスト */
+    dialect = test_rule_dialect(without_both, sizeof(without_both) / sizeof(without_both[0]));
+    test_expect(dialect, LIT("<a> <xy:z> <a@b.c>"), "(document (paragraph (text \"<a> <xy:z> <a@b.c>\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_inline_memo_per_content)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    /*
+     * 最初の段落の閉じのない `<!--` は「位置 4 以降に `-->` がない」を記憶する。次の段落の `<!--` はそれより後ろの
+     * 位置 9 にあるが、内容が変われば記憶をやり直すので閉じが見つかる（記憶を使い回すと不成立になる）
+     */
+    test_expect(dialect, LIT("<!-- a\n\nxxxxxxxx <!-- b --> <?c\n\nxxxxxxxx <?d?>"),
+                "(document (paragraph (text \"<!-- a\")) (paragraph (text \"xxxxxxxx \") (html_inline \"<!-- b -->\") "
+                "(text \" <?c\")) (paragraph (text \"xxxxxxxx \") (html_inline \"<?d?>\")))");
+    amark_dialect_destroy(dialect);
+}
+
+/* prefix + unit×count を解析し、CPU 時間 5 秒以内（要件 9.2 の目安）で生 HTML とリンクのノードがないことを確かめる */
+static void test_check_angle_repeat(amark_dialect_t *dialect, const char *prefix, const char *unit, size_t count)
+{
+    amark_buffer_t input;
+    amark_slice_t data;
+    amark_node_t *doc = NULL;
+    clock_t begin;
+    double seconds;
+
+    test_build_repeat(&input, prefix, unit, count, "");
+    data = amark_buffer_as_slice(&input);
+    begin = clock();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data.data, data.len, NULL, &doc));
+    seconds = (double)(clock() - begin) / (double)CLOCKS_PER_SEC;
+    NAOS_CHECK_TRUE(seconds < 5.0);
+    NAOS_CHECK_UINT_EQ(0u, test_count_type(doc, AMARK_NODE_HTML_INLINE));
+    NAOS_CHECK_UINT_EQ(0u, test_count_type(doc, AMARK_NODE_LINK));
+
+    amark_node_destroy(doc);
+    amark_buffer_deinit(&input);
+}
+
+/* 閉じのない構造の連続（設計の病的入力の類型 unclosed `<!--` ほか）が時間内にテキストになる */
+NAOS_TEST(angle_unclosed_repeat_is_linear)
+{
+    amark_dialect_t *dialect = test_angle_dialect();
+
+    test_check_angle_repeat(dialect, "</", "<!--", 100000u);
+    test_check_angle_repeat(dialect, "", "<?", 100000u);
+    test_check_angle_repeat(dialect, "", "<![CDATA[", 100000u);
+    test_check_angle_repeat(dialect, "", "<!A ", 100000u);
+    test_check_angle_repeat(dialect, "", "<ab:c", 100000u);
+    test_check_angle_repeat(dialect, "", "<a@b.c ", 100000u);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(angle_allocation_failure)
+{
+    static const char input[] = "<xy:z> <a@b.c> <b c=\"d\"> <!-- e -->";
+    amark_dialect_t *dialect = test_angle_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗（解析状態、宛先、ノード）は解析の失敗になり、領域を残さない */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    test_expect(dialect, input, sizeof(input) - 1,
+                "(document (paragraph (link url=\"xy:z\" (text \"xy:z\")) (text \" \") "
+                "(link url=\"mailto:a@b.c\" (text \"a@b.c\")) (text \" \") (html_inline \"<b c=\\\"d\\\">\") "
+                "(text \" \") (html_inline \"<!-- e -->\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -2516,6 +2887,19 @@ NAOS_SUITE(link,
     NAOS_ADD_TEST(link_allocation_failure)
 )
 
+NAOS_SUITE(autolink_and_html_inline,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(autolink_uri),
+    NAOS_ADD_TEST(autolink_email),
+    NAOS_ADD_TEST(html_inline_constructs),
+    NAOS_ADD_TEST(angle_precedence),
+    NAOS_ADD_TEST(angle_rules_removed),
+    NAOS_ADD_TEST(html_inline_memo_per_content),
+    NAOS_ADD_TEST(angle_unclosed_repeat_is_linear),
+    NAOS_ADD_TEST(angle_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
     NAOS_ADD_SUITE(link_scan),
@@ -2523,6 +2907,7 @@ NAOS_MAIN(
     NAOS_ADD_SUITE(text_rules),
     NAOS_ADD_SUITE(code_span),
     NAOS_ADD_SUITE(emphasis),
-    NAOS_ADD_SUITE(link)
+    NAOS_ADD_SUITE(link),
+    NAOS_ADD_SUITE(autolink_and_html_inline)
 )
 /* clang-format on */
