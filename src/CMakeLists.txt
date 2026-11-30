@@ -139,3 +139,9 @@ target_sources(amark PRIVATE
 target_sources(amark PRIVATE
     syntax/syntax_html_scan.c
 )
+
+# commonmark: 規則の層の共有部品 BlockUtil（字下げの桁の先読み、指定桁までの空白の読み飛ばし、行の残りの
+# 取り出し）。宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_block_util.c
+)

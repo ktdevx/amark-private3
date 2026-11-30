@@ -24,8 +24,10 @@
 #ifndef AMARK_SYNTAX_SYNTAX_INTERNAL_H
 #define AMARK_SYNTAX_SYNTAX_INTERNAL_H
 
+#include <amark/block_syntax.h>
 #include <amark/buffer.h>
 #include <amark/extension.h>
+#include <amark/slice.h>
 #include <amark/syntax.h>
 #include <amark/utf8.h>
 #include "base/unicode_class.h"
@@ -221,5 +223,27 @@ int amark_syntax_html_block_start(amark_slice_t rest, bool can_be_kind7);
  * それ以外の値では常に偽
  */
 bool amark_syntax_html_block_ends(int kind, amark_slice_t rest);
+
+/* ---- 桁の扱い（BlockUtil、src/syntax/syntax_block_util.c） ----
+ * ブロックの規則が共有する、現在位置からの空白の桁の扱い。桁は parser-core の規則（amark/block_syntax.h）に
+ * 従い、タブは次の 4 の倍数の桁まで進める。部分消費中のタブは残りの桁だけを数える。いずれもブロック構文の
+ * 開始・継続の中でだけ使う（ctx はそのコールバックに渡された文脈）。
+ */
+
+/*
+ * 現在位置から空白（スペースとタブ）を読んだときの桁数を、limit を上限として、位置を変えずに数える。
+ * amark_block_context_get_line・get_offset・get_column から計算し、巻き戻しの API を使わずに「先読みしてから
+ * 必要な分だけ amark_block_context_advance_columns する」ために使う
+ */
+size_t amark_syntax_peek_space_columns(const amark_block_context_t *ctx, size_t limit);
+
+/*
+ * 現在位置から空白を最大 columns 桁だけ読み飛ばす。空白でない文字（と行末）の手前で止まる。タブの幅が
+ * 残りの桁より大きければタブを部分的に消費する
+ */
+void amark_syntax_skip_space_columns(amark_block_context_t *ctx, size_t columns);
+
+/* 現在位置から行末までのスライス（部分消費中のタブの残りの桁の補いはしない。判定用） */
+amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
 
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */

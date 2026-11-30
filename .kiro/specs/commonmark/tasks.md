@@ -70,7 +70,7 @@
   - _Requirements: 5.6, 6.7, 9.1_
 
 - [ ] 4. ブロック構文
-- [ ] 4.1 桁の共有部品とブロック引用を実装する
+- [x] 4.1 桁の共有部品とブロック引用を実装する
   - 位置を変えずに空白の桁を数える先読み、指定桁までの空白の読み飛ばし（タブの部分消費）、行の残りの取り出しを実装する
   - ブロック引用の開始と継続（字下げ 3 以下の `>` と直後の 1 桁の空白）、空行を記録しない規則を実装する
   - ブロックのテスト実行ファイルを登録する
@@ -168,3 +168,4 @@
 - 2.1: 非公開の部品（unicode_class、CharClass、表）のテストは amark_node_walk_test の前例に従い、非公開のソースをテスト実行ファイルへ直接コンパイルし src/ を include パスに加える。表は 0x80 以上だけを持ち（ASCII はコードで判定）、テストのために extern const の表を公開しているが、markdown-renderer などの利用者は関数だけを使う。生成物が参照する THIRD_PARTY_NOTICES.md は 2.2 で作る
 - 2.2: `amark_syntax_unescape` は確保失敗のとき out に途中までの内容を残す（非公開の部品）。利用側（4.4 の info、4.6 の定義、5.4 の宛先と title）は一時バッファに解決するか、失敗を解析の失敗として返す。エンティティ生成器は取得日を `--retrieved` で受け取る
 - 3.2: HTML の走査の記憶（`amark_syntax_html_memo_t`）は呼び出し側がインライン内容ごとに初期化する（5.5 の html_inline、4.5 の html_block で結線する）。種類 7 の除外（pre / script / style / textarea）は仕様の文言どおり開きタグにだけ適用する
+- 4.1: 規則が実際に処理するようになると、利用者の拡張との混在のテストは規則と同じ開始文字では空洞化する。利用者の拡張のテストは CommonMark が使わない開始文字（`%` の `user_box`）と観測できる合図で書く。test support の test_syntax_add_block_extensions は `list` の名前が規則と衝突するため、規則と同じ方言では使えない。parser-core に桁の先読みがないため、amark_syntax_peek_space_columns は get_column からタブ幅を計算する

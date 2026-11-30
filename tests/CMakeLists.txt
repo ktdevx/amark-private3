@@ -253,3 +253,15 @@ naos_add_executable(amark_syntax_inline_test
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_inline_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_inline_test)
+
+# commonmark: ブロック構文の境界のテスト
+# 規則は公開 API（amark_syntax_*_create と amark_dialect_*）で組み立てた方言の解析で確かめる。規則の層の
+# 桁の共有部品（src/syntax/syntax_block_util.c）は非公開で export しないため、テスト実行ファイルへ直接
+# コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する（このソースは公開 API
+# だけを呼ぶ）
+naos_add_executable(amark_syntax_block_test
+    SOURCES syntax_block_test.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_block_util.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_block_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_block_test)

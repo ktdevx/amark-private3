@@ -16,6 +16,7 @@
  * - C3（インライン対象は 1 つずつ最後まで解析され、対象ごとに get_block のノードが異なる）: インラインの
  *   テスト（タスク 5.2）の内容ごとの記憶の初期化の確認で確かめる。
  */
+#include <amark/block_syntax.h>
 #include <amark/cmark.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
@@ -23,6 +24,7 @@
 #include <amark/memory.h>
 #include <amark/node.h>
 #include <amark/node_iter.h>
+#include <amark/node_kind.h>
 #include <amark/parser.h>
 #include <amark/slice.h>
 #include <amark/syntax.h>
@@ -115,6 +117,104 @@ NAOS_TEARDOWN(restore_default)
     NAOS_CHECK_INT_EQ(AMARK_OK, amark_allocator_set(NULL));
 }
 
+/* ---- 自作の拡張 user_box（どの CommonMark の規則も使わない記号 `%` の行を拡張種別 box のノードにする） ---- */
+
+/* user_box の拡張が宣言した種別 box（user_box_add で設定する） */
+static const amark_node_kind_t *user_box_kind;
+
+/* user_box の構文が開いたノードの数 */
+static size_t user_box_opened;
+
+static amark_error_t user_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result);
+
+static const amark_block_syntax_t user_box_syntax = {
+    {"user_box", sizeof("user_box") - 1}, /* name */
+    0,                                    /* priority */
+    "%",                                  /* start_chars */
+    AMARK_BLOCK_CONTENT_BLOCKS,           /* content */
+    0u,                                   /* flags */
+    user_box_start,                       /* start */
+    NULL,                                 /* continue_line（次の行で継続しない） */
+    NULL,                                 /* finalize */
+    NULL,                                 /* can_contain */
+    NULL,                                 /* record_blank */
+    NULL,                                 /* destroy_state */
+    NULL                                  /* user_data */
+};
+
+/* 字下げ 3 以下の `%` を読んで box を開く */
+static amark_error_t user_box_start(amark_block_context_t *ctx, void *user_data, amark_block_start_result_t *result)
+{
+    amark_node_t *node = NULL;
+    amark_error_t err;
+
+    (void)user_data;
+    *result = AMARK_BLOCK_START_NONE;
+
+    if (amark_block_context_get_indent(ctx) >= 4)
+    {
+        return AMARK_OK;
+    }
+
+    amark_block_context_skip_to_nonspace(ctx);
+    if (amark_block_context_peek(ctx) != '%')
+    {
+        return AMARK_OK;
+    }
+
+    amark_block_context_advance(ctx, 1);
+
+    err = amark_node_create_with_kind(user_box_kind, &node);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    user_box_opened++;
+    *result = AMARK_BLOCK_START_CONTAINER;
+
+    return amark_block_context_open(ctx, &user_box_syntax, node, NULL);
+}
+
+/* 拡張 user_box（種別 box と構文 user_box）を作って dialect に加え、user_box_opened を 0 にする */
+static amark_error_t user_box_add(amark_dialect_t *dialect)
+{
+    static const amark_block_syntax_t *const syntaxes[] = {&user_box_syntax};
+    amark_node_kind_desc_t kind;
+    amark_extension_desc_t desc;
+    amark_extension_t *ext = NULL;
+    amark_error_t err;
+
+    memset(&kind, 0, sizeof(kind));
+    kind.name = amark_slice_from_cstr("box");
+    kind.category = AMARK_NODE_CATEGORY_BLOCK;
+    kind.content = AMARK_NODE_CONTENT_BLOCKS;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr("user_box");
+    desc.node_kinds = &kind;
+    desc.node_kind_count = 1;
+    desc.block_syntaxes = syntaxes;
+    desc.block_syntax_count = 1;
+
+    err = amark_extension_create(&desc, &ext);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    user_box_kind = amark_extension_find_kind(ext, amark_slice_from_cstr("box"));
+    user_box_opened = 0;
+
+    err = amark_dialect_add_extension(dialect, ext);
+    if (err != AMARK_OK)
+    {
+        amark_extension_destroy(ext);
+    }
+
+    return err;
+}
+
 /* ---- 方言の生成（2.1） ---- */
 
 NAOS_TEST(dialect_create_rejects_null)
@@ -148,14 +248,18 @@ NAOS_TEST(preset_has_all_rules_unfrozen)
     amark_dialect_destroy(dialect);
 }
 
-NAOS_TEST(preset_documents_are_paragraphs_and_text)
+NAOS_TEST(preset_documents_use_implemented_rules)
 {
     amark_dialect_t *dialect = NULL;
 
-    /* 規則の骨組みはまだ何も開かず何も処理しないため、段落とテキストだけになる */
+    /*
+     * 実装済みの規則（ブロック引用）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、
+     * それ以外は段落とテキストだけになる（各規則を実装するタスクで期待値を更新する）
+     */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
     test_expect(dialect, LIT("# a\n\n*b*\n\n> c"),
-                "(document (paragraph (text \"# a\")) (paragraph (text \"*b*\")) (paragraph (text \"> c\")))");
+                "(document (paragraph (text \"# a\")) (paragraph (text \"*b*\")) "
+                "(block_quote (paragraph (text \"c\"))))");
     amark_dialect_destroy(dialect);
 }
 
@@ -164,14 +268,19 @@ NAOS_TEST(preset_documents_are_paragraphs_and_text)
 NAOS_TEST(user_extension_can_be_added_to_preset)
 {
     amark_dialect_t *dialect = NULL;
-    const amark_block_syntax_t *quote[1];
 
+    /*
+     * 後から自作の拡張 user_box を加える。どの CommonMark の規則も使わない記号 `%` の行は、自作の構文だけが
+     * 拡張種別 box のノードとして開く（規則の結果と区別できる）
+     */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
-    quote[0] = test_syntax_block(TEST_BLOCK_QUOTE);
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_syntax_add_extension(dialect, "user_quote", quote, 1));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, user_box_add(dialect));
     NAOS_CHECK_UINT_EQ(TEST_RULE_COUNT + 1, amark_dialect_get_extension_count(dialect));
-    NAOS_CHECK_INT_EQ(AMARK_OK, amark_dialect_set_priority(dialect, quote[0]->name, 15));
-    test_expect(dialect, LIT("> a"), "(document (block_quote (paragraph (text \"a\"))))");
+    NAOS_CHECK_NOT_NULL(amark_dialect_find_extension(dialect, amark_slice_from_cstr("user_box")));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_dialect_set_priority(dialect, user_box_syntax.name, 15));
+    test_expect(dialect, LIT("% a\n> b"),
+                "(document (box (paragraph (text \"a\"))) (block_quote (paragraph (text \"b\"))))");
+    NAOS_CHECK_UINT_EQ(1u, user_box_opened);
     amark_dialect_destroy(dialect);
 }
 
@@ -388,7 +497,7 @@ NAOS_SUITE(dialect,
     NAOS_SET_TEARDOWN(restore_default),
     NAOS_ADD_TEST(dialect_create_rejects_null),
     NAOS_ADD_TEST(preset_has_all_rules_unfrozen),
-    NAOS_ADD_TEST(preset_documents_are_paragraphs_and_text),
+    NAOS_ADD_TEST(preset_documents_use_implemented_rules),
     NAOS_ADD_TEST(user_extension_can_be_added_to_preset),
     NAOS_ADD_TEST(frozen_preset_rejects_additions),
     NAOS_ADD_TEST(rules_can_be_removed_by_name),
