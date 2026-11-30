@@ -23,15 +23,31 @@
  *   含む空白）、コメント（`<!-->`、`<!--->`）、処理命令、宣言、CDATA の成立と不成立の境界、閉じの並びの記憶
  *   （記録の位置、記憶による即時の不成立、閉じのない構造を 30 万個並べた内容で記録が最初の探索の位置から
  *   変わらず時間内に終わる）、HTML ブロックの種類 1〜7 の開始条件と種類 1〜5 の終了条件（要件 5.6、6.7、9.1）
+ * - インラインの規則（公開 API の amark_syntax_*_create と amark_dialect_* で組み立てた方言の解析の木）:
+ *   - バックスラッシュエスケープ: ASCII 句読点の全 32 文字、エスケープされた `*` と `[` が `\` を除いたテキストに
+ *     なり強調やリンクにならないこと、句読点でない文字の前の `\` がテキストのまま残ること（要件 6.1）
+ *   - 文字参照: 名前付き・10 進・16 進の参照がテキストになり、`&#42;` が強調の記号にならないこと、不成立の並びが
+ *     元のままのテキストになること（要件 6.2、6.3）
+ *   - 改行: `\` と行末、2 個以上と 1 個のスペースの行末、行末の直前のスペースがテキストから除かれること、
+ *     `&#32;&#32;` の直後の行末がソフト改行で文字参照のスペースが残ること、段落と見出しの最後の `\` が
+ *     テキストになること（要件 6.6）
+ *   - 規則を外した方言では元の文字のままテキストになること、確保の失敗が解析の失敗になり領域を残さないこと
  */
 #include "syntax/syntax_internal.h"
 
 #include <amark/buffer.h>
+#include <amark/dialect.h>
 #include <amark/error.h>
+#include <amark/extension.h>
+#include <amark/memory.h>
+#include <amark/node.h>
+#include <amark/parser.h>
 #include <amark/slice.h>
+#include <amark/syntax.h>
 #include <amark/utf8.h>
 
 #include "support/test_allocator.h"
+#include "support/test_tree_dump.h"
 
 #include <naos/naos.h>
 
@@ -1357,6 +1373,248 @@ NAOS_TEST(html_block_ends)
     test_check_block_ends(2, "", false);
 }
 
+/* ---- インラインの規則（バックスラッシュエスケープ、文字参照、改行） ---- */
+
+/* 文字列リテラル（NUL を含んでよい）とその長さ */
+#define LIT(s) (s), (sizeof(s) - 1)
+
+typedef amark_error_t (*test_rule_create_fn_t)(amark_extension_t **ext);
+
+/* 規則の生成関数 creates[0, count) の拡張だけを持つ方言を作る */
+static amark_dialect_t *test_rule_dialect(const test_rule_create_fn_t *creates, size_t count)
+{
+    amark_dialect_t *dialect = NULL;
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+
+    for (i = 0; i < count; i++)
+    {
+        amark_extension_t *ext = NULL;
+
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, creates[i](&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+
+    return dialect;
+}
+
+/*
+ * エスケープ・文字参照・改行の規則に、記号を解釈する強調とリンクの規則と、段落の最後の `\` を見出しでも
+ * 確かめるための ATX 見出しの規則を加えた方言
+ */
+static amark_dialect_t *test_text_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {
+        amark_syntax_atx_heading_create, amark_syntax_backslash_escape_create,
+        amark_syntax_entity_create,      amark_syntax_emphasis_create,
+        amark_syntax_link_create,        amark_syntax_line_break_create};
+
+    return test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* dialect で data を解析した文書のダンプが expected と一致することを確かめる */
+static void test_expect(amark_dialect_t *dialect, const char *data, size_t len, const char *expected)
+{
+    amark_node_t *doc = NULL;
+    char *dump;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data, len, NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+}
+
+NAOS_SETUP(install_allocator)
+{
+    test_allocator_install();
+}
+
+NAOS_TEARDOWN(restore_default)
+{
+    /* どのテストも後片付けの後に生存ブロックを残さない */
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+    test_allocator_uninstall();
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_allocator_set(NULL));
+}
+
+NAOS_TEST(escape_ascii_punctuation)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* ASCII 句読点の全 32 文字（仕様の例 12） */
+    test_expect(
+        dialect,
+        LIT("\\!\\\"\\#\\$\\%\\&\\'\\(\\)\\*\\+\\,\\-\\.\\/\\:\\;\\<\\=\\>\\?\\@\\[\\\\\\]\\^\\_\\`\\{\\|\\}\\~"),
+        "(document (paragraph (text \"!\\\"#$%&'()*+,-./:;<=>?@[\\\\]^_`{|}~\")))");
+
+    /* エスケープされた `*` と `[` は `\` を除いたテキストで、強調やリンクの記号にならない */
+    test_expect(dialect, LIT("\\*not emphasized*"), "(document (paragraph (text \"*not emphasized*\")))");
+    test_expect(dialect, LIT("\\[not a link](/foo)"), "(document (paragraph (text \"[not a link](/foo)\")))");
+
+    /* `\\` は `\` 1 個になり、続く文字はエスケープされない */
+    test_expect(dialect, LIT("\\\\a"), "(document (paragraph (text \"\\\\a\")))");
+
+    /* エスケープされた `&` は文字参照にならない */
+    test_expect(dialect, LIT("\\&amp;"), "(document (paragraph (text \"&amp;\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(escape_other_characters_stay)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* 句読点でない文字（英字、スペース、タブ、非 ASCII の句読点）の前の `\` はテキストのまま（仕様の例 13） */
+    test_expect(dialect, LIT("\\\t\\A\\a\\ \\3\\\xCF\x86\\\xC2\xAB"),
+                "(document (paragraph (text \"\\\\\\t\\\\A\\\\a\\\\ \\\\3\\\\\xCF\x86\\\\\xC2\xAB\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(entity_references_become_text)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* 名前付き・10 進・16 進の参照は復号した文字のテキスト。2 コードポイントの名前も同じ（仕様の例 25〜27 の形） */
+    test_expect(dialect, LIT("&nbsp; &amp; &copy; &ngE;"),
+                "(document (paragraph (text \"\xC2\xA0 & \xC2\xA9 \xE2\x89\xA7\xCC\xB8\")))");
+    test_expect(dialect, LIT("&#35; &#1234; &#0; &#X22; &#xD800;"),
+                "(document (paragraph (text \"# \xD3\x92 \xEF\xBF\xBD \\\" \xEF\xBF\xBD\")))");
+
+    /* 復号した `*` は強調の記号にならない（仕様の例 37） */
+    test_expect(dialect, LIT("&#42;foo&#42;"), "(document (paragraph (text \"*foo*\")))");
+
+    /* 復号した行末は改行のノードにならず、テキストの文字になる（仕様の例 39） */
+    test_expect(dialect, LIT("foo&#10;&#10;bar"), "(document (paragraph (text \"foo\\n\\nbar\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(entity_failures_stay)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* 不成立の並びは元の文字のままテキスト（仕様の例 28〜30） */
+    test_expect(dialect, LIT("&nbsp &x; &#; &#x; &#87654321; &#abcdef0; &ThisIsNotDefined; &hi?;"),
+                "(document (paragraph (text \"&nbsp &x; &#; &#x; &#87654321; &#abcdef0; &ThisIsNotDefined; "
+                "&hi?;\")))");
+    test_expect(dialect, LIT("&copy &MadeUpEntity; &"), "(document (paragraph (text \"&copy &MadeUpEntity; &\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(line_break_backslash)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* `\` と行末はハード改行（仕様の例 634） */
+    test_expect(dialect, LIT("foo\\\nbar"), "(document (paragraph (text \"foo\") (line_break) (text \"bar\")))");
+
+    /* `\` の前のスペースはテキストに残る（ソースの行末の直前はスペースではなく `\`） */
+    test_expect(dialect, LIT("foo \\\nbar"), "(document (paragraph (text \"foo \") (line_break) (text \"bar\")))");
+
+    /* エスケープされた `\` の後の行末はソフト改行 */
+    test_expect(dialect, LIT("foo\\\\\nbar"), "(document (paragraph (text \"foo\\\\\") (soft_break) (text \"bar\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(line_break_trailing_spaces)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* 2 個以上のスペースの行末はハード改行で、スペースはテキストから除かれる（仕様の例 633、635） */
+    test_expect(dialect, LIT("foo  \nbar"), "(document (paragraph (text \"foo\") (line_break) (text \"bar\")))");
+    test_expect(dialect, LIT("foo       \nbar"), "(document (paragraph (text \"foo\") (line_break) (text \"bar\")))");
+
+    /* 1 個のスペースとスペースなしの行末はソフト改行で、スペースは除かれる（仕様の例 648、649） */
+    test_expect(dialect, LIT("foo \nbar"), "(document (paragraph (text \"foo\") (soft_break) (text \"bar\")))");
+    test_expect(dialect, LIT("foo\nbar"), "(document (paragraph (text \"foo\") (soft_break) (text \"bar\")))");
+
+    /* 句読点でない文字の前の `\` の後のスペースも数える */
+    test_expect(dialect, LIT("a\\  \nb"), "(document (paragraph (text \"a\\\\\") (line_break) (text \"b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(line_break_keeps_reference_spaces)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* `&#32;&#32;` の直後の行末はソフト改行で、文字参照で得たスペースは残る */
+    test_expect(dialect, LIT("foo&#32;&#32;\nbar"),
+                "(document (paragraph (text \"foo  \") (soft_break) (text \"bar\")))");
+
+    /* ソースのスペースだけを除く: 1 個ならソフト改行、2 個ならハード改行で、文字参照のスペースは残る */
+    test_expect(dialect, LIT("foo&#32; \nbar"), "(document (paragraph (text \"foo \") (soft_break) (text \"bar\")))");
+    test_expect(dialect, LIT("foo&#32;  \nbar"), "(document (paragraph (text \"foo \") (line_break) (text \"bar\")))");
+    test_expect(dialect, LIT("foo &#32;\nbar"), "(document (paragraph (text \"foo  \") (soft_break) (text \"bar\")))");
+
+    /* 文字参照のスペースが多くても戻す（静的な並びより長い場合） */
+    test_expect(
+        dialect,
+        LIT("a&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;"
+            "&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;"
+            "  \nb"),
+        "(document (paragraph (text \"a                                        \") (line_break) (text \"b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(trailing_backslash_is_text)
+{
+    amark_dialect_t *dialect = test_text_dialect();
+
+    /* 段落と見出しの最後の `\` はテキスト（仕様の例 644〜646）。段落の最後のスペースはハード改行にならない */
+    test_expect(dialect, LIT("foo\\"), "(document (paragraph (text \"foo\\\\\")))");
+    test_expect(dialect, LIT("foo  "), "(document (paragraph (text \"foo\")))");
+    test_expect(dialect, LIT("# foo\\"), "(document (heading level=1 (text \"foo\\\\\")))");
+    test_expect(dialect, LIT("foo\\\n\nbar"), "(document (paragraph (text \"foo\\\\\")) (paragraph (text \"bar\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(removed_rules_leave_text)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_emphasis_create};
+    amark_dialect_t *dialect = test_rule_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    /* 規則のない方言では `\`、文字参照、行末が元の文字のままテキストになる */
+    test_expect(dialect, LIT("\\[a&amp;  \nb\\\nc"), "(document (paragraph (text \"\\\\[a&amp;  \\nb\\\\\\nc\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(text_rules_allocation_failure)
+{
+    static const char input[] = "\\*a&copy;&#32;  \nb&#32;\nc\\\nd &ngE;";
+    amark_dialect_t *dialect = test_text_dialect();
+    size_t successes;
+    bool succeeded = false;
+
+    /* 確保の失敗は解析の失敗になり、領域を残さない（後片付けで生存ブロックがないこと） */
+    for (successes = 0; (successes < 4096u) && !succeeded; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t error;
+
+        test_allocator_fail_after(successes);
+        error = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (error == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    NAOS_CHECK_TRUE(succeeded);
+    test_expect(dialect, input, sizeof(input) - 1,
+                "(document (paragraph (text \"*a\xC2\xA9 \") (line_break) (text \"b \") (soft_break) (text \"c\") "
+                "(line_break) (text \"d \xE2\x89\xA7\xCC\xB8\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(entity_and_escape,
     NAOS_ADD_TEST(named_entity_matches),
@@ -1401,9 +1659,25 @@ NAOS_SUITE(html_scan,
     NAOS_ADD_TEST(html_block_ends)
 )
 
+NAOS_SUITE(text_rules,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(escape_ascii_punctuation),
+    NAOS_ADD_TEST(escape_other_characters_stay),
+    NAOS_ADD_TEST(entity_references_become_text),
+    NAOS_ADD_TEST(entity_failures_stay),
+    NAOS_ADD_TEST(line_break_backslash),
+    NAOS_ADD_TEST(line_break_trailing_spaces),
+    NAOS_ADD_TEST(line_break_keeps_reference_spaces),
+    NAOS_ADD_TEST(trailing_backslash_is_text),
+    NAOS_ADD_TEST(removed_rules_leave_text),
+    NAOS_ADD_TEST(text_rules_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(entity_and_escape),
     NAOS_ADD_SUITE(link_scan),
-    NAOS_ADD_SUITE(html_scan)
+    NAOS_ADD_SUITE(html_scan),
+    NAOS_ADD_SUITE(text_rules)
 )
 /* clang-format on */
