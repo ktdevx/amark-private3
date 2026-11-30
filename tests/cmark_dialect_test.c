@@ -253,13 +253,17 @@ NAOS_TEST(preset_documents_use_implemented_rules)
     amark_dialect_t *dialect = NULL;
 
     /*
-     * 実装済みの規則（ブロック引用、区切り線、ATX 見出し）だけが構造を作り、骨組みの段階の規則はまだ何も開かず
-     * 何も処理しないため、それ以外は段落とテキストだけになる（各規則を実装するタスクで期待値を更新する）
+     * 実装済みの規則（ブロック引用、区切り線、ATX 見出し、Setext 見出し、インデントコード、フェンスコード、
+     * HTML ブロック）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、それ以外は段落と
+     * テキストだけになる（各規則を実装するタスクで期待値を更新する）
      */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
     test_expect(dialect, LIT("# a\n\n*b*\n\n> c\n\n***"),
                 "(document (heading level=1 (text \"a\")) (paragraph (text \"*b*\")) "
                 "(block_quote (paragraph (text \"c\"))) (thematic_break))");
+    test_expect(dialect, LIT("d\n===\n\n    e\n\n```f\ng\n```\n\n<div>\n*h*\n\ni"),
+                "(document (heading level=1 (text \"d\")) (code_block \"e\\n\") (code_block info=\"f\" \"g\\n\") "
+                "(html_block \"<div>\\n*h*\\n\") (paragraph (text \"i\")))");
     amark_dialect_destroy(dialect);
 }
 
@@ -304,6 +308,12 @@ NAOS_TEST(rules_can_be_removed_by_name)
     amark_dialect_t *dialect = NULL;
     size_t i;
 
+    /* 外さないプリセットでは <div> の行は HTML ブロックになる（解析で方言が凍結されるため別の方言で確かめる） */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    test_expect(dialect, LIT("<div>"), "(document (html_block \"<div>\\n\"))");
+    amark_dialect_destroy(dialect);
+
+    dialect = NULL;
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
     NAOS_REQUIRE_INT_EQ(AMARK_OK,
                         amark_dialect_remove_extension(dialect, amark_slice_from_cstr(AMARK_SYNTAX_HTML_BLOCK_NAME)));

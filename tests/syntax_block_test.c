@@ -31,6 +31,11 @@
  *   空白と文字の規則、開きの字下げ分の除去、info の前後の空白の除去・エスケープと文字参照の解決、
  *   `` ` `` のフェンスの info の `` ` `` の禁止（`~` のフェンスでは許す）、段落の中断、空行を記録しないこと、
  *   閉じのないフェンスが文書やブロック引用の終わりまで続くこと
+ * - HTML ブロック（要件 1.3、5.6）: 種類 1〜7 ごとの開始と終了（種類 1〜5 は終了条件の並びを含む行まで、空行を
+ *   含んでよい。種類 6・7 は空行で終わる）、同じ行で終わるコメントなど、位置を進めずに行全体（先頭の空白を含む）が
+ *   内容になること、字下げ 4 の不成立、種類 6 が段落を中断し種類 7 は中断しない（段落の後と遅延継続の位置の種類 7 の
+ *   行は段落の続き）こと、ブロック引用の中と遅延継続を受け付けないこと、HTML ブロックを外した方言で `<div>`
+ * の行が段落の テキストになること
  */
 #include "syntax/syntax_internal.h"
 
@@ -111,6 +116,14 @@ static amark_dialect_t *test_code_dialect(void)
 {
     static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_indented_code_create,
                                                     amark_syntax_fenced_code_create};
+
+    return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* ブロック引用と HTML ブロックの規則だけの方言 */
+static amark_dialect_t *test_html_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create, amark_syntax_html_block_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -986,6 +999,151 @@ NAOS_TEST(fenced_code_does_not_record_blank_lines)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- HTML ブロック（5.6） ---- */
+
+NAOS_TEST(html_block_kind1_ends_at_any_raw_end_tag)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 終了条件の行まで（空行を含んでよい）。終了の行の後は次のブロック */
+    test_expect(dialect, LIT("<pre language=\"haskell\">\n\nimport\n</pre> after\nokay"),
+                "(document (html_block \"<pre language=\\\"haskell\\\">\\n\\nimport\\n</pre> after\\n\") "
+                "(paragraph (text \"okay\")))");
+
+    /* 開きと異なる種類 1 の閉じタグでも終わり、タグ名は大文字小文字を区別しない */
+    test_expect(dialect, LIT("<STYLE\ntype=\"text/css\">\nh1 {}\n</TEXTAREA>\nb"),
+                "(document (html_block \"<STYLE\\ntype=\\\"text/css\\\">\\nh1 {}\\n</TEXTAREA>\\n\") "
+                "(paragraph (text \"b\")))");
+
+    /* 同じ行で終わる */
+    test_expect(dialect, LIT("<script>x</script>\nb"),
+                "(document (html_block \"<script>x</script>\\n\") (paragraph (text \"b\")))");
+
+    /* 閉じがなければ文書の終わりまで */
+    test_expect(dialect, LIT("<textarea>\n\n*a*"), "(document (html_block \"<textarea>\\n\\n*a*\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_comment_ends_on_same_or_later_line)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 同じ行で終わるコメント */
+    test_expect(dialect, LIT("<!-- a -->\nb"), "(document (html_block \"<!-- a -->\\n\") (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("<!-->\nb"), "(document (html_block \"<!-->\\n\") (paragraph (text \"b\")))");
+
+    /* 空行を含み、`-->` を含む行で終わる（後ろの文字も内容） */
+    test_expect(dialect, LIT("<!-- a\n\nb -->c\nd"),
+                "(document (html_block \"<!-- a\\n\\nb -->c\\n\") (paragraph (text \"d\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_kinds3_to_5)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 種類 3: 処理命令は `?>` まで */
+    test_expect(dialect, LIT("<?php\n\n  echo '>';\n\n?>\nb"),
+                "(document (html_block \"<?php\\n\\n  echo '>';\\n\\n?>\\n\") (paragraph (text \"b\")))");
+
+    /* 種類 4: 宣言は `>` まで */
+    test_expect(dialect, LIT("<!DOCTYPE html>\nb"),
+                "(document (html_block \"<!DOCTYPE html>\\n\") (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("<!X\n\ny>\nb"), "(document (html_block \"<!X\\n\\ny>\\n\") (paragraph (text \"b\")))");
+
+    /* 種類 5: CDATA は `]]>` まで */
+    test_expect(dialect, LIT("<![CDATA[\n>\n\n]]>\nb"),
+                "(document (html_block \"<![CDATA[\\n>\\n\\n]]>\\n\") (paragraph (text \"b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_kind6_ends_at_blank_line)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 空行で終わり、内容の記法は解釈しない */
+    test_expect(dialect, LIT("<div>\n*a*\n\n*b*"),
+                "(document (html_block \"<div>\\n*a*\\n\") (paragraph (text \"*b*\")))");
+
+    /* 閉じタグ、`>` のない開き、`/>` でも始まる。終わりのタグがあっても空行まで続く */
+    test_expect(dialect, LIT("</div>\n*foo*"), "(document (html_block \"</div>\\n*foo*\\n\"))");
+    test_expect(dialect, LIT("<div id=\"foo\"\n  class=\"bar\">\n</div>"),
+                "(document (html_block \"<div id=\\\"foo\\\"\\n  class=\\\"bar\\\">\\n</div>\\n\"))");
+    test_expect(dialect, LIT("<table><tr><td>\n</td></tr></table>\n\nb"),
+                "(document (html_block \"<table><tr><td>\\n</td></tr></table>\\n\") (paragraph (text \"b\")))");
+
+    /* 段落を中断する */
+    test_expect(dialect, LIT("Foo\n<div>\nbar"),
+                "(document (paragraph (text \"Foo\")) (html_block \"<div>\\nbar\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_kind7_does_not_interrupt_paragraph)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 行全体が 1 つの完全なタグで、空行で終わる */
+    test_expect(dialect, LIT("<a href=\"foo\">\n*bar*\n</a>\n\nb"),
+                "(document (html_block \"<a href=\\\"foo\\\">\\n*bar*\\n</a>\\n\") (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("</ins>\n*bar*"), "(document (html_block \"</ins>\\n*bar*\\n\"))");
+
+    /* タグの後に他の文字が続けば種類 7 でない */
+    test_expect(dialect, LIT("<a href=\"foo\"> x"), "(document (paragraph (text \"<a href=\\\"foo\\\"> x\")))");
+
+    /* 段落の後の種類 7 の行は段落の続き。空行の後なら始まる */
+    test_expect(dialect, LIT("Foo\n<a href=\"bar\">\nbaz"),
+                "(document (paragraph (text \"Foo\\n<a href=\\\"bar\\\">\\nbaz\")))");
+    test_expect(dialect, LIT("Foo\n\n<a href=\"bar\">\nbaz"),
+                "(document (paragraph (text \"Foo\")) (html_block \"<a href=\\\"bar\\\">\\nbaz\\n\"))");
+
+    /* 遅延継続の位置（`>` のない行）の種類 7 の行も段落の続き。種類 6 は遅延継続の段落も中断する */
+    test_expect(dialect, LIT("> a\n<span>"), "(document (block_quote (paragraph (text \"a\\n<span>\"))))");
+    test_expect(dialect, LIT("> a\n<div>"),
+                "(document (block_quote (paragraph (text \"a\"))) (html_block \"<div>\\n\"))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_keeps_whole_line_as_content)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 位置を進めないため、先頭の空白も内容に残る */
+    test_expect(dialect, LIT("  <!-- foo -->\n\n   <div>\n  x"),
+                "(document (html_block \"  <!-- foo -->\\n\") (html_block \"   <div>\\n  x\\n\"))");
+
+    /* 字下げ 4 では始まらない */
+    test_expect(dialect, LIT("    <div>"), "(document (paragraph (text \"<div>\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_in_block_quote)
+{
+    amark_dialect_t *dialect = test_html_dialect();
+
+    /* 引用の記号の後から内容になる。遅延継続を受け付けない */
+    test_expect(dialect, LIT("> <div>\n> a\nb"),
+                "(document (block_quote (html_block \"<div>\\na\\n\")) (paragraph (text \"b\")))");
+
+    /* 引用の中の空行で種類 6 が終わる */
+    test_expect(dialect, LIT("> <div>\n>\n> a"),
+                "(document (block_quote (html_block \"<div>\\n\") (paragraph (text \"a\"))))");
+
+    /* 種類 1〜5 も引用が閉じれば閉じる */
+    test_expect(dialect, LIT("> <!--\n> a\nb -->"),
+                "(document (block_quote (html_block \"<!--\\na\\n\")) (paragraph (text \"b -->\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_block_removed_dialect_makes_div_paragraph_text)
+{
+    amark_dialect_t *dialect = test_quote_dialect();
+
+    /* HTML ブロックの規則がない方言では、`<div>` の行は段落のテキスト */
+    test_expect(dialect, LIT("<div>\n*a*\n\nb"),
+                "(document (paragraph (text \"<div>\\n*a*\")) (paragraph (text \"b\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -1031,7 +1189,15 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(fenced_code_interrupts_paragraph),
     NAOS_ADD_TEST(fenced_code_keeps_blank_lines_and_runs_to_end_without_closing),
     NAOS_ADD_TEST(fenced_code_unclosed_in_block_quote),
-    NAOS_ADD_TEST(fenced_code_does_not_record_blank_lines)
+    NAOS_ADD_TEST(fenced_code_does_not_record_blank_lines),
+    NAOS_ADD_TEST(html_block_kind1_ends_at_any_raw_end_tag),
+    NAOS_ADD_TEST(html_block_comment_ends_on_same_or_later_line),
+    NAOS_ADD_TEST(html_block_kinds3_to_5),
+    NAOS_ADD_TEST(html_block_kind6_ends_at_blank_line),
+    NAOS_ADD_TEST(html_block_kind7_does_not_interrupt_paragraph),
+    NAOS_ADD_TEST(html_block_keeps_whole_line_as_content),
+    NAOS_ADD_TEST(html_block_in_block_quote),
+    NAOS_ADD_TEST(html_block_removed_dialect_makes_div_paragraph_text)
 )
 
 NAOS_MAIN(
