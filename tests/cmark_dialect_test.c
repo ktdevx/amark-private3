@@ -253,13 +253,13 @@ NAOS_TEST(preset_documents_use_implemented_rules)
     amark_dialect_t *dialect = NULL;
 
     /*
-     * 実装済みの規則（ブロック引用）だけが構造を作り、骨組みの段階の規則はまだ何も開かず何も処理しないため、
-     * それ以外は段落とテキストだけになる（各規則を実装するタスクで期待値を更新する）
+     * 実装済みの規則（ブロック引用、区切り線、ATX 見出し）だけが構造を作り、骨組みの段階の規則はまだ何も開かず
+     * 何も処理しないため、それ以外は段落とテキストだけになる（各規則を実装するタスクで期待値を更新する）
      */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
-    test_expect(dialect, LIT("# a\n\n*b*\n\n> c"),
-                "(document (paragraph (text \"# a\")) (paragraph (text \"*b*\")) "
-                "(block_quote (paragraph (text \"c\"))))");
+    test_expect(dialect, LIT("# a\n\n*b*\n\n> c\n\n***"),
+                "(document (heading level=1 (text \"a\")) (paragraph (text \"*b*\")) "
+                "(block_quote (paragraph (text \"c\"))) (thematic_break))");
     amark_dialect_destroy(dialect);
 }
 

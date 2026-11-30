@@ -14,6 +14,11 @@
  * - ブロック引用（要件 4.1、4.7）: 字下げ 3 以下の `>` と直後の 1 桁の空白、入れ子、`>` の直後のタブの
  *   部分消費の後の段落、遅延継続行、`>` のない行で引用が閉じること、空行を記録しないこと（引用を最後の子に
  *   持つ項目のリストが loose にならない。項目とリストはテスト補助の構文を使う）
+ * - 区切り線（要件 5.1）: 字下げ 3 以下の同じ文字（`*` `-` `_`）3 個以上と空白だけの行、文字の混在・他の文字・
+ *   字下げ 4 の不成立、段落の中断、ブロック引用の中
+ * - ATX 見出し（要件 5.2）: `#` 1〜6 個とその後の空白か行末、7 個の `#` と空白のない `#` の不成立、前後の空白と
+ *   閉じの `#` の並びの除去（空白に続く並びだけが閉じであり、`#` で終わる語は内容に残る）、空の見出し、
+ *   字下げ 4 の不成立、段落の中断、次の行に続かないこと
  */
 #include "syntax/syntax_internal.h"
 
@@ -67,6 +72,15 @@ static amark_dialect_t *test_block_dialect(const test_rule_create_fn_t *creates,
 static amark_dialect_t *test_quote_dialect(void)
 {
     static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create};
+
+    return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+}
+
+/* 区切り線と ATX 見出しの規則だけの方言 */
+static amark_dialect_t *test_leaf_dialect(void)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_thematic_break_create,
+                                                    amark_syntax_atx_heading_create};
 
     return test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
 }
@@ -370,6 +384,158 @@ NAOS_TEST(block_quote_does_not_record_blank_lines)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 区切り線（5.1） ---- */
+
+NAOS_TEST(thematic_break_accepts_three_or_more_same_chars)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("***"), "(document (thematic_break))");
+    test_expect(dialect, LIT("---"), "(document (thematic_break))");
+    test_expect(dialect, LIT("___"), "(document (thematic_break))");
+    test_expect(dialect, LIT("* * *"), "(document (thematic_break))");
+    test_expect(dialect, LIT("- - -"), "(document (thematic_break))");
+    test_expect(dialect, LIT(" **  * ** * ** * **"), "(document (thematic_break))");
+    test_expect(dialect, LIT("-\t-\t-\t"), "(document (thematic_break))");
+    test_expect(dialect, LIT("   _____   "), "(document (thematic_break))");
+    test_expect(dialect, LIT("***\n---"), "(document (thematic_break) (thematic_break))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(thematic_break_rejects_other_lines)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    /* 2 個では足りない */
+    test_expect(dialect, LIT("**"), "(document (paragraph (text \"**\")))");
+    test_expect(dialect, LIT("- -"), "(document (paragraph (text \"- -\")))");
+
+    /* 文字の混在と他の文字 */
+    test_expect(dialect, LIT("*-*"), "(document (paragraph (text \"*-*\")))");
+    test_expect(dialect, LIT("--- a"), "(document (paragraph (text \"--- a\")))");
+    test_expect(dialect, LIT("_ _ _ _ a"), "(document (paragraph (text \"_ _ _ _ a\")))");
+    test_expect(dialect, LIT("+++"), "(document (paragraph (text \"+++\")))");
+
+    /* 字下げ 4 では成立しない（インデントコードの規則がない方言では段落）。タブの字下げも 4 桁 */
+    test_expect(dialect, LIT("    ***"), "(document (paragraph (text \"***\")))");
+    test_expect(dialect, LIT("\t- - -"), "(document (paragraph (text \"- - -\")))");
+
+    /* 字下げ 4 の行は段落の遅延継続行になる */
+    test_expect(dialect, LIT("Foo\n    ***"), "(document (paragraph (text \"Foo\\n***\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(thematic_break_interrupts_paragraph)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("Foo\n***\nbar"),
+                "(document (paragraph (text \"Foo\")) (thematic_break) (paragraph (text \"bar\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(thematic_break_inside_block_quote)
+{
+    static const test_rule_create_fn_t creates[] = {amark_syntax_block_quote_create,
+                                                    amark_syntax_thematic_break_create};
+    amark_dialect_t *dialect = test_block_dialect(creates, sizeof(creates) / sizeof(creates[0]));
+
+    test_expect(dialect, LIT("> a\n> ***\n> b"),
+                "(document (block_quote (paragraph (text \"a\")) (thematic_break) (paragraph (text \"b\"))))");
+    amark_dialect_destroy(dialect);
+}
+
+/* ---- ATX 見出し（5.2） ---- */
+
+NAOS_TEST(atx_heading_levels_one_to_six)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("# foo"), "(document (heading level=1 (text \"foo\")))");
+    test_expect(dialect, LIT("## foo"), "(document (heading level=2 (text \"foo\")))");
+    test_expect(dialect, LIT("### foo"), "(document (heading level=3 (text \"foo\")))");
+    test_expect(dialect, LIT("###### foo"), "(document (heading level=6 (text \"foo\")))");
+
+    /* 7 個の `#` は見出しでない */
+    test_expect(dialect, LIT("####### foo"), "(document (paragraph (text \"####### foo\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(atx_heading_requires_space_after_marker)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("#5 bolt"), "(document (paragraph (text \"#5 bolt\")))");
+    test_expect(dialect, LIT("#hashtag"), "(document (paragraph (text \"#hashtag\")))");
+    test_expect(dialect, LIT("#\tfoo"), "(document (heading level=1 (text \"foo\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(atx_heading_strips_surrounding_whitespace)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("#                  foo                     "),
+                "(document (heading level=1 (text \"foo\")))");
+    test_expect(dialect, LIT("#\t foo \t"), "(document (heading level=1 (text \"foo\")))");
+    test_expect(dialect, LIT(" ### foo"), "(document (heading level=3 (text \"foo\")))");
+    test_expect(dialect, LIT("   # foo"), "(document (heading level=1 (text \"foo\")))");
+    test_expect(dialect, LIT("# foo  bar"), "(document (heading level=1 (text \"foo  bar\")))");
+
+    /* 字下げ 4 では成立しない */
+    test_expect(dialect, LIT("    # foo"), "(document (paragraph (text \"# foo\")))");
+    test_expect(dialect, LIT("foo\n    # bar"), "(document (paragraph (text \"foo\\n# bar\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(atx_heading_removes_closing_sequence)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("## foo ##"), "(document (heading level=2 (text \"foo\")))");
+    test_expect(dialect, LIT("  ###   bar    ###"), "(document (heading level=3 (text \"bar\")))");
+    test_expect(dialect, LIT("# foo ##################################"),
+                "(document (heading level=1 (text \"foo\")))");
+    test_expect(dialect, LIT("##### foo ##"), "(document (heading level=5 (text \"foo\")))");
+    test_expect(dialect, LIT("### foo ###     "), "(document (heading level=3 (text \"foo\")))");
+    test_expect(dialect, LIT("# foo\t#\t"), "(document (heading level=1 (text \"foo\")))");
+
+    /* 閉じの並びの後に空白以外があれば閉じでない */
+    test_expect(dialect, LIT("### foo ### b"), "(document (heading level=3 (text \"foo ### b\")))");
+
+    /* 空白の前置きがない `#` は閉じでなく、`#` で終わる語として内容に残る */
+    test_expect(dialect, LIT("# foo#"), "(document (heading level=1 (text \"foo#\")))");
+    test_expect(dialect, LIT("## a ##b##"), "(document (heading level=2 (text \"a ##b##\")))");
+    test_expect(dialect, LIT("## a ##b ##"), "(document (heading level=2 (text \"a ##b\")))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(atx_heading_may_be_empty)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("#"), "(document (heading level=1))");
+    test_expect(dialect, LIT("## "), "(document (heading level=2))");
+    test_expect(dialect, LIT("### ###"), "(document (heading level=3))");
+    test_expect(dialect, LIT("# \t#####\t "), "(document (heading level=1))");
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(atx_heading_interrupts_paragraph_and_ends_at_line)
+{
+    amark_dialect_t *dialect = test_leaf_dialect();
+
+    test_expect(dialect, LIT("Foo bar\n# baz\nBar foo"),
+                "(document (paragraph (text \"Foo bar\")) (heading level=1 (text \"baz\")) "
+                "(paragraph (text \"Bar foo\")))");
+
+    /* 見出しは次の行に続かない（遅延継続もしない） */
+    test_expect(dialect, LIT("# a\nb"), "(document (heading level=1 (text \"a\")) (paragraph (text \"b\")))");
+    test_expect(dialect, LIT("## foo\n****\n# bar"),
+                "(document (heading level=2 (text \"foo\")) (thematic_break) (heading level=1 (text \"bar\")))");
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(block,
     NAOS_SET_SETUP(install_allocator),
@@ -383,7 +549,17 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(block_quote_tab_after_marker_is_partially_consumed),
     NAOS_ADD_TEST(block_quote_accepts_lazy_continuation),
     NAOS_ADD_TEST(block_quote_closes_on_line_without_marker),
-    NAOS_ADD_TEST(block_quote_does_not_record_blank_lines)
+    NAOS_ADD_TEST(block_quote_does_not_record_blank_lines),
+    NAOS_ADD_TEST(thematic_break_accepts_three_or_more_same_chars),
+    NAOS_ADD_TEST(thematic_break_rejects_other_lines),
+    NAOS_ADD_TEST(thematic_break_interrupts_paragraph),
+    NAOS_ADD_TEST(thematic_break_inside_block_quote),
+    NAOS_ADD_TEST(atx_heading_levels_one_to_six),
+    NAOS_ADD_TEST(atx_heading_requires_space_after_marker),
+    NAOS_ADD_TEST(atx_heading_strips_surrounding_whitespace),
+    NAOS_ADD_TEST(atx_heading_removes_closing_sequence),
+    NAOS_ADD_TEST(atx_heading_may_be_empty),
+    NAOS_ADD_TEST(atx_heading_interrupts_paragraph_and_ends_at_line)
 )
 
 NAOS_MAIN(
