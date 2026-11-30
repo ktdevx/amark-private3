@@ -263,3 +263,12 @@ naos_add_executable(amark_syntax_block_test
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_block_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_block_test)
+
+# commonmark: 病的入力のテスト
+# cmark の病的入力の類型ごとに、簡易変換の CPU 時間（1 類型 5 秒以内）と計測アロケータの bytes_peak（入力長の
+# 定数倍）の上限と、規定の HTML を確かめる。実行ファイル全体の上限として CTest の TIMEOUT 300 秒を設ける
+naos_add_executable(amark_cmark_pathological_test
+    SOURCES cmark_pathological_test.c
+    LIBRARIES Amark::amark amark_test_support
+    PROPERTIES TIMEOUT 300)
+amark_target_warnings(amark_cmark_pathological_test)

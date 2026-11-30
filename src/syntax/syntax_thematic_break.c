@@ -11,12 +11,20 @@
  * THEMATIC_BREAK を開き、行全体を処理済みとする（LINE_DONE）。Setext 見出しの下線との優先は方言の優先順位
  * （Setext 見出し 50 が区切り線 60 より先）で決まる。次の行では継続せず（continue_line は NULL）、空行を
  * 「最後の行が空行」として記録しない（record_blank は偽）。
+ *
+ * 不成立の位置の記憶（要件 9.1）: 1 行に `- - - … a` のようにリストの記号を並べると、入れ子の段ごとに行の残りを
+ * 調べて二乗になる（cmark の thematic_break_kill_pos と同じ問題）。そこで解析ごとの状態に、最後に不成立だった
+ * 走査の止まった位置 stop（行の中の位置）と、そのときの文字 marker と、stop の文字 blocker（marker でも
+ * スペース・タブでもない）を記憶する。後の開始の位置 p が stop より前で、p の文字が marker、stop の文字が
+ * blocker なら、p からの走査も stop までに必ず不成立になるので走査しない。この判定は今の行の 2 文字だけで
+ * 決まるため、記憶が前の行のものでも正しい（行の識別を必要としない）。
  */
 #include "syntax/syntax_internal.h"
 
 #include <amark/block_syntax.h>
 #include <amark/error.h>
 #include <amark/extension.h>
+#include <amark/memory.h>
 #include <amark/node.h>
 #include <amark/node_kind.h>
 #include <amark/slice.h>
@@ -31,6 +39,17 @@
 static amark_error_t thematic_break_start(amark_block_context_t *ctx, void *user_data,
                                           amark_block_start_result_t *result);
 static bool thematic_break_record_blank(const amark_node_t *node, void *state, void *user_data);
+static amark_error_t thematic_break_state_create(void **state, void *user_data);
+static void thematic_break_state_destroy(void *state, void *user_data);
+
+/* 解析ごとの状態: 最後に不成立だった走査の記憶 */
+typedef struct thematic_break_memo
+{
+    bool valid;   /* 記憶があるか */
+    size_t stop;  /* 走査が止まった行の中の位置 */
+    char marker;  /* その走査の文字 */
+    char blocker; /* stop の文字（marker でもスペース・タブでもない） */
+} thematic_break_memo_t;
 
 static const amark_block_syntax_t thematic_break_syntax = {
     {"thematic_break", sizeof("thematic_break") - 1}, /* name */
@@ -47,12 +66,18 @@ static const amark_block_syntax_t thematic_break_syntax = {
     NULL                                              /* user_data */
 };
 
-/* rest（最初の空白でない文字から行末まで）が区切り線の行なら真 */
-static bool thematic_break_line(amark_slice_t rest)
+/*
+ * rest（最初の空白でない文字から行末まで）が区切り線の行なら真。偽のとき、marker でもスペース・タブでもない
+ * 文字で止まったなら *stop にその rest の中の位置を書き、そうでなければ（記号でない先頭、個数の不足）rest.len を
+ * 書く
+ */
+static bool thematic_break_line(amark_slice_t rest, size_t *stop)
 {
     size_t count = 0;
     size_t i;
     char marker;
+
+    *stop = rest.len;
 
     if (rest.len == 0)
     {
@@ -75,11 +100,49 @@ static bool thematic_break_line(amark_slice_t rest)
         }
         else if ((c != ' ') && (c != '\t'))
         {
+            *stop = i;
             return false;
         }
     }
 
     return (count >= AMARK_SYNTAX_THEMATIC_BREAK_MIN_CHARS);
+}
+
+/*
+ * 行 line の位置 offset から始まる行の残りが区切り線の行か。記憶 memo で不成立が分かるなら走査せず偽を返し、
+ * 走査して不成立なら記憶を更新する
+ */
+static bool thematic_break_line_at(thematic_break_memo_t *memo, amark_slice_t line, size_t offset)
+{
+    amark_slice_t rest;
+    size_t stop;
+
+    if (offset >= line.len)
+    {
+        return false;
+    }
+
+    if (memo->valid && (offset < memo->stop) && (memo->stop < line.len) && (line.data[offset] == memo->marker) &&
+        (line.data[memo->stop] == memo->blocker))
+    {
+        return false;
+    }
+
+    rest = amark_slice_make(line.data + offset, line.len - offset);
+    if (thematic_break_line(rest, &stop))
+    {
+        return true;
+    }
+
+    if (stop < rest.len)
+    {
+        memo->valid = true;
+        memo->stop = offset + stop;
+        memo->marker = rest.data[0];
+        memo->blocker = rest.data[stop];
+    }
+
+    return false;
 }
 
 /* 開始の判定。字下げ 3 以下の区切り線の行なら THEMATIC_BREAK を開いて LINE_DONE を返す */
@@ -99,7 +162,8 @@ static amark_error_t thematic_break_start(amark_block_context_t *ctx, void *user
     }
 
     amark_block_context_skip_to_nonspace(ctx);
-    if (!thematic_break_line(amark_syntax_rest_of_line(ctx)))
+    if (!thematic_break_line_at((thematic_break_memo_t *)amark_block_context_get_state(ctx),
+                                amark_block_context_get_line(ctx), amark_block_context_get_offset(ctx)))
     {
         return AMARK_OK;
     }
@@ -125,6 +189,36 @@ static bool thematic_break_record_blank(const amark_node_t *node, void *state, v
     return false;
 }
 
+/* 解析ごとの状態の生成（固定長の構造体） */
+static amark_error_t thematic_break_state_create(void **state, void *user_data)
+{
+    thematic_break_memo_t *memo;
+
+    (void)user_data;
+
+    memo = (thematic_break_memo_t *)amark_malloc(sizeof(*memo));
+    if (memo == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    memo->valid = false;
+    memo->stop = 0;
+    memo->marker = '\0';
+    memo->blocker = '\0';
+    *state = memo;
+
+    return AMARK_OK;
+}
+
+/* 解析ごとの状態の後片付け */
+static void thematic_break_state_destroy(void *state, void *user_data)
+{
+    (void)user_data;
+
+    amark_free(state);
+}
+
 static const amark_block_syntax_t *const thematic_break_block_syntaxes[] = {&thematic_break_syntax};
 
 static const amark_extension_desc_t thematic_break_desc = {
@@ -139,8 +233,8 @@ static const amark_extension_desc_t thematic_break_desc = {
     0,                                                                                /* paragraph_processor_count */
     NULL,                                                                             /* postprocessors */
     0,                                                                                /* postprocessor_count */
-    NULL,                                                                             /* state_create */
-    NULL,                                                                             /* state_destroy */
+    thematic_break_state_create,                                                      /* state_create */
+    thematic_break_state_destroy,                                                     /* state_destroy */
     NULL                                                                              /* user_data */
 };
 

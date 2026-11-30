@@ -501,6 +501,38 @@ NAOS_TEST(thematic_break_inside_block_quote)
     amark_dialect_destroy(dialect);
 }
 
+/*
+ * 不成立の位置の記憶（commonmark の tasks.md の Implementation Notes 4.7、要件 9.1）: 記憶は、後の開始の位置の文字が
+ * 記憶した走査の文字で、記憶した止まった位置の文字が同じときだけ使う。前の行の記憶や、同じ行で文字が変わる
+ * 位置での開始は区切り線を見落とさない
+ */
+static amark_dialect_t *test_list_dialect(void);
+
+NAOS_TEST(thematic_break_memo_does_not_hide_breaks)
+{
+    amark_dialect_t *dialect = test_list_dialect();
+
+    /* `-` の走査は `*` で止まるが、`*` から始まる項目の内容は区切り線 */
+    test_expect(dialect, LIT("- * * *"), "(document (list bullet tight (item (thematic_break))))");
+
+    /* 同じ長さの前の行の不成立は次の行の区切り線を隠さない */
+    test_expect(dialect, LIT("- - x\n- - -"),
+                "(document (list bullet tight (item (list bullet tight (item (paragraph (text \"x\")))))) "
+                "(thematic_break))");
+    test_expect(dialect, LIT("* - x\n* * *"),
+                "(document (list bullet tight (item (list bullet tight (item (paragraph (text \"x\")))))) "
+                "(thematic_break))");
+
+    /* 同じ行の入れ子の段ごとに不成立が続き、最も内側の内容は段落になる */
+    test_expect(dialect, LIT("- - - - a"),
+                "(document (list bullet tight (item (list bullet tight (item (list bullet tight (item "
+                "(list bullet tight (item (paragraph (text \"a\")))))))))))");
+    test_expect(dialect, LIT("-\t-\t-\ta"),
+                "(document (list bullet tight (item (list bullet tight (item (list bullet tight (item "
+                "(paragraph (text \"a\")))))))))");
+    amark_dialect_destroy(dialect);
+}
+
 /* ---- ATX 見出し（5.2） ---- */
 
 NAOS_TEST(atx_heading_levels_one_to_six)
@@ -1761,6 +1793,7 @@ NAOS_SUITE(block,
     NAOS_ADD_TEST(thematic_break_rejects_other_lines),
     NAOS_ADD_TEST(thematic_break_interrupts_paragraph),
     NAOS_ADD_TEST(thematic_break_inside_block_quote),
+    NAOS_ADD_TEST(thematic_break_memo_does_not_hide_breaks),
     NAOS_ADD_TEST(atx_heading_levels_one_to_six),
     NAOS_ADD_TEST(atx_heading_requires_space_after_marker),
     NAOS_ADD_TEST(atx_heading_strips_surrounding_whitespace),
