@@ -18,10 +18,11 @@
 #include <string.h>
 
 /*
- * text の後に続く出力の判定（エスケープの flags）。文書順で次に出力されうるノードを探す: 空の text は飛ばし、
- * フックのない拡張インラインは自身の記法を出さないため子へ下り（子がなければ飛ばし）、兄弟が尽きたら親が
- * フックのない拡張インラインなら 1 段上で続ける。親がブロック（または起点に達した）なら行末。見つかったノードが
- * soft break / line break なら行末、link なら link が続く
+ * text の後に続く出力の判定（エスケープの flags）。文書順で次に出力されうるノードを探す: 何も出力しないノード
+ * （空の text・code・HTML inline、空の強調）は飛ばし、フックのない拡張インラインは自身の記法を出さないため子へ
+ * 下り（子がなければ飛ばし）、兄弟が尽きたら親がフックのない拡張インラインなら 1 段上で続ける。親がブロック
+ * （または起点に達した）なら行末。見つかったノードが行末処理で書く soft break / line break なら行末（`&#10;` で
+ * 書くものは行末でない）、link なら link が続く
  */
 static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
@@ -61,18 +62,24 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
             next = amark_node_get_first_child(next);
         }
 
-        if (amark_md_transparent_inline(ctx, next) ||
-            ((amark_node_get_type(next) == AMARK_NODE_TEXT) && (amark_node_get_literal(next).len == 0)))
+        if (amark_md_transparent_inline(ctx, next) || amark_md_outputs_nothing(ctx, next))
         {
-            /* 何も出力しないノード（子のない拡張インライン、空の text）はその後ろから判定を続ける */
+            /* 何も出力しないノード（子のない拡張インライン、空の text など）はその後ろから判定を続ける */
             node = next;
             continue;
         }
 
         type = amark_node_get_type(next);
-        if ((type == AMARK_NODE_SOFT_BREAK) || (type == AMARK_NODE_LINE_BREAK))
+        if (type == AMARK_NODE_SOFT_BREAK)
         {
-            return AMARK_MD_ESCAPE_LINE_END;
+            return amark_md_softbreak_entity(ctx, next) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+        }
+
+        if (type == AMARK_NODE_LINE_BREAK)
+        {
+            /* 末尾で書かない line break の前も行末 */
+            return (amark_md_line_break_form(ctx, next) == AMARK_MD_LINE_BREAK_FORM_ENTITY) ? 0u
+                                                                                            : AMARK_MD_ESCAPE_LINE_END;
         }
 
         return (type == AMARK_NODE_LINK) ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
@@ -104,7 +111,8 @@ static amark_error_t write_repeated(amark_md_writer_t *w, char c, size_t count)
 
 /*
  * コードスパン（4.5、4.6）: 内容に現れない最短のバッククォートの並び、必要なら両側に空白 1 つ、内容、同じ並び。
- * 内容はエスケープせず（5.11）、改行は空白として書く（パーサの正規化と同じ）
+ * 内容はエスケープせず（5.11）、改行は空白として書く（パーサの正規化と同じ）。空の内容は表現できないため何も
+ * 書かない（近似規則、9.6）
  */
 static amark_error_t render_code(amark_md_writer_t *w, amark_slice_t literal)
 {
@@ -113,6 +121,11 @@ static amark_error_t render_code(amark_md_writer_t *w, amark_slice_t literal)
     size_t start = 0;
     size_t i;
     amark_error_t err;
+
+    if (literal.len == 0)
+    {
+        return AMARK_OK;
+    }
 
     err = write_repeated(w, '`', ticks);
     if ((err == AMARK_OK) && pad)
@@ -149,12 +162,28 @@ static amark_error_t render_code(amark_md_writer_t *w, amark_slice_t literal)
     return err;
 }
 
-/* line break（4.3、4.4）: 設定の形式の記法（`\` または空白 2 つ）と行末処理 */
-static amark_error_t render_line_break(amark_markdown_context_t *ctx)
+/*
+ * line break（4.3、4.4）: 設定の形式の記法（`\` または空白 2 つ）と行末処理。近似規則（9.6）: 段落・見出しの
+ * 末尾では書かず、ATX 見出しの中と強調の最後の子では `&#10;`、空白 2 つでは空行・開けない区切りになる位置では
+ * バックスラッシュの形式（amark_md_line_break_form）
+ */
+static amark_error_t render_line_break(amark_markdown_context_t *ctx, const amark_node_t *node)
 {
+    amark_md_line_break_form_t form;
     amark_error_t err;
 
-    if (ctx->renderer->opts.line_break == AMARK_MARKDOWN_LINE_BREAK_SPACES)
+    if (amark_md_line_break_trailing(ctx, node))
+    {
+        return AMARK_OK;
+    }
+
+    form = amark_md_line_break_form(ctx, node);
+    if (form == AMARK_MD_LINE_BREAK_FORM_ENTITY)
+    {
+        return amark_md_writer_entity(&ctx->writer, 0x0Au);
+    }
+
+    if (form == AMARK_MD_LINE_BREAK_FORM_SPACES)
     {
         err = amark_md_writer_content(&ctx->writer, "  ", 2);
     }
@@ -256,8 +285,9 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 
     case AMARK_NODE_SOFT_BREAK:
         /*
-         * ATX 見出しの中では行を分けられず、強調の区切りの直内側では区切りが行頭・行末に接して開き・閉じに
-         * ならないため数値文字参照にする（9.6）。それ以外は行末処理（4.2）
+         * ATX 見出しの中では行を分けられず、空行を生む位置（前後が段落・見出しの内容の端、soft break、line break）
+         * では段落が分かれ、強調の区切りの直内側では区切りが行頭・行末に接して開き・閉じにならないため数値文字
+         * 参照にする（9.6）。それ以外は行末処理（4.2）
          */
         if (amark_md_softbreak_entity(ctx, node))
         {
@@ -267,7 +297,7 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
         return amark_md_writer_newline(&ctx->writer);
 
     case AMARK_NODE_LINE_BREAK:
-        return render_line_break(ctx);
+        return render_line_break(ctx, node);
 
     case AMARK_NODE_CODE:
         return render_code(&ctx->writer, amark_node_get_literal(node));

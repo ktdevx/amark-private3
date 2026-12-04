@@ -30,7 +30,6 @@
 #define MD_REPLACE_B 2u
 #define MD_REPLACE_BOTH 3u
 
-static bool outputs_nothing(const amark_markdown_context_t *ctx, const amark_node_t *node);
 static bool can_open(char c, amark_md_class_t before, amark_md_class_t after);
 static bool can_close(char c, amark_md_class_t before, amark_md_class_t after);
 
@@ -69,60 +68,8 @@ static bool is_emphasis(const amark_node_t *node)
     return (type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG);
 }
 
-/*
- * node が emphasis / strong の端（first なら最初、そうでなければ最後）の出力か。間の兄弟が何も出力しない間は
- * 飛ばし、端の子である間だけフックのない拡張インラインを上って判定する（起点を越えない）
- */
-static bool at_emphasis_edge(const amark_markdown_context_t *ctx, const amark_node_t *node, bool first)
-{
-    const amark_node_t *parent;
-    const amark_node_t *sibling;
-
-    for (;;)
-    {
-        if (node == ctx->root)
-        {
-            return false;
-        }
-
-        sibling = first ? amark_node_get_previous(node) : amark_node_get_next(node);
-        while ((sibling != NULL) && outputs_nothing(ctx, sibling))
-        {
-            sibling = first ? amark_node_get_previous(sibling) : amark_node_get_next(sibling);
-        }
-
-        if (sibling != NULL)
-        {
-            return false;
-        }
-
-        parent = amark_node_get_parent(node);
-        if (parent == NULL)
-        {
-            return false;
-        }
-
-        if (is_emphasis(parent))
-        {
-            return true;
-        }
-
-        if (!amark_md_transparent_inline(ctx, parent))
-        {
-            return false;
-        }
-
-        node = parent;
-    }
-}
-
-bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_node_t *node)
-{
-    return ctx->in_atx_heading || at_emphasis_edge(ctx, node, true) || at_emphasis_edge(ctx, node, false);
-}
-
-/* 何も出力しないノードか（フックのない空の text、子のないフックのない拡張インライン・emphasis / strong） */
-static bool outputs_nothing(const amark_markdown_context_t *ctx, const amark_node_t *node)
+/* 何も出力しないノードか（フックのない空の text・code・HTML inline、子のないフックのない拡張インライン・強調） */
+bool amark_md_outputs_nothing(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     amark_node_type_t type = amark_node_get_type(node);
 
@@ -131,12 +78,207 @@ static bool outputs_nothing(const amark_markdown_context_t *ctx, const amark_nod
         return false;
     }
 
-    if (type == AMARK_NODE_TEXT)
+    if ((type == AMARK_NODE_TEXT) || (type == AMARK_NODE_CODE) || (type == AMARK_NODE_HTML_INLINE))
     {
         return amark_node_get_literal(node).len == 0;
     }
 
     return (amark_md_transparent_inline(ctx, node) || is_emphasis(node)) && (amark_node_get_first_child(node) == NULL);
+}
+
+/* forward なら次の兄弟、そうでなければ前の兄弟 */
+static const amark_node_t *sibling_of(const amark_node_t *node, bool forward)
+{
+    return forward ? amark_node_get_next(node) : amark_node_get_previous(node);
+}
+
+/*
+ * container の子 node から文書順（forward が偽なら逆順）で最初に出力するノードを探す。何も出力しないノードは
+ * 飛ばし、フックのない拡張インラインはその子へ下り、子が尽きたらフックのない拡張インラインの container を
+ * （stop と起点を越えずに）1 段上る。見つかればそのノードを、尽きたら NULL を返し、*end に最後の container を書く
+ */
+static const amark_node_t *find_output(const amark_markdown_context_t *ctx, const amark_node_t *container,
+                                       const amark_node_t *node, const amark_node_t *stop, bool forward,
+                                       const amark_node_t **end)
+{
+    for (;;)
+    {
+        if (node == NULL)
+        {
+            if ((container == stop) || (container == ctx->root) || !amark_md_transparent_inline(ctx, container))
+            {
+                *end = container;
+                return NULL;
+            }
+
+            node = sibling_of(container, forward);
+            container = amark_node_get_parent(container);
+            continue;
+        }
+
+        if (amark_md_outputs_nothing(ctx, node))
+        {
+            node = sibling_of(node, forward);
+            continue;
+        }
+
+        if (amark_md_transparent_inline(ctx, node))
+        {
+            container = node;
+            node = forward ? amark_node_get_first_child(node) : amark_node_get_last_child(node);
+            continue;
+        }
+
+        return node;
+    }
+}
+
+amark_md_neighbor_t amark_md_neighbor(const amark_markdown_context_t *ctx, const amark_node_t *node, bool forward)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found;
+
+    if (node == ctx->root)
+    {
+        /* 起点の外の兄弟は出力しない */
+        return AMARK_MD_NEIGHBOR_OTHER;
+    }
+
+    found = find_output(ctx, amark_node_get_parent(node), sibling_of(node, forward), NULL, forward, &end);
+    if (found == NULL)
+    {
+        if (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK)
+        {
+            return AMARK_MD_NEIGHBOR_BLOCK_EDGE;
+        }
+
+        return is_emphasis(end) ? AMARK_MD_NEIGHBOR_EMPHASIS_EDGE : AMARK_MD_NEIGHBOR_OTHER;
+    }
+
+    if (has_hook(ctx, found))
+    {
+        return AMARK_MD_NEIGHBOR_OTHER;
+    }
+
+    switch (amark_node_get_type(found))
+    {
+    case AMARK_NODE_SOFT_BREAK:
+        return AMARK_MD_NEIGHBOR_SOFT_BREAK;
+
+    case AMARK_NODE_LINE_BREAK:
+        return AMARK_MD_NEIGHBOR_LINE_BREAK;
+
+    default:
+        return AMARK_MD_NEIGHBOR_OTHER;
+    }
+}
+
+bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    /* 前後のどちらかが段落・見出し・強調の端、soft break、line break なら、改行は空行や開けない区切りを生む */
+    return ctx->in_atx_heading || (amark_md_neighbor(ctx, node, false) != AMARK_MD_NEIGHBOR_OTHER) ||
+           (amark_md_neighbor(ctx, node, true) != AMARK_MD_NEIGHBOR_OTHER);
+}
+
+/*
+ * node の前の出力が HTML inline だけでブロックの内容の端に達するか（行が HTML のタグだけになり、空白 2 つの
+ * 形式では HTML block の開始になりうる）。前の出力を HTML inline の間だけさかのぼる（line break ごとに直前の
+ * line break までしか戻らないため線形）
+ */
+static bool only_html_before(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found = node;
+    bool any = false;
+
+    if (node == ctx->root)
+    {
+        return false;
+    }
+
+    for (;;)
+    {
+        found = find_output(ctx, amark_node_get_parent(found), amark_node_get_previous(found), NULL, false, &end);
+        if (found == NULL)
+        {
+            return any && (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK);
+        }
+
+        if ((amark_node_get_type(found) != AMARK_NODE_HTML_INLINE) || has_hook(ctx, found))
+        {
+            return false;
+        }
+
+        any = true;
+    }
+}
+
+amark_md_line_break_form_t amark_md_line_break_form(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    amark_md_neighbor_t before;
+
+    /* ATX 見出しの中では行を分けられず、強調の最後の子では閉じが行頭に来て閉じられない（`<br />` が失われる） */
+    if (ctx->in_atx_heading || (amark_md_neighbor(ctx, node, true) == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE))
+    {
+        return AMARK_MD_LINE_BREAK_FORM_ENTITY;
+    }
+
+    if (ctx->renderer->opts.line_break != AMARK_MARKDOWN_LINE_BREAK_SPACES)
+    {
+        return AMARK_MD_LINE_BREAK_FORM_BACKSLASH;
+    }
+
+    /*
+     * 空白 2 つの形式は、行の内容がない位置（段落・見出しの先頭、line break の直後）では空行になり、強調の最初の
+     * 子では開きの直後が空白になって開けず、行が HTML のタグだけなら HTML block の開始になりうるため、
+     * バックスラッシュの形式で書く（再パースは元と同じ）
+     */
+    before = amark_md_neighbor(ctx, node, false);
+    if ((before == AMARK_MD_NEIGHBOR_BLOCK_EDGE) || (before == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE) ||
+        (before == AMARK_MD_NEIGHBOR_LINE_BREAK) || only_html_before(ctx, node))
+    {
+        return AMARK_MD_LINE_BREAK_FORM_BACKSLASH;
+    }
+
+    return AMARK_MD_LINE_BREAK_FORM_SPACES;
+}
+
+/* node がフックのない line break か */
+static bool plain_line_break(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    return (node != NULL) && (amark_node_get_type(node) == AMARK_NODE_LINE_BREAK) && !has_hook(ctx, node);
+}
+
+bool amark_md_line_break_trailing(amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found;
+    const amark_node_t *next_break;
+    bool cached = node == ctx->break_run_next;
+
+    if (node == ctx->root)
+    {
+        ctx->break_run_next = NULL;
+        return false;
+    }
+
+    found = find_output(ctx, amark_node_get_parent(node), amark_node_get_next(node), NULL, true, &end);
+    next_break = plain_line_break(ctx, found) ? found : NULL;
+
+    if (!cached)
+    {
+        /* 連続する line break の並びは先頭で 1 度だけ走査し、後ろの line break は記録した結果を使う（線形） */
+        while (plain_line_break(ctx, found))
+        {
+            found = find_output(ctx, amark_node_get_parent(found), amark_node_get_next(found), NULL, true, &end);
+        }
+
+        ctx->break_run_trailing =
+            (found == NULL) && (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK);
+    }
+
+    ctx->break_run_next = next_break;
+    return ctx->break_run_trailing;
 }
 
 /* 出力するノード node 自身の最初の出力文字の分類（内容の最初の出力文字の分類の表） */
@@ -185,51 +327,12 @@ static amark_md_class_t node_class(const amark_markdown_context_t *ctx, const am
         return amark_md_softbreak_entity(ctx, node) ? AMARK_MD_CLASS_PUNCT : AMARK_MD_CLASS_SPACE;
 
     case AMARK_NODE_LINE_BREAK:
-        return (ctx->renderer->opts.line_break == AMARK_MARKDOWN_LINE_BREAK_SPACES) ? AMARK_MD_CLASS_SPACE
-                                                                                    : AMARK_MD_CLASS_PUNCT;
+        /* `&#10;` と `\` は句読点、空白 2 つは空白 */
+        return (amark_md_line_break_form(ctx, node) == AMARK_MD_LINE_BREAK_FORM_SPACES) ? AMARK_MD_CLASS_SPACE
+                                                                                        : AMARK_MD_CLASS_PUNCT;
 
     default:
         return AMARK_MD_CLASS_OTHER;
-    }
-}
-
-/*
- * container の子 node から文書順で最初に出力するノードを探す。何も出力しないノードは飛ばし、フックのない拡張
- * インラインはその子へ下り、子が尽きたらフックのない拡張インラインの container を（stop と起点を越えずに）
- * 1 段上る。見つかればそのノードを、尽きたら NULL を返し、*end に最後の container を書く
- */
-static const amark_node_t *find_output(const amark_markdown_context_t *ctx, const amark_node_t *container,
-                                       const amark_node_t *node, const amark_node_t *stop, const amark_node_t **end)
-{
-    for (;;)
-    {
-        if (node == NULL)
-        {
-            if ((container == stop) || (container == ctx->root) || !amark_md_transparent_inline(ctx, container))
-            {
-                *end = container;
-                return NULL;
-            }
-
-            node = amark_node_get_next(container);
-            container = amark_node_get_parent(container);
-            continue;
-        }
-
-        if (outputs_nothing(ctx, node))
-        {
-            node = amark_node_get_next(node);
-            continue;
-        }
-
-        if (amark_md_transparent_inline(ctx, node))
-        {
-            container = node;
-            node = amark_node_get_first_child(node);
-            continue;
-        }
-
-        return node;
     }
 }
 
@@ -237,7 +340,7 @@ amark_md_class_t amark_md_first_class(const amark_markdown_context_t *ctx, const
                                       bool *empty)
 {
     const amark_node_t *end;
-    const amark_node_t *found = find_output(ctx, node, amark_node_get_first_child(node), node, &end);
+    const amark_node_t *found = find_output(ctx, node, amark_node_get_first_child(node), node, true, &end);
 
     *empty = found == NULL;
     if (found == NULL)
@@ -262,7 +365,7 @@ amark_md_class_t amark_md_next_class(const amark_markdown_context_t *ctx, const 
         return AMARK_MD_CLASS_SPACE;
     }
 
-    found = find_output(ctx, amark_node_get_parent(node), amark_node_get_next(node), NULL, &end);
+    found = find_output(ctx, amark_node_get_parent(node), amark_node_get_next(node), NULL, true, &end);
     if (found != NULL)
     {
         return node_class(ctx, found, replaceable);
@@ -483,7 +586,7 @@ static unsigned exclude_bit(char c)
 static bool single_char_before_emphasis(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     const amark_node_t *end;
-    const amark_node_t *first = find_output(ctx, node, amark_node_get_first_child(node), node, &end);
+    const amark_node_t *first = find_output(ctx, node, amark_node_get_first_child(node), node, true, &end);
     const amark_node_t *next;
     amark_slice_t literal;
     uint32_t cp;
@@ -500,7 +603,7 @@ static bool single_char_before_emphasis(const amark_markdown_context_t *ctx, con
         return false;
     }
 
-    next = find_output(ctx, amark_node_get_parent(first), amark_node_get_next(first), node, &end);
+    next = find_output(ctx, amark_node_get_parent(first), amark_node_get_next(first), node, true, &end);
     return (next != NULL) && is_emphasis(next) && !has_hook(ctx, next);
 }
 

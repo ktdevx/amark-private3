@@ -114,10 +114,30 @@ struct amark_markdown_context
     size_t frame_count, frame_cap;
     const amark_node_t *root;
     size_t node_prefix_depth; /* 現在のノードの ENTER 時のプレフィックスの段数（葉の pop_prefix の下限） */
-    bool in_atx_heading;              /* ATX 見出しの内容の中 */
-    bool wrap_enabled;                /* 段落の中で、かつ wrap_width > 0 */
-    amark_md_last_delim_t last_delim; /* 最後に書いた強調の区切りの並び */
+    bool in_atx_heading;                /* ATX 見出しの内容の中 */
+    bool wrap_enabled;                  /* 段落の中で、かつ wrap_width > 0 */
+    amark_md_last_delim_t last_delim;   /* 最後に書いた強調の区切りの並び */
+    const amark_node_t *break_run_next; /* 末尾を判定済みの line break の並びの次（なければ NULL） */
+    bool break_run_trailing;            /* その並びが段落・見出しの末尾か */
 };
+
+/* line break / soft break の前（または後）に出力されるもの */
+typedef enum amark_md_neighbor
+{
+    AMARK_MD_NEIGHBOR_OTHER,        /* その他（起点の外、link / image の端、フックを持つ種別） */
+    AMARK_MD_NEIGHBOR_SOFT_BREAK,   /* soft break */
+    AMARK_MD_NEIGHBOR_LINE_BREAK,   /* line break */
+    AMARK_MD_NEIGHBOR_BLOCK_EDGE,   /* 段落・見出しなどブロックの内容の端（先頭または末尾） */
+    AMARK_MD_NEIGHBOR_EMPHASIS_EDGE /* emphasis / strong の内容の端（区切りの直内側） */
+} amark_md_neighbor_t;
+
+/* line break の書き方 */
+typedef enum amark_md_line_break_form
+{
+    AMARK_MD_LINE_BREAK_FORM_ENTITY,    /* `&#10;`（`<br />` が失われる近似） */
+    AMARK_MD_LINE_BREAK_FORM_BACKSLASH, /* `\` と行末処理 */
+    AMARK_MD_LINE_BREAK_FORM_SPACES     /* 空白 2 つと行末処理 */
+} amark_md_line_break_form_t;
 
 /*
  * ---- Writer（markdown_writer.c）----
@@ -276,11 +296,36 @@ amark_md_class_t amark_md_classify(uint32_t c);
 /* フックのない拡張インライン種別か（自身の記法を出さないため、先読みはその子へ下り、1 段上へ進む） */
 bool amark_md_transparent_inline(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
+/* 何も出力しないノードか（フックのない空の text・code・HTML inline、子のないフックのない拡張インライン・強調） */
+bool amark_md_outputs_nothing(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
 /*
- * soft break を `&#10;` で書くか: ATX 見出しの中、または強調の区切りの直内側（フックのない拡張インラインを
- * 通して emphasis / strong の最初または最後の子）。soft break の出力と強調の先読みが同じ判定を使う
+ * node の前（forward が偽）または後に出力されるもの。何も出力しないノードは飛ばし、フックのない拡張インラインは
+ * 下り・上って調べる（起点を越えない。node が起点ならその他）。兄弟が尽きたら、内容の端として親の種類を返す
+ */
+amark_md_neighbor_t amark_md_neighbor(const amark_markdown_context_t *ctx, const amark_node_t *node, bool forward);
+
+/*
+ * soft break を `&#10;` で書くか（近似規則、9.6）: ATX 見出しの中、または改行が空行や開けない・閉じられない区切りを
+ * 生む位置（前後のどちらかが段落・見出し・強調の内容の端、soft break、line break）。soft break の出力と強調の
+ * 先読みが同じ判定を使う
  */
 bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
+/*
+ * line break の書き方（4.3、4.4、9.6）: ATX 見出しの中と強調の最後の子では `&#10;`。そうでなければ設定の形式。
+ * ただし空白 2 つの形式で、前が段落・見出し・強調の内容の端か line break、または前の出力が HTML inline だけで
+ * 段落・見出しの先頭に達するならバックスラッシュの形式。末尾の line break を書かない判定は
+ * amark_md_line_break_trailing が行う
+ */
+amark_md_line_break_form_t amark_md_line_break_form(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
+/*
+ * line break が段落・見出しの末尾か（後に出力されるものが line break だけで、ブロックの内容の端に達する。近似規則
+ * で書かない）。連続する line break の並びは先頭で 1 度だけ走査し、結果をコンテキストに記録して後ろの line break
+ * に使う（描画の順に呼ぶ。線形）。node が起点なら偽
+ */
+bool amark_md_line_break_trailing(amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /*
  * node（emphasis / strong）の内容の最初の出力文字の分類。*replaceable に、その文字を数値文字参照に置き換え
@@ -312,7 +357,8 @@ amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx);
 /*
  * ブロックの区切り（現在のノードの ENTER で呼ぶ）: 現在のノードが起点でなく前の兄弟があれば、tight な文脈
  * （ノードが item で親の list が tight、またはノードの親が item でその親の list が tight）なら改行だけ、
- * それ以外は空行を保留する。前の兄弟がなければ何もしない。失敗しない
+ * それ以外は空行を保留する。ただし tight な文脈でも段落の直後の段落は空行（近似規則、9.6）。前の兄弟がなければ
+ * 何もしない。失敗しない
  */
 void amark_md_block_separate(amark_markdown_context_t *ctx);
 

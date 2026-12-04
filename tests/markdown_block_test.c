@@ -77,6 +77,25 @@ static void test_check_with(const amark_node_t *root, const amark_markdown_optio
     test_check_reparse(root, expected);
 }
 
+/*
+ * 近似規則（9.6）: root を既定の設定で描画した出力が expected と一致し、出力を commonmark で再パースした木の HTML が
+ * 近似規則の表の「再パースの結果」の列にあたる reparsed_html と一致することを確かめる
+ */
+static void test_check_approx(const amark_node_t *root, const char *expected, const char *reparsed_html)
+{
+    amark_node_t *doc = NULL;
+    amark_buffer_t actual;
+
+    test_check_render_with(root, NULL, expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(expected, strlen(expected), NULL, &doc));
+
+    amark_buffer_init(&actual);
+    test_html(doc, &actual);
+    NAOS_CHECK_MEM_EQ(reparsed_html, strlen(reparsed_html), actual.data, actual.len);
+    amark_buffer_deinit(&actual);
+    amark_node_destroy(doc);
+}
+
 /* 既定の設定で test_check_with を行う */
 static void test_check(const amark_node_t *root, const char *expected)
 {
@@ -912,6 +931,142 @@ NAOS_TEST(items_of_hooked_lists)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(approx_code_block_without_trailing_newline)
+{
+    amark_node_t *doc = test_document(test_code_block("a", ""));
+
+    /* 末尾が改行でない内容は改行を補って閉じる（再パースで内容の末尾に改行が付く） */
+    test_check_approx(doc, "```\na\n```\n", "<pre><code>a\n</code></pre>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_adjacent_paragraphs_in_tight_item)
+{
+    amark_node_t *item = test_item(test_paragraph("a"));
+    amark_node_t *doc;
+
+    /* tight なリストの項目の中で隣接する段落は空行で区切る（再パースで loose なリストになる） */
+    test_append(item, test_paragraph("b"));
+    doc = test_document(test_add_item(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item), "c"));
+    test_check_approx(doc, "- a\n\n  b\n- c\n",
+                      "<ul>\n<li>\n<p>a</p>\n<p>b</p>\n</li>\n<li>\n<p>c</p>\n</li>\n</ul>\n");
+    amark_node_destroy(doc);
+
+    /* 段落の間に別のブロックがあれば改行だけ */
+    item = test_item(test_paragraph("a"));
+    test_append(item, test_tree_node(AMARK_NODE_THEMATIC_BREAK));
+    test_append(item, test_paragraph("b"));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item));
+    test_check(doc, "- a\n  ___\n  b\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_tight_context_after_paragraph)
+{
+    amark_node_t *item = test_item(test_paragraph("a"));
+    amark_node_t *doc;
+
+    /* tight な文脈で段落の直後の開始番号 1 以外の番号付きリストは改行だけで区切る（遅延継続になる） */
+    test_append(item, test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 2), "b"));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item));
+    test_check_approx(doc, "- a\n  2. b\n", "<ul>\n<li>a\n2. b</li>\n</ul>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_empty_paragraph_and_list)
+{
+    amark_node_t *doc = test_document(test_paragraph("a"));
+
+    /* 空の paragraph と項目のない list は区切りだけ（再パースで消える） */
+    test_append(doc, test_tree_node(AMARK_NODE_PARAGRAPH));
+    test_append(doc, test_list(AMARK_NODE_LIST_BULLET, true, 1));
+    test_append(doc, test_paragraph("b"));
+    test_check_approx(doc, "a\n\nb\n", "<p>a</p>\n<p>b</p>\n");
+    amark_node_destroy(doc);
+
+    doc = test_document(test_tree_node(AMARK_NODE_PARAGRAPH));
+    test_check_approx(doc, "", "");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_unterminated_html_block)
+{
+    amark_node_t *doc = test_document(test_tree_literal(AMARK_NODE_HTML_BLOCK, "<pre>\nx\n"));
+
+    /* 終了条件のない HTML block の内容はそのまま書く（再パースで後続のブロックを取り込む） */
+    test_append(doc, test_paragraph("b"));
+    test_check_approx(doc, "<pre>\nx\n\nb\n", "<pre>\nx\n\nb\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_blank_code_line_in_item)
+{
+    amark_node_t *doc = test_document(
+        test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(test_code_block("a\n  \nb\n", ""))));
+
+    /* 項目の中のコードブロックの空白だけの行はそのまま書く（再パースで空行になる） */
+    test_check_approx(doc, "- ```\n  a\n    \n  b\n  ```\n",
+                      "<ul>\n<li>\n<pre><code>a\n\nb\n</code></pre>\n</li>\n</ul>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(heading_with_multiline_html_is_setext)
+{
+    amark_node_t *heading = test_heading_text(1, "a ");
+
+    /* 内容に改行を含む HTML inline は soft break と同じく Setext を選ぶ（ATX では行が分かれる） */
+    test_append(heading, test_tree_literal(AMARK_NODE_HTML_INLINE, "<span\nx>"));
+    test_check_single(heading, "a <span\nx>\n===\n");
+
+    /* soft break・line break だけの内容は Setext にしない（近似規則。インラインのテストで確かめる） */
+    test_check_single(test_tree_add(test_heading(1), test_tree_node(AMARK_NODE_SOFT_BREAK)), "# &#10;\n");
+}
+
+NAOS_TEST(setext_option_heading_starting_with_html)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc;
+    amark_node_t *heading;
+
+    amark_markdown_options_init(&opts);
+    opts.heading_style = AMARK_MARKDOWN_HEADING_SETEXT;
+
+    /* 最初の出力が HTML inline の見出しは Setext では HTML block になるため ATX */
+    doc = test_document(test_tree_add(test_heading(1), test_tree_literal(AMARK_NODE_HTML_INLINE, "<div>")));
+    test_check_with(doc, &opts, "# <div>\n");
+    amark_node_destroy(doc);
+
+    heading = test_tree_add(test_heading(2), test_tree_literal(AMARK_NODE_HTML_INLINE, "<span>"));
+    test_append(heading, test_tree_literal(AMARK_NODE_TEXT, "a"));
+    doc = test_document(heading);
+    test_check_with(doc, &opts, "## <span>a\n");
+    amark_node_destroy(doc);
+
+    /* HTML inline が最初の出力でなければ設定どおり Setext */
+    heading = test_heading_text(1, "a ");
+    test_append(heading, test_tree_literal(AMARK_NODE_HTML_INLINE, "<div>"));
+    doc = test_document(heading);
+    test_check_with(doc, &opts, "a <div>\n===\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(heading_with_break_starting_with_html_is_setext)
+{
+    amark_markdown_options_t opts;
+
+    amark_markdown_options_init(&opts);
+
+    /*
+     * 改行を含むレベル 1・2 の見出しは最初の出力が HTML inline でも Setext（ATX では line break の `<br />` が
+     * 失われ、改行を含む HTML inline で行が分かれる）。パーサが生成した木で確かめる
+     */
+    test_check_parsed("<span> a\\\nb\n===\n", &opts, "<span> a\\\nb\n===\n");
+    test_check_parsed("<span> b<a\nb='c'>x\n===\n", &opts, "<span> b<a\nb='c'>x\n===\n");
+
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+    test_check_parsed("<span>a  \nb\n---\n", &opts, "<span>a  \nb\n---\n");
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -941,7 +1096,16 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(tight_and_loose_lists),
     NAOS_ADD_TEST(list_subtree_roots),
     NAOS_ADD_TEST(marker_only_line_is_not_thematic_break),
-    NAOS_ADD_TEST(items_of_hooked_lists)
+    NAOS_ADD_TEST(items_of_hooked_lists),
+    NAOS_ADD_TEST(approx_code_block_without_trailing_newline),
+    NAOS_ADD_TEST(approx_adjacent_paragraphs_in_tight_item),
+    NAOS_ADD_TEST(approx_tight_context_after_paragraph),
+    NAOS_ADD_TEST(approx_empty_paragraph_and_list),
+    NAOS_ADD_TEST(approx_unterminated_html_block),
+    NAOS_ADD_TEST(approx_blank_code_line_in_item),
+    NAOS_ADD_TEST(heading_with_multiline_html_is_setext),
+    NAOS_ADD_TEST(setext_option_heading_starting_with_html),
+    NAOS_ADD_TEST(heading_with_break_starting_with_html_is_setext)
 )
 
 NAOS_MAIN(

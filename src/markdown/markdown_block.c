@@ -51,14 +51,26 @@ static bool in_tight_context(const amark_node_t *node)
 void amark_md_block_separate(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
+    const amark_node_t *previous = amark_node_get_previous(node);
 
     /* 起点より前の兄弟との区切りは出さない。前の兄弟がなければ親の印の直後か出力の先頭 */
-    if ((node == ctx->root) || (amark_node_get_previous(node) == NULL))
+    if ((node == ctx->root) || (previous == NULL))
     {
         return;
     }
 
-    amark_md_writer_separate(&ctx->writer, in_tight_context(node) ? 1 : 2);
+    /*
+     * tight な項目の中で隣接する段落は改行だけでは 1 つの段落に結合するため空行で区切る（再パースで loose な
+     * リストになる。近似規則、9.6）
+     */
+    if (in_tight_context(node) && !((amark_node_get_type(node) == AMARK_NODE_PARAGRAPH) &&
+                                    (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH)))
+    {
+        amark_md_writer_separate(&ctx->writer, 1);
+        return;
+    }
+
+    amark_md_writer_separate(&ctx->writer, 2);
 }
 
 /* 「改行だけの区切り」で前の兄弟が paragraph か（Setext の下線・区切り線が段落と結合する位置） */
@@ -106,29 +118,53 @@ static bool inline_writes_itself(const amark_markdown_context_t *ctx, const amar
 }
 
 /*
- * 見出しの子孫の inline を文書順に反復で調べ（再帰しない。子孫の数に比例）、soft break / line break を含むかを
- * *has_break に、出力のある内容を含むかを *has_content に書く
+ * 見出しの子孫の inline を文書順に反復で調べ（再帰しない。子孫の数に比例）、soft break / line break または内容に
+ * 改行を含む HTML inline（ATX では行が分かれる）を含むかを *has_break に、改行以外の出力のある内容を含むかを
+ * *has_content に（改行だけの内容は Setext では下線が段落・区切り線になるため、近似規則、9.6）、最初の出力が
+ * 改行を含まない HTML inline か（Setext では行頭の HTML が HTML block の開始になる）を *html_first に書く
  */
 static void scan_heading(const amark_markdown_context_t *ctx, const amark_node_t *heading, bool *has_break,
-                         bool *has_content)
+                         bool *has_content, bool *html_first)
 {
     const amark_node_t *node = amark_node_get_first_child(heading);
     amark_node_type_t type;
+    amark_slice_t literal;
+    bool first_seen = false;
 
     *has_break = false;
     *has_content = false;
+    *html_first = false;
 
     while (node != NULL)
     {
         type = amark_node_get_type(node);
+        if (!first_seen &&
+            (((type == AMARK_NODE_SOFT_BREAK) || (type == AMARK_NODE_LINE_BREAK)) || inline_writes_itself(ctx, node)))
+        {
+            /* 文書順で最初に自身の出力を持つ子孫（強調の区切りは数えないため、強調の中の HTML inline も含む） */
+            first_seen = true;
+            if ((type == AMARK_NODE_HTML_INLINE) && !has_hook(ctx, node))
+            {
+                literal = amark_node_get_literal(node);
+                *html_first = (literal.len > 0) && (memchr(literal.data, '\n', literal.len) == NULL);
+            }
+        }
         if ((type == AMARK_NODE_SOFT_BREAK) || (type == AMARK_NODE_LINE_BREAK))
         {
             *has_break = true;
         }
-
-        if (inline_writes_itself(ctx, node))
+        else if (inline_writes_itself(ctx, node))
         {
             *has_content = true;
+        }
+
+        if (type == AMARK_NODE_HTML_INLINE)
+        {
+            literal = amark_node_get_literal(node);
+            if ((literal.len > 0) && (memchr(literal.data, '\n', literal.len) != NULL))
+            {
+                *has_break = true;
+            }
         }
 
         if (*has_break && *has_content)
@@ -153,22 +189,26 @@ static void scan_heading(const amark_markdown_context_t *ctx, const amark_node_t
 
 /*
  * 見出しの形式の選択（2.4〜2.7）。Setext なら下線の文字（`=` / `-`）を、ATX なら 0 を返す。「改行だけの区切り」
- * で前の兄弟が paragraph なら常に ATX。そうでなく内容が改行を含みレベルが 1・2 なら Setext。そうでなく設定が
- * Setext で、レベルが 1・2、内容が空でなければ Setext。それ以外は ATX
+ * で前の兄弟が paragraph なら常に ATX。そうでなく、レベルが 1・2 で、改行以外の内容があり、内容が改行を含むか、
+ * 設定が Setext で最初の出力が改行を含まない HTML inline でない（行頭の HTML が HTML block の開始になる）なら
+ * Setext。それ以外は ATX（改行だけの内容の見出しは ATX で、soft break は `&#10;`、末尾の line break は書かない。
+ * 近似規則、9.6）
  */
 static char heading_underline(const amark_markdown_context_t *ctx, const amark_node_t *heading)
 {
     int level = amark_node_get_heading_level(heading);
     bool has_break;
     bool has_content;
+    bool html_first;
 
     if ((level > 2) || follows_paragraph_tightly(heading))
     {
         return 0;
     }
 
-    scan_heading(ctx, heading, &has_break, &has_content);
-    if (has_break || ((ctx->renderer->opts.heading_style == AMARK_MARKDOWN_HEADING_SETEXT) && has_content))
+    scan_heading(ctx, heading, &has_break, &has_content, &html_first);
+    if (has_content &&
+        (has_break || ((ctx->renderer->opts.heading_style == AMARK_MARKDOWN_HEADING_SETEXT) && !html_first)))
     {
         return (level == 1) ? '=' : '-';
     }

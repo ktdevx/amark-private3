@@ -117,6 +117,48 @@ static void test_wrap_in_quote(amark_node_t *doc)
     NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, quote));
 }
 
+/*
+ * 近似規則（9.6）: root を opts で描画した出力が expected と一致し、出力を commonmark で再パースした木の HTML が
+ * 近似規則の表の「再パースの結果」の列にあたる reparsed_html と一致することを確かめる
+ */
+static void test_check_approx(const amark_node_t *root, const amark_markdown_options_t *opts, const char *expected,
+                              const char *reparsed_html)
+{
+    amark_node_t *doc = NULL;
+    amark_buffer_t actual;
+
+    test_check_render_with(root, opts, expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(expected, strlen(expected), NULL, &doc));
+
+    amark_buffer_init(&actual);
+    test_html(doc, &actual);
+    NAOS_CHECK_MEM_EQ(reparsed_html, strlen(reparsed_html), actual.data, actual.len);
+    amark_buffer_deinit(&actual);
+    amark_node_destroy(doc);
+}
+
+/* parent の末尾に type（子を取る種別）を加えて返す */
+static amark_node_t *test_add_node(amark_node_t *parent, amark_node_type_t type)
+{
+    amark_node_t *node = test_tree_node(type);
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(parent, node));
+    return node;
+}
+
+/* document > レベル level の見出しを作って見出しを返す（文書は *doc） */
+static amark_node_t *test_make_heading(amark_node_t **doc, int level)
+{
+    amark_node_t *heading = test_tree_node(AMARK_NODE_HEADING);
+
+    *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    NAOS_REQUIRE_NOT_NULL(*doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(*doc, heading));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(heading, level));
+
+    return heading;
+}
+
 NAOS_TEST(soft_break)
 {
     amark_node_t *doc = test_break_document(AMARK_NODE_SOFT_BREAK);
@@ -318,6 +360,283 @@ NAOS_TEST(html_inline)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(approx_empty_emphasis_and_code)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+
+    /* 空の emphasis / strong は区切りを、空の code span は何も書かない（再パースで消える） */
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    (void)test_add_node(paragraph, AMARK_NODE_EMPHASIS);
+    (void)test_add_node(paragraph, AMARK_NODE_STRONG);
+    test_add_literal(paragraph, AMARK_NODE_CODE, "");
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_approx(doc, NULL, "ab\n", "<p>ab</p>\n");
+    amark_node_destroy(doc);
+
+    /* 空の code span だけを内容に持つ強調も空 */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    test_add_literal(test_add_node(paragraph, AMARK_NODE_EMPHASIS), AMARK_NODE_CODE, "");
+    test_add_literal(paragraph, AMARK_NODE_TEXT, " b");
+    test_check_approx(doc, NULL, "a  b\n", "<p>a  b</p>\n");
+    amark_node_destroy(doc);
+
+    /* 段落の末尾の空の code span の前の text は行末として扱う（末尾の空白を参照にする） */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    test_add_literal(paragraph, AMARK_NODE_CODE, "");
+    test_check_approx(doc, NULL, "a&#32;\n", "<p>a </p>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_code_spans)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+
+    /* 改行を含む code span は改行を空白として書く（再パースで空白になる） */
+    test_add_literal(paragraph, AMARK_NODE_CODE, "a\nb");
+    test_check_approx(doc, NULL, "`a b`\n", "<p><code>a b</code></p>\n");
+    amark_node_destroy(doc);
+
+    /* 隣接する code span は区切りなしで続けて書く（バッククォートの並びがつながる） */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_CODE, "a");
+    test_add_literal(paragraph, AMARK_NODE_CODE, "b");
+    test_check_approx(doc, NULL, "`a``b`\n", "<p><code>a``b</code></p>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_trailing_line_break)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+    amark_node_t *heading;
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+
+    /* 段落の末尾の line break は書かない（再パースで消える）。続く line break・空の text も末尾 */
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_approx(doc, NULL, "a\n", "<p>a</p>\n");
+    test_check_approx(doc, &opts, "a\n", "<p>a</p>\n");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_approx(doc, NULL, "a\n", "<p>a</p>\n");
+    amark_node_destroy(doc);
+
+    /* 見出し（Setext・ATX）の末尾の line break も書かない */
+    heading = test_make_heading(&doc, 1);
+    test_add_literal(heading, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_approx(doc, NULL, "a\n===\n", "<h1>a</h1>\n");
+    amark_node_destroy(doc);
+
+    heading = test_make_heading(&doc, 3);
+    test_add_literal(heading, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_approx(doc, NULL, "### a\n", "<h3>a</h3>\n");
+    amark_node_destroy(doc);
+
+    /* line break だけの見出しは空の ATX 見出し（Setext では下線が段落・区切り線になる） */
+    heading = test_make_heading(&doc, 2);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_approx(doc, NULL, "##\n", "<h2></h2>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_blank_line_soft_breaks)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+    amark_node_t *heading;
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+
+    /* 連続する soft break は `&#10;`（再パースで内容が `\n` の text。HTML は同一） */
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_approx(doc, NULL, "a&#10;&#10;b\n", "<p>a\n\nb</p>\n");
+    test_check_reparse(doc, "a&#10;&#10;b\n");
+    amark_node_destroy(doc);
+
+    /* 段落の先頭と末尾の soft break */
+    paragraph = test_make_paragraph(&doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_check_approx(doc, NULL, "&#10;a &#10;\n", "<p>\na \n</p>\n");
+    test_check_reparse(doc, "&#10;a &#10;\n");
+    amark_node_destroy(doc);
+
+    /* line break の直後・直前の soft break（line break の後の改行が空行を生む） */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_approx(doc, NULL, "a\\\n&#10;\\\nb\n", "<p>a<br />\n\n<br />\nb</p>\n");
+    test_check_approx(doc, &opts, "a  \n&#10;  \nb\n", "<p>a<br />\n\n<br />\nb</p>\n");
+    test_check_reparse(doc, "a\\\n&#10;\\\nb\n");
+    amark_node_destroy(doc);
+
+    /* 見出しの先頭・末尾の soft break と、soft break だけの見出し */
+    heading = test_make_heading(&doc, 1);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(heading, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_check_approx(doc, NULL, "&#10;a&#10;\n===\n", "<h1>\na\n</h1>\n");
+    amark_node_destroy(doc);
+
+    heading = test_make_heading(&doc, 2);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_check_approx(doc, NULL, "## &#10;\n", "<h2>\n</h2>\n");
+    test_check_reparse(doc, "## &#10;\n");
+    amark_node_destroy(doc);
+
+    /* ATX 見出しの中の soft break */
+    heading = test_make_heading(&doc, 4);
+    test_add_literal(heading, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(heading, AMARK_NODE_TEXT, "b");
+    test_check_approx(doc, NULL, "#### a&#10;b\n", "<h4>a\nb</h4>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_line_breaks)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph;
+    amark_node_t *heading = test_make_heading(&doc, 3);
+    amark_node_t *emphasis;
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+
+    /* レベル 3 以上の見出しの line break は `&#10;`（`<br />` が失われる） */
+    test_add_literal(heading, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(heading, AMARK_NODE_TEXT, "b");
+    test_check_approx(doc, NULL, "### a&#10;b\n", "<h3>a\nb</h3>\n");
+    test_check_approx(doc, &opts, "### a&#10;b\n", "<h3>a\nb</h3>\n");
+    amark_node_destroy(doc);
+
+    /* 強調の最後の子の line break は `&#10;`（閉じが行頭に来て閉じられないため。`<br />` が失われる） */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "x ");
+    emphasis = test_add_node(paragraph, AMARK_NODE_EMPHASIS);
+    test_add_literal(emphasis, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, " y");
+    test_check_approx(doc, NULL, "x *a&#10;* y\n", "<p>x <em>a\n</em> y</p>\n");
+    test_check_approx(doc, &opts, "x *a&#10;* y\n", "<p>x <em>a\n</em> y</p>\n");
+    amark_node_destroy(doc);
+
+    /*
+     * 行の内容がない位置（段落の先頭、line break の直後）と強調の最初の子の空白 2 つの形式は空行・開けない区切りに
+     * なるため、バックスラッシュの形式で書く（再パースは元と同じ）
+     */
+    paragraph = test_make_paragraph(&doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_with(doc, NULL, "\\\na\\\n\\\nb\n");
+    test_check_with(doc, &opts, "\\\na  \n\\\nb\n");
+    amark_node_destroy(doc);
+
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "x ");
+    emphasis = test_add_node(paragraph, AMARK_NODE_EMPHASIS);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(emphasis, AMARK_NODE_TEXT, "a");
+    test_add_literal(paragraph, AMARK_NODE_TEXT, " y");
+    test_check_with(doc, NULL, "x *\\\na* y\n");
+    test_check_with(doc, &opts, "x *\\\na* y\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_nul_in_text)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+    amark_node_t *text = test_tree_literal(AMARK_NODE_TEXT, "");
+
+    /* text の NUL は `&#0;`（再パースで U+FFFD） */
+    NAOS_REQUIRE_NOT_NULL(text);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_literal(text, amark_slice_make("a\0b", 3)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, text));
+    test_check_approx(doc, NULL, "a&#0;b\n",
+                      "<p>a\xEF\xBF\xBD"
+                      "b</p>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_link_in_link)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+    amark_node_t *outer = test_add_link(paragraph, AMARK_NODE_LINK, "/u", "", "a ");
+
+    /* link の中の link はそのまま書く（再パースで外側がリンクでなくなる） */
+    (void)test_add_link(outer, AMARK_NODE_LINK, "/v", "", "b");
+    test_check_approx(doc, NULL, "[a [b](/v)](/u)\n", "<p>[a <a href=\"/v\">b</a>](/u)</p>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(approx_no_valid_emphasis_pair)
+{
+    amark_node_t *doc = NULL;
+    const char *input = "**a*_*_*";
+
+    /*
+     * 強調の計画を満たす組がない木（em[em[a], em[*]]: 2 つ目の内側の強調は両方の記号が除外を含む）。出力は 3.5 の
+     * 追加 (c)（除外されていない最初の候補の記号、置換なし）に従い、表の「優先記号、置換なし」ではない。再パースで
+     * 強調の範囲が変わる
+     */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+    test_check_approx(doc, NULL, "*_a_*\\***\n", "<p><em><em>a</em></em>***</p>\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(line_break_after_html_only_line)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+
+    /* タグだけの行の後の空白 2 つは HTML block の開始になるため、バックスラッシュの形式で書く */
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<span>");
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<b>");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_with(doc, &opts, "<span><b>\\\nb\n");
+    amark_node_destroy(doc);
+
+    /* 行にタグ以外の内容があれば空白 2 つのまま */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<span>");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_with(doc, &opts, "a<span>  \nb\n");
+    amark_node_destroy(doc);
+}
+
 NAOS_TEST(inline_roots)
 {
     amark_node_t *link = test_tree_link(AMARK_NODE_LINK, "/u", "t");
@@ -346,6 +665,15 @@ NAOS_SUITE(markdown_inline,
     NAOS_ADD_TEST(image),
     NAOS_ADD_TEST(autolink_skips_children),
     NAOS_ADD_TEST(html_inline),
+    NAOS_ADD_TEST(approx_empty_emphasis_and_code),
+    NAOS_ADD_TEST(approx_code_spans),
+    NAOS_ADD_TEST(approx_trailing_line_break),
+    NAOS_ADD_TEST(approx_blank_line_soft_breaks),
+    NAOS_ADD_TEST(approx_line_breaks),
+    NAOS_ADD_TEST(approx_nul_in_text),
+    NAOS_ADD_TEST(approx_link_in_link),
+    NAOS_ADD_TEST(approx_no_valid_emphasis_pair),
+    NAOS_ADD_TEST(line_break_after_html_only_line),
     NAOS_ADD_TEST(inline_roots)
 )
 

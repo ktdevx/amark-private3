@@ -335,6 +335,8 @@ static amark_error_t markdown_renderer_run(const amark_markdown_renderer_t *rend
     ctx.wrap_enabled = false;
     memset(&ctx.last_delim, 0, sizeof(ctx.last_delim));
     ctx.last_delim.end = SIZE_MAX;
+    ctx.break_run_next = NULL;
+    ctx.break_run_trailing = false;
 
     err = push_frame(&ctx, NULL);
     if (err == AMARK_OK)
