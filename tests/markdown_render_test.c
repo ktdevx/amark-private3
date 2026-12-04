@@ -9,7 +9,9 @@
  * 末尾の改行 1 つとインラインの起点の改行なし、同じ入力での同一出力、描画の前後で木が変わらないこと、
  * フックの登録（引数エラー、標準種別と拡張種別への登録、置き換え、解除、利用者データ、フックのエラーでの
  * 巻き戻し）、フックのない拡張種別の透過と区切り、レンダラの生成と破棄の資源、描画の失敗注入で出力先が
- * 呼び出し前に戻り作業領域が残らないことを確かめる。
+ * 呼び出し前に戻り作業領域が残らないことを確かめる。生成・登録・描画（出力先・フレーム・プレフィックス・
+ * 折り返しの一時領域の伸長）の失敗注入の網羅パターン、深さ 10 万段のブロック引用・リスト・強調の描画、
+ * 決定的な計数（訪問回数・出力のバイト数・確保回数）による線形性も確かめる。
  */
 #include <amark/buffer.h>
 #include <amark/error.h>
@@ -820,6 +822,814 @@ NAOS_TEST(render_nested_frames_release_memory)
     amark_node_registry_destroy(registry);
 }
 
+/* ---- 資源と堅牢性（12.3〜12.6、13.1、13.2） ---- */
+
+/* 失敗注入の文書の block quote の段数（フレームの配列とプレフィックスの段の配列を複数回伸長させる） */
+#define TEST_INJECT_QUOTE_DEPTH 20u
+
+/* 失敗注入の文書の長い text の語数（出力先の伸長と折り返しを複数回起こす） */
+#define TEST_INJECT_WORDS 60u
+
+/* 失敗注入の描画の折り返し幅（block quote と項目のプレフィックスの 42 桁より広くする） */
+#define TEST_INJECT_WRAP_WIDTH 60u
+
+/* フックを登録する種別の数（フック表の伸長を複数回起こす） */
+#define TEST_MARKER_HOOKS 9u
+
+/* 深い木の段数（13.1） */
+#define TEST_DEEP_DEPTH 100000u
+
+/* 線形性の確認の基準の大きさ n（10n も確かめる） */
+#define TEST_LINEAR_N 10000u
+#define TEST_LINEAR_FLAT_PARAGRAPHS 5000u
+
+/* 折り返しの線形性の確認の幅（"word" 4 つと空白 3 つの 19 桁の行になる） */
+#define TEST_LINEAR_WRAP_WIDTH 20u
+
+/*
+ * 描画中に倍々に伸長しうる領域の数: 出力先、フレームの配列、プレフィックスの連結、プレフィックスの段の配列、
+ * 折り返しの一時領域。確保済みの出力先では出力先を除く 4 つ
+ */
+#define TEST_GROWABLE_AREAS 5u
+
+/* 失敗注入でフックを登録する種別と、各フックが ENTER で書く目印 */
+static const amark_node_type_t test_marker_types[TEST_MARKER_HOOKS] = {
+    AMARK_NODE_PARAGRAPH, AMARK_NODE_TEXT, AMARK_NODE_EMPHASIS, AMARK_NODE_STRONG,      AMARK_NODE_CODE,
+    AMARK_NODE_LINK,      AMARK_NODE_ITEM, AMARK_NODE_HEADING,  AMARK_NODE_BLOCK_QUOTE,
+};
+static const char *const test_marker_names[TEST_MARKER_HOOKS] = {"[P]", "[T]", "[E]", "[S]", "[C]",
+                                                                 "[L]", "[I]", "[H]", "[Q]"};
+
+/* 組み込みの出力へ委譲し、ENTER では続けて user_data の目印を書くフック */
+static amark_error_t test_marker_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                      amark_node_iter_event_t event, void *user_data)
+{
+    amark_error_t err;
+
+    (void)node;
+    err = amark_markdown_context_render_default(ctx);
+    if ((err == AMARK_OK) && (event == AMARK_NODE_ITER_ENTER))
+    {
+        err = amark_markdown_context_write(ctx, amark_slice_from_cstr((const char *)user_data));
+    }
+
+    return err;
+}
+
+/* 訪問関数の呼び出しを ENTER と EXIT に分けて数える */
+typedef struct test_visit_counter
+{
+    size_t enters;
+    size_t exits;
+} test_visit_counter_t;
+
+/* user_data の計数器で訪問を数え、組み込みの出力へ委譲するフック */
+static amark_error_t test_count_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                     amark_node_iter_event_t event, void *user_data)
+{
+    test_visit_counter_t *counter = (test_visit_counter_t *)user_data;
+
+    (void)node;
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        ++counter->enters;
+    }
+    else
+    {
+        ++counter->exits;
+    }
+
+    return amark_markdown_context_render_default(ctx);
+}
+
+/* buf の改行の数 */
+static size_t test_count_lines(const amark_buffer_t *buf)
+{
+    size_t lines = 0;
+    size_t i;
+
+    for (i = 0; i < buf->len; ++i)
+    {
+        if (buf->data[i] == '\n')
+        {
+            ++lines;
+        }
+    }
+
+    return lines;
+}
+
+/* 失敗注入の描画の設定（折り返しあり） */
+static amark_markdown_options_t test_inject_options(void)
+{
+    amark_markdown_options_t opts;
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = TEST_INJECT_WRAP_WIDTH;
+
+    return opts;
+}
+
+/*
+ * 見出しと、block quote 20 段の中のリストの項目に段落（折り返す長い text、emphasis、strong、code、link、
+ * soft break）を置いた文書を作る。描画は出力先・フレームの配列・プレフィックスの連結と段の配列・折り返しの
+ * 一時領域の伸長を起こす
+ */
+static amark_node_t *test_make_rich_document(void)
+{
+    static char long_text[(TEST_INJECT_WORDS * 4u) + 1u];
+    amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *heading = test_tree_node(AMARK_NODE_HEADING);
+    amark_node_t *quote;
+    amark_node_t *list = test_tree_node(AMARK_NODE_LIST);
+    amark_node_t *item = test_tree_node(AMARK_NODE_ITEM);
+    amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    amark_node_t *emphasis = test_tree_node(AMARK_NODE_EMPHASIS);
+    amark_node_t *strong = test_tree_node(AMARK_NODE_STRONG);
+    amark_node_t *link = test_tree_link(AMARK_NODE_LINK, "/u v", "t");
+    size_t i;
+
+    for (i = 0; i < TEST_INJECT_WORDS; ++i)
+    {
+        memcpy(long_text + (i * 4u), "abc ", 4u);
+    }
+
+    long_text[(TEST_INJECT_WORDS * 4u) - 1u] = '\0';
+
+    NAOS_REQUIRE_NOT_NULL(doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, heading));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(heading, test_tree_literal(AMARK_NODE_TEXT, "h")));
+    quote = doc;
+    for (i = 0; i < TEST_INJECT_QUOTE_DEPTH; ++i)
+    {
+        amark_node_t *child = test_tree_node(AMARK_NODE_BLOCK_QUOTE);
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(quote, child));
+        quote = child;
+    }
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(quote, list));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(list, item));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(item, paragraph));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_TEXT, long_text)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, emphasis));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_literal(AMARK_NODE_TEXT, "e")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, strong));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(strong, test_tree_literal(AMARK_NODE_TEXT, "s")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_CODE, "c")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, link));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(link, test_tree_literal(AMARK_NODE_TEXT, "l")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_TEXT, "tail words")));
+
+    return doc;
+}
+
+/* renderer に先頭から count 個の目印のフックを登録する */
+static amark_error_t test_register_markers(amark_markdown_renderer_t *renderer, size_t count)
+{
+    amark_error_t err = AMARK_OK;
+    size_t i;
+
+    for (i = 0; (err == AMARK_OK) && (i < count); ++i)
+    {
+        err = amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(test_marker_types[i]),
+                                               test_marker_hook, (void *)test_marker_names[i]);
+    }
+
+    return err;
+}
+
+/*
+ * 豊富な文書の、目印のフックを全種別に登録したレンダラの出力（hooked）と単発の描画の出力（plain）を、
+ * 確保の失敗注入なしに作る
+ */
+static void test_make_rich_expected(amark_buffer_t *hooked, amark_buffer_t *plain)
+{
+    amark_markdown_options_t opts = test_inject_options();
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_make_rich_document();
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_register_markers(renderer, TEST_MARKER_HOOKS));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, hooked));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(doc, &opts, plain));
+
+    /* 目印が出力に現れ、段落が折り返される（折り返しなしなら見出し・空行・段落 2 行の 4 行） */
+    NAOS_CHECK_TRUE(plain->len < hooked->len);
+    NAOS_CHECK_UINT_GE(test_count_lines(plain), 8u);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * renderer の登録内容が「先頭から registered 個の目印のフック」と同じであることを、同じ登録をした参照の
+ * レンダラとの出力の一致で確かめる。確保の失敗注入を解除してから描画する
+ */
+static void test_check_registered(const amark_markdown_renderer_t *renderer, const amark_node_t *doc, size_t registered)
+{
+    amark_markdown_options_t opts = test_inject_options();
+    amark_markdown_renderer_t *reference = NULL;
+    amark_buffer_t actual;
+    amark_buffer_t expected;
+
+    test_allocator_never_fail();
+    amark_buffer_init(&actual);
+    amark_buffer_init(&expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &reference));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_register_markers(reference, registered));
+
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, &actual));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(reference, doc, &expected));
+    NAOS_CHECK_MEM_EQ(expected.data, expected.len, actual.data, actual.len);
+
+    amark_markdown_renderer_destroy(reference);
+    amark_buffer_deinit(&expected);
+    amark_buffer_deinit(&actual);
+}
+
+/*
+ * レンダラの生成、フックの登録、出力先・フレーム・プレフィックス・折り返しの一時領域が伸長する描画
+ * （レンダラと単発）の一連を、成功する確保の回数 k を 0 から 1 ずつ増やして失敗させる網羅パターンで行う。
+ * 各回の失敗で AMARK_ERROR_NO_MEMORY を返し、出力引数（*renderer）・登録内容・出力先の内容が呼び出し前の
+ * ままで、後片付け後に生存ブロック数が 0 に戻る。すべて成功した回の出力は期待どおりになる（12.3〜12.6）
+ */
+NAOS_TEST(render_failure_injection_is_exhaustive)
+{
+    amark_markdown_options_t opts = test_inject_options();
+    amark_buffer_t hooked;
+    amark_buffer_t plain;
+    size_t create_failures = 0;
+    size_t hook_failures = 0;
+    size_t render_failures = 0;
+    size_t oneshot_failures = 0;
+    bool done = false;
+    size_t k;
+
+    /* 期待値は計測付きアロケータへ差し替える前に作り、差し替えを戻してから解放する */
+    amark_buffer_init(&hooked);
+    amark_buffer_init(&plain);
+    test_make_rich_expected(&hooked, &plain);
+
+    test_allocator_install();
+    for (k = 0; !done; ++k)
+    {
+        amark_markdown_renderer_t *renderer = (amark_markdown_renderer_t *)&renderer;
+        amark_markdown_renderer_t *const sentinel = renderer;
+        amark_node_t *doc;
+        amark_buffer_t out;
+        amark_error_t err;
+
+        NAOS_REQUIRE_TRUE(k < TEST_MAX_INJECTIONS);
+        doc = test_make_rich_document();
+        amark_buffer_init(&out);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "keep"));
+
+        test_allocator_fail_after(k);
+        err = amark_markdown_renderer_create(&opts, &renderer);
+        if (err != AMARK_OK)
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_PTR_EQ(sentinel, renderer);
+            ++create_failures;
+        }
+        else
+        {
+            size_t i;
+
+            for (i = 0; (err == AMARK_OK) && (i < TEST_MARKER_HOOKS); ++i)
+            {
+                err = amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(test_marker_types[i]),
+                                                       test_marker_hook, (void *)test_marker_names[i]);
+                if (err != AMARK_OK)
+                {
+                    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+                    test_check_registered(renderer, doc, i);
+                    ++hook_failures;
+                }
+            }
+
+            if (err == AMARK_OK)
+            {
+                err = amark_markdown_renderer_render(renderer, doc, &out);
+                if (err != AMARK_OK)
+                {
+                    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+                    test_check_out(&out, "keep");
+                    ++render_failures;
+                }
+            }
+
+            if (err == AMARK_OK)
+            {
+                NAOS_CHECK_UINT_EQ(4u + hooked.len, out.len);
+                NAOS_CHECK_MEM_EQ(hooked.data, hooked.len, out.data + 4, out.len - 4u);
+                err = amark_markdown_render(doc, &opts, &out);
+                if (err != AMARK_OK)
+                {
+                    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+                    NAOS_CHECK_UINT_EQ(4u + hooked.len, out.len);
+                    NAOS_CHECK_MEM_EQ(hooked.data, hooked.len, out.data + 4, out.len - 4u);
+                    ++oneshot_failures;
+                }
+            }
+
+            if (err == AMARK_OK)
+            {
+                NAOS_CHECK_UINT_EQ(4u + hooked.len + plain.len, out.len);
+                NAOS_CHECK_MEM_EQ("keep", (size_t)4, out.data, (size_t)4);
+                NAOS_CHECK_MEM_EQ(plain.data, plain.len, out.data + 4 + hooked.len, plain.len);
+                done = true;
+            }
+
+            amark_markdown_renderer_destroy(renderer);
+        }
+
+        test_allocator_never_fail();
+        amark_buffer_deinit(&out);
+        amark_node_destroy(doc);
+        NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+    }
+
+    test_allocator_uninstall();
+    amark_buffer_deinit(&plain);
+    amark_buffer_deinit(&hooked);
+
+    /* 生成・登録・2 つの描画のそれぞれで少なくとも 1 回ずつ失敗を注入した */
+    NAOS_CHECK_UINT_EQ(1, create_failures);
+    NAOS_CHECK_UINT_GT(hook_failures, 0);
+    NAOS_CHECK_UINT_GT(render_failures, 0);
+    NAOS_CHECK_UINT_GT(oneshot_failures, 0);
+}
+
+/*
+ * 出力全体を収める容量を確保済みの出力先への描画は、出力先を伸長せず、作業領域（フレーム、プレフィックスの
+ * 連結と段の配列、折り返しの一時領域）だけを確保する。その各確保の失敗を網羅的に注入し、各回で出力先の内容が
+ * 呼び出し前のままで作業領域が残らないこと、成功した描画も作業領域を残さないことを確かめる（12.3、12.6）
+ */
+NAOS_TEST(render_work_area_failure_injection)
+{
+    amark_markdown_options_t opts = test_inject_options();
+    amark_buffer_t hooked;
+    amark_buffer_t plain;
+    amark_node_t *doc;
+    amark_buffer_t out;
+    test_allocator_stats_t before;
+    test_allocator_stats_t after;
+    amark_error_t err;
+    size_t n;
+
+    amark_buffer_init(&hooked);
+    amark_buffer_init(&plain);
+    test_make_rich_expected(&hooked, &plain);
+
+    test_allocator_install();
+    doc = test_make_rich_document();
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "keep"));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_reserve(&out, plain.len));
+
+    for (n = 0;; ++n)
+    {
+        NAOS_REQUIRE_TRUE(n < TEST_MAX_INJECTIONS);
+        before = test_allocator_stats();
+        test_allocator_fail_after(n);
+        err = amark_markdown_render(doc, &opts, &out);
+        test_allocator_never_fail();
+        after = test_allocator_stats();
+
+        NAOS_CHECK_UINT_EQ(before.live, after.live);
+        NAOS_CHECK_UINT_EQ(before.bytes_live, after.bytes_live);
+        if (err == AMARK_OK)
+        {
+            /* 成功した描画も作業領域を確保し、すべて解放した */
+            NAOS_CHECK_UINT_EQ(n, after.allocations - before.allocations);
+            NAOS_CHECK_UINT_EQ(4u + plain.len, out.len);
+            NAOS_CHECK_MEM_EQ(plain.data, plain.len, out.data + 4, plain.len);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        test_check_out(&out, "keep");
+    }
+
+    /* フレームの配列（2 回）、プレフィックスの段の配列（4 回）、プレフィックスの連結、一時領域の確保がある */
+    NAOS_CHECK_UINT_GE(n, 8u);
+
+    amark_buffer_deinit(&out);
+    amark_node_destroy(doc);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+    test_allocator_uninstall();
+    amark_buffer_deinit(&plain);
+    amark_buffer_deinit(&hooked);
+}
+
+/* buf の末尾に text を count 回加える */
+static void test_append_repeat(amark_buffer_t *buf, const char *text, size_t count)
+{
+    size_t i;
+
+    for (i = 0; i < count; ++i)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(buf, text));
+    }
+}
+
+/* parent の下に type のノードを depth 段の鎖として加え（親を先に付けてから子を足す）、最も深いノードを返す */
+static amark_node_t *test_add_chain(amark_node_t *parent, amark_node_type_t type, size_t depth)
+{
+    amark_node_t *current = parent;
+    size_t i;
+
+    for (i = 0; i < depth; ++i)
+    {
+        amark_node_t *child = test_tree_node(type);
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(current, child));
+        current = child;
+    }
+
+    return current;
+}
+
+/* 2 以上の value について floor(log2(value))、1 以下は 0 */
+static size_t test_floor_log2(size_t value)
+{
+    size_t bits = 0;
+
+    while (value > 1u)
+    {
+        value >>= 1;
+        ++bits;
+    }
+
+    return bits;
+}
+
+/* 線形性の確認の 1 つの入力: 文書、期待する出力、フックを登録する種別、描画の設定 */
+typedef struct test_linear_case
+{
+    amark_node_t *doc;
+    amark_buffer_t expected;
+    const amark_node_type_t *hooked_types;
+    size_t hooked_count;
+    size_t wrap_width;
+} test_linear_case_t;
+
+/* 1 回の描画の決定的な計数 */
+typedef struct test_render_cost
+{
+    size_t visits;      /* 訪問関数（計数のフック）の呼び出し回数 */
+    size_t len;         /* 出力のバイト数 */
+    size_t allocations; /* 空の出力先への描画中の確保回数 */
+} test_render_cost_t;
+
+/*
+ * 入力を描画して決定的な計数を返す。計数のフックを hooked_types に登録したレンダラで、空の出力先と、出力
+ * 全体を収める容量を確保済みの出力先へ描画し、単発の描画（フックなし）でも描画する。どの出力も expected と
+ * 一致することと、確保の上限を確かめる:
+ * - 描画中に伸長しうる領域は TEST_GROWABLE_AREAS 個で、どれも容量を倍々に伸長する（出力先は amark/buffer.h の
+ *   契約、フレームとプレフィックスの段の配列は 2 倍、プレフィックスの連結と一時領域は foundation のバッファ）。
+ *   これらの入力では各領域の最終の大きさ（要素数）は出力長 len 以下なので、各領域の確保は
+ *   floor(log2(len)) + 2 回以下
+ * - 空の出力先: 確保は TEST_GROWABLE_AREAS * (floor(log2(len)) + 2) 回以下。生存ブロックの増分は出力先の
+ *   領域 1 つだけ（作業領域は描画の終わりに解放する）
+ * - 確保済みの出力先: 出力先を除く領域だけを確保し、生存ブロックは増えない
+ */
+static test_render_cost_t test_measure_render(const test_linear_case_t *input)
+{
+    test_render_cost_t cost;
+    test_visit_counter_t counter;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_buffer_t out;
+    test_allocator_stats_t before;
+    test_allocator_stats_t after;
+    size_t bound;
+    size_t i;
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = input->wrap_width;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    for (i = 0; i < input->hooked_count; ++i)
+    {
+        NAOS_REQUIRE_INT_EQ(
+            AMARK_OK, amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(input->hooked_types[i]),
+                                                       test_count_hook, &counter));
+    }
+
+    /* 空の出力先 */
+    memset(&counter, 0, sizeof(counter));
+    amark_buffer_init(&out);
+    before = test_allocator_stats();
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, input->doc, &out));
+    after = test_allocator_stats();
+    NAOS_CHECK_MEM_EQ(input->expected.data, input->expected.len, out.data, out.len);
+    cost.visits = counter.enters + counter.exits;
+    cost.len = out.len;
+    cost.allocations = after.allocations - before.allocations;
+    bound = test_floor_log2(cost.len) + 2u;
+    NAOS_CHECK_UINT_LE(cost.allocations, TEST_GROWABLE_AREAS * bound);
+    NAOS_CHECK_UINT_EQ(before.live + 1u, after.live);
+
+    /* 確保済みの出力先 */
+    memset(&counter, 0, sizeof(counter));
+    amark_buffer_clear(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_reserve(&out, input->expected.len));
+    before = test_allocator_stats();
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, input->doc, &out));
+    after = test_allocator_stats();
+    NAOS_CHECK_MEM_EQ(input->expected.data, input->expected.len, out.data, out.len);
+    NAOS_CHECK_UINT_EQ(cost.visits, counter.enters + counter.exits);
+    NAOS_CHECK_UINT_LE(after.allocations - before.allocations, (TEST_GROWABLE_AREAS - 1u) * bound);
+    NAOS_CHECK_UINT_EQ(before.live, after.live);
+
+    /* 単発の描画（フックなし）も同じ出力で、作業領域を残さない */
+    amark_buffer_clear(&out);
+    before = test_allocator_stats();
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_render(input->doc, &opts, &out));
+    after = test_allocator_stats();
+    NAOS_CHECK_MEM_EQ(input->expected.data, input->expected.len, out.data, out.len);
+    NAOS_CHECK_UINT_LE(after.allocations - before.allocations, (TEST_GROWABLE_AREAS - 1u) * bound);
+    NAOS_CHECK_UINT_EQ(before.live, after.live);
+
+    amark_buffer_deinit(&out);
+    amark_markdown_renderer_destroy(renderer);
+
+    return cost;
+}
+
+/* 入力の大きさ size から文書と期待する出力を作る関数（期待する訪問回数と出力長は呼び出し側が閉じた式で持つ） */
+typedef void (*test_linear_build_fn_t)(test_linear_case_t *input, size_t size);
+
+/* 計数のフックを登録する種別の一覧（折り返し以外の入力に現れる全種別） */
+static const amark_node_type_t test_all_types[] = {
+    AMARK_NODE_DOCUMENT, AMARK_NODE_PARAGRAPH, AMARK_NODE_TEXT,     AMARK_NODE_BLOCK_QUOTE,
+    AMARK_NODE_LIST,     AMARK_NODE_ITEM,      AMARK_NODE_EMPHASIS,
+};
+
+/*
+ * 折り返しの入力の種別の一覧。text にはフックを登録しない（フックを持つ種別の出力は不透明なので、隣の
+ * soft break が折り返し候補にならない。design.md の再パースの保証の範囲）
+ */
+static const amark_node_type_t test_wrap_types[] = {
+    AMARK_NODE_DOCUMENT,
+    AMARK_NODE_PARAGRAPH,
+    AMARK_NODE_SOFT_BREAK,
+};
+
+/* 入力を初期化し、文書（document）を作る */
+static amark_node_t *test_linear_begin(test_linear_case_t *input)
+{
+    amark_buffer_init(&input->expected);
+    input->doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    NAOS_REQUIRE_NOT_NULL(input->doc);
+    input->hooked_types = test_all_types;
+    input->hooked_count = sizeof(test_all_types) / sizeof(test_all_types[0]);
+    input->wrap_width = 0;
+
+    return input->doc;
+}
+
+/* 深さ depth の block quote の最も深い所に段落（text "x"）。出力は "> " * depth + "x\n" */
+static void test_build_deep_quotes(test_linear_case_t *input, size_t depth)
+{
+    amark_node_t *doc = test_linear_begin(input);
+
+    test_add_paragraph(test_add_chain(doc, AMARK_NODE_BLOCK_QUOTE, depth), "x");
+    test_append_repeat(&input->expected, "> ", depth);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, "x\n"));
+}
+
+/* 深さ depth の list → item の入れ子の最も深い項目に段落（text "x"）。出力は "- " * depth + "x\n" */
+static void test_build_deep_lists(test_linear_case_t *input, size_t depth)
+{
+    amark_node_t *current = test_linear_begin(input);
+    size_t i;
+
+    for (i = 0; i < depth; ++i)
+    {
+        amark_node_t *list = test_tree_node(AMARK_NODE_LIST);
+        amark_node_t *item = test_tree_node(AMARK_NODE_ITEM);
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(current, list));
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(list, item));
+        current = item;
+    }
+
+    test_add_paragraph(current, "x");
+    test_append_repeat(&input->expected, "- ", depth);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, "x\n"));
+}
+
+/*
+ * 段落の中の深さ depth の emphasis の最も深い所に text "x"。区切り文字は外側から '*' と '_' を交互に使い、
+ * 出力は開きの depth 文字、"x"、その逆順の閉じの depth 文字、"\n"
+ */
+static void test_build_deep_emphasis(test_linear_case_t *input, size_t depth)
+{
+    amark_node_t *doc = test_linear_begin(input);
+    amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    size_t i;
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
+    NAOS_REQUIRE_NOT_NULL(
+        test_tree_add(test_add_chain(paragraph, AMARK_NODE_EMPHASIS, depth), test_tree_literal(AMARK_NODE_TEXT, "x")));
+
+    for (i = 0; i < depth; ++i)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, ((i % 2u) == 0) ? '*' : '_'));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, 'x'));
+    for (i = depth; i > 0; --i)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, (((i - 1u) % 2u) == 0) ? '*' : '_'));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, '\n'));
+}
+
+/*
+ * count 個の隣接する箇条書きのリスト（各リストは段落 "a" の項目 1 つ）。隣接するリストは記号 '-' と '*' を
+ * 交互に使い、空行で区切る。出力は "- a\n\n* a\n\n...- a\n"（count が奇数）で長さ 5 * count - 1
+ */
+static void test_build_adjacent_lists(test_linear_case_t *input, size_t count)
+{
+    amark_node_t *doc = test_linear_begin(input);
+    size_t i;
+
+    for (i = 0; i < count; ++i)
+    {
+        amark_node_t *list = test_tree_node(AMARK_NODE_LIST);
+        amark_node_t *item = test_tree_node(AMARK_NODE_ITEM);
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, list));
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(list, item));
+        test_add_paragraph(item, "a");
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, (i > 0) ? "\n\n" : ""));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, ((i % 2u) == 0) ? "- a" : "* a"));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, '\n'));
+}
+
+/*
+ * 1 つの段落の中の count 個の隣接する emphasis（各 text "a"）。区切り文字は '*' と '_' を交互に使い、出力は
+ * "*a*_a_*a*...\n" で長さ 3 * count + 1
+ */
+static void test_build_adjacent_emphasis(test_linear_case_t *input, size_t count)
+{
+    amark_node_t *doc = test_linear_begin(input);
+    amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    size_t i;
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
+    for (i = 0; i < count; ++i)
+    {
+        amark_node_t *emphasis = test_tree_node(AMARK_NODE_EMPHASIS);
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, emphasis));
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_literal(AMARK_NODE_TEXT, "a")));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, ((i % 2u) == 0) ? "*a*" : "_a_"));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, '\n'));
+}
+
+/* count 個の段落（各 text "a"）の平坦な文書。ノード数は 2 * count + 1、出力は長さ 3 * count - 1 */
+static void test_build_flat_document(test_linear_case_t *input, size_t count)
+{
+    amark_node_t *doc = test_linear_begin(input);
+    size_t i;
+
+    for (i = 0; i < count; ++i)
+    {
+        test_add_paragraph(doc, "a");
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, (i > 0) ? "\n\na" : "a"));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, '\n'));
+}
+
+/*
+ * 折り返し幅 20 の 1 つの長い段落: count 個（4 の倍数）の text "word" を soft break で区切る。soft break は
+ * 折り返し候補の空白になり、各行は "word" 4 つ（19 桁）。出力は "word word word word\n" * (count / 4) で
+ * 長さ 5 * count
+ */
+static void test_build_wrapped_paragraph(test_linear_case_t *input, size_t count)
+{
+    amark_node_t *doc = test_linear_begin(input);
+    amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    size_t i;
+
+    NAOS_REQUIRE_TRUE((count % 4u) == 0);
+    input->hooked_types = test_wrap_types;
+    input->hooked_count = sizeof(test_wrap_types) / sizeof(test_wrap_types[0]);
+    input->wrap_width = TEST_LINEAR_WRAP_WIDTH;
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
+    for (i = 0; i < count; ++i)
+    {
+        if (i > 0)
+        {
+            NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+        }
+
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_TEXT, "word")));
+    }
+
+    test_append_repeat(&input->expected, "word word word word\n", count / 4u);
+}
+
+/*
+ * 大きさ n と 10n の入力を build で作って計数する。訪問回数が木のイベント数 visits_per * size + visits_fixed
+ * （非葉 2 回、葉 1 回の合計）に一致し、出力長が期待値 len_per * size + len_fixed に一致して線形に増える
+ * （10n の可変部が n の可変部の 10 倍）。len_fixed は符号なしの剰余で負の値も表す（-1 は (size_t)-1）。確保回数の上限は
+ * test_measure_render が確かめる。描画の後に木を ライブラリの解放（反復）で破棄し、生存ブロック数が 0 に戻る
+ */
+static void test_check_linear(test_linear_build_fn_t build, size_t n, size_t visits_per, size_t visits_fixed,
+                              size_t len_per, size_t len_fixed)
+{
+    test_render_cost_t costs[2];
+    size_t sizes[2];
+    size_t i;
+
+    test_allocator_install();
+    sizes[0] = n;
+    sizes[1] = n * 10u;
+    for (i = 0; i < 2u; ++i)
+    {
+        test_linear_case_t input;
+
+        build(&input, sizes[i]);
+        costs[i] = test_measure_render(&input);
+        NAOS_CHECK_UINT_EQ((visits_per * sizes[i]) + visits_fixed, costs[i].visits);
+        NAOS_CHECK_UINT_EQ((len_per * sizes[i]) + len_fixed, costs[i].len);
+        amark_buffer_deinit(&input.expected);
+        amark_node_destroy(input.doc);
+    }
+
+    NAOS_CHECK_UINT_EQ((costs[0].len - len_fixed) * 10u, costs[1].len - len_fixed);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+    test_allocator_uninstall();
+}
+
+/*
+ * 深い block quote（n = 1 万、10n = 10 万段。10 万段の描画がスタックあふれなく完了することも確かめる）:
+ * 訪問は document・block quote・段落が 2 回、text が 1 回で 2n + 5 回、出力長は 2n + 2（13.1、13.2）
+ */
+NAOS_TEST(render_deep_block_quotes_is_linear)
+{
+    NAOS_REQUIRE_UINT_EQ(TEST_LINEAR_N * 10u, TEST_DEEP_DEPTH);
+    test_check_linear(test_build_deep_quotes, TEST_LINEAR_N, 2u, 5u, 2u, 2u);
+}
+
+/* 深いリスト（n = 1 万、10n = 10 万段の list → item）: 訪問は 4n + 5 回、出力長は 2n + 2（13.1、13.2） */
+NAOS_TEST(render_deep_lists_is_linear)
+{
+    test_check_linear(test_build_deep_lists, TEST_LINEAR_N, 4u, 5u, 2u, 2u);
+}
+
+/* 深い emphasis（n = 1 万、10n = 10 万段）: 訪問は 2n + 5 回、出力長は 2n + 2（13.1、13.2） */
+NAOS_TEST(render_deep_emphasis_is_linear)
+{
+    test_check_linear(test_build_deep_emphasis, TEST_LINEAR_N, 2u, 5u, 2u, 2u);
+}
+
+/*
+ * 隣接するリスト（n = 1 万、10n = 10 万個）: 記号の選択が隣接するリストの数に比例しない。訪問は
+ * document の 2 回と各リストの list・item・段落の 2 回と text の 1 回で 7n + 2 回、出力長は 5n - 1（13.2）
+ */
+NAOS_TEST(render_adjacent_lists_is_linear)
+{
+    test_check_linear(test_build_adjacent_lists, TEST_LINEAR_N, 7u, 2u, 5u, (size_t)-1);
+}
+
+/*
+ * 隣接する emphasis（n = 1 万、10n = 10 万個）: 区切りの計画が隣接する強調の数に比例しない。訪問は 3n + 4 回、
+ * 出力長は 3n + 1（13.2）
+ */
+NAOS_TEST(render_adjacent_emphasis_is_linear)
+{
+    test_check_linear(test_build_adjacent_emphasis, TEST_LINEAR_N, 3u, 4u, 3u, 1u);
+}
+
+/* 平坦な文書（段落 n = 5000、10n = 5 万。10 万ノード）: 訪問は 3n + 2 回、出力長は 3n - 1（13.2） */
+NAOS_TEST(render_flat_document_is_linear)
+{
+    test_check_linear(test_build_flat_document, TEST_LINEAR_FLAT_PARAGRAPHS, 3u, 2u, 3u, (size_t)-1);
+}
+
+/*
+ * 折り返しを有効にした長い段落（語 n = 1 万、10n = 10 万）: 折り返しで一時領域へ移す量が行の長さに限られ、
+ * 出力長に比例する。訪問は document・段落の 2 回ずつと soft break の 1 回ずつで n + 3 回、出力長は 5n（13.2）
+ */
+NAOS_TEST(render_wrapped_paragraph_is_linear)
+{
+    test_check_linear(test_build_wrapped_paragraph, TEST_LINEAR_N, 1u, 3u, 5u, 0u);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_render,
     NAOS_SET_TEARDOWN(restore_default),
@@ -840,7 +1650,16 @@ NAOS_SUITE(markdown_render,
     NAOS_ADD_TEST(hook_error_after_output_rolls_back),
     NAOS_ADD_TEST(renderer_lifecycle_releases_memory),
     NAOS_ADD_TEST(render_failure_injection_rolls_back),
-    NAOS_ADD_TEST(render_nested_frames_release_memory)
+    NAOS_ADD_TEST(render_nested_frames_release_memory),
+    NAOS_ADD_TEST(render_failure_injection_is_exhaustive),
+    NAOS_ADD_TEST(render_work_area_failure_injection),
+    NAOS_ADD_TEST(render_deep_block_quotes_is_linear),
+    NAOS_ADD_TEST(render_deep_lists_is_linear),
+    NAOS_ADD_TEST(render_deep_emphasis_is_linear),
+    NAOS_ADD_TEST(render_adjacent_lists_is_linear),
+    NAOS_ADD_TEST(render_adjacent_emphasis_is_linear),
+    NAOS_ADD_TEST(render_flat_document_is_linear),
+    NAOS_ADD_TEST(render_wrapped_paragraph_is_linear)
 )
 
 NAOS_MAIN(
