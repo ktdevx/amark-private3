@@ -638,12 +638,11 @@ NAOS_TEST(approx_no_valid_emphasis_pair)
     const char *input = "**a*_*_*";
 
     /*
-     * 強調の計画を満たす組がない木（em[em[a], em[*]]: 2 つ目の内側の強調は両方の記号が除外を含む）。出力は 3.5 の
-     * 追加 (c)（除外されていない最初の候補の記号、置換なし）に従い、表の「優先記号、置換なし」ではない。再パースで
-     * 強調の範囲が変わる
+     * 区切りの計画が模擬で木と一致しない木（em[em[a], em[*]]: 2 つ目の内側の強調は両方の記号が除外を含む）。一致
+     * しない強調を生 HTML で書き（近似規則の表、6.7）、再パースした HTML は元と同じ
      */
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
-    test_check_approx(doc, NULL, "*_a_*\\***\n", "<p><em><em>a</em></em>***</p>\n");
+    test_check_approx(doc, NULL, "<em>*a*<em>\\*</em></em>\n", "<p><em><em>a</em><em>*</em></em></p>\n");
     amark_node_destroy(doc);
 }
 

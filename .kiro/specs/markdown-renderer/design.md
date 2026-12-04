@@ -354,10 +354,13 @@ typedef struct amark_md_frame
     const amark_node_t *node;
     size_t prefix_depth;            /* ENTER 時のプレフィックスの段数（EXIT でここへ戻す） */
     size_t scope;                   /* 最も内側の強調スコープのフレーム番号（block / link / image のフレーム） */
-    uint32_t open_emphasis[4];      /* スコープのフレームだけ: (記号 * / _) × (長さ 1 / 2) の開いている数 */
-    char mark;                      /* 自分の記号: 強調の区切り文字、リストの箇条書き記号・区切り文字。未決定は 0 */
+    size_t plan_begin, plan_cursor; /* スコープのフレームだけ: このスコープが積んだ強調の計画の先頭と、描画時のカーソル */
+    size_t plan_index;              /* 強調のフレームだけ: 自分の計画の要素（なければ SIZE_MAX） */
+    bool in_image;                  /* link / image のスコープだけ: 画像の説明の中（自身が image か外側のスコープが in_image） */
+    bool emphasis_flat;             /* in_image のスコープだけ: 説明の強調をすべて内容だけで書く */
+    char mark;                      /* 自分の記号: リストの箇条書き記号・区切り文字、見出しの形式。未決定は 0 */
     uint32_t next_number;           /* 番号付きリスト: 次の項目の番号 */
-    const amark_node_t *last_child; /* 最後に終えた強調 / リストの子と、その記号 */
+    const amark_node_t *last_child; /* 最後に終えたリストの子と、その記号（強調の記号の除外は計画の中で行う） */
     char last_child_mark;
 } amark_md_frame_t;
 
@@ -380,6 +383,8 @@ typedef struct amark_md_writer
     size_t break_at;            /* 現在の行の最後の折り返し候補の空白の位置（SIZE_MAX でなし） */
     size_t last_text_char;      /* 組み込みの text が書いた最後の文字の位置（出力の末尾でなければ SIZE_MAX） */
     bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
+    bool last_text_underscore;  /* last_text_char の直前が前置せずに書いた単語内の `_`（置換時に `\_` へ書き直す） */
+    bool after_underscore;
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
 } amark_md_writer_t;
 
@@ -393,11 +398,14 @@ struct amark_markdown_context
     const amark_node_t *root;
     bool in_atx_heading; /* ATX 見出しの内容の中 */
     bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
-    amark_md_emphasis_plan_t *emphasis_plan; /* スコープごとに積む強調の事前計画（6.7） */
+    amark_md_emphasis_plan_t *emphasis_plan; /* スコープごとに積む強調の事前計画（6.7）: ノード、記号、raw、開き・閉じの置換 */
     size_t emphasis_plan_count, emphasis_plan_cap;
+    amark_md_emphasis_token_t *emphasis_tokens; /* 計画中のスコープの区切りのトークン（模擬用の欄を含む。再利用） */
+    size_t emphasis_token_cap;
+    size_t emphasis_plan_limit; /* 計画中に入った強調の計画の終わり（計画の外では SIZE_MAX） */
 };
 ```
-- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_first_class`、`amark_md_next_class`、`amark_md_plan_open`、`amark_md_plan_close`、`amark_md_emphasis_prepare`、`amark_md_emphasis_simulate`）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
+- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_escape_text_edges`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_plan_open` / `amark_md_plan_close`（計画を書き出すだけ）、`amark_md_emphasis_prepare(ctx)`（現在のフレームがスコープ）、`amark_md_emphasis_bind`、`amark_md_literal_as_text`、`amark_md_neighbor`、`amark_md_softbreak_entity`、`amark_md_line_break_form`、`amark_md_transparent_inline`。模擬は static）、Inline（`amark_md_text_flags`）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
 - 依存の向き: Writer は他の Markdown ファイルに依存しない。Escape は Writer、Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Context は Block・Inline・Writer、Renderer は全部を使う（実装順もこの順）
 
 ### 行の管理
@@ -521,9 +529,15 @@ struct amark_markdown_context
 
 1. **事前計画**（`amark_md_emphasis_prepare(ctx, scope)`）: 強調のスコープ（paragraph / heading / link / image と、強調のスコープになる拡張ブロック）の ENTER で、スコープ内のインラインを文書順に反復でたどる（入れ子の link / image は別スコープとして不透明な 1 文字（P）とみなし中へ入らない。フックを持つ種別は O の不透明な出力とみなす）。各 emphasis / strong に上の開き・閉じの計画（記号、置換）をこの時点の模擬した出力に対して適用し、記号を書く位置ごとに区切りの並びのトークン（記号、長さ、`can_open`、`can_close`、ノード、開き / 閉じ）を作る。B・A の分類は書く予定の出力（text のエスケープ、置換による参照、`<`・`>` など）から求め、描画時の判定と同じ関数を使う
 2. **模擬**（`amark_md_emphasis_simulate`）: トークンの列に CommonMark 0.31.2 の「process emphasis」を適用する。間に文字を挟まない同じ記号のトークンは 1 つの並び（長さは和、flanking は並びの両端の文字で判定し直す）として扱う。openers_bottom を（記号、長さ mod 3、開きにもなるか）ごとに持ち、長さの和の規則、使った区切りの消費を仕様どおりに行う。結果が木と一致する条件: 各 emphasis（strong）の開きの区切りが自分の閉じの区切りとちょうど 1 個（2 個）で対になり、他と対にならない区切りが残らない
-3. **是正**: 一致しない emphasis / strong に「区切りを書かない」印を付け、印の付いたものを除いて 1. からやり直す（印は単調に増える）。2 回目でも一致しなければ、スコープ内のすべての emphasis / strong に印を付ける（区切りが 1 つもないので必ず一致する）。したがってスコープあたり最大 3 回の計画と模擬で終わる
-4. **印の付いた強調の出力**: 生 HTML インライン `<em>` … `</em>`、`<strong>` … `</strong>` を書く（`<`・`>` は P として隣の分類に使う）。image のスコープ（代替テキスト）の中ではタグを書かず内容だけを書く（生 HTML は代替テキストでは文字として出るため）。開きタグが行頭に来て、その行にタグ以外の内容がない形（HTML ブロックの開始条件 7）を作らない。内容の先頭・末尾の soft break は既存の近似規則（`&#10;`）で書く
-5. **計画の保持**: 計画はコンテキストの `emphasis_plan`（伸長する配列）にスコープごとに積み、各要素はノード、記号、置換、印を持つ。描画時の emphasis / strong の ENTER / EXIT はスコープのカーソルを文書順に進めて自分の要素を引く（フックが子を省略して飛ばされた要素は読み飛ばす）。スコープの EXIT で積んだ分を下ろす。確保は倍々の伸長だけで、描画の終わりに解放する（12.6）
+3. **是正**: 一致しない emphasis / strong（開きと閉じのトークン全体がちょうど自分どうしで対にならないもの）に「区切りを書かない」印を付け、印の付いたものを除いて 1. からやり直す。2 回目でも一致しなければ、トークンを持つ強調すべてに印を付け、模擬はしない（区切りが 1 つもないので必ず一致する）。したがってスコープあたり計画は最大 3 回、模擬は最大 2 回
+4. **印の付いた強調の出力**: 生 HTML インライン `<em>` … `</em>`、`<strong>` … `</strong>` を書く（`<`・`>` は P として隣の分類に使う）。開きタグが行頭に来て、その行にタグ以外の内容がない形（HTML ブロックの開始条件 7）を作らない: 強調の端の soft break は `&#10;`、生 HTML の強調の最初の子の line break は HTML inline の後と同じに判定し、空白形式の line break の判定は強調の端を越えて調べる（開きの端はタグとして数え、閉じの端は内容へ下りる）
+   - **画像の説明**（`in_image`: image のスコープと、その中の link / image のスコープ）: 最初の模擬で不一致があれば、スコープを flat（`emphasis_flat`）にして計画し直さない。flat のスコープでは強調をすべて区切りもタグも書かずに内容だけで書き、先読みでも透過のインラインとして扱う（生 HTML は代替テキストに文字として出るため）。さらにフックのない code と、soft break / line break の直後のフックのない HTML inline を、記法なしのエスケープした text として書く（`amark_md_literal_as_text`。区切りが消えて code のバッククォートがつながること、行頭の HTML inline が HTML ブロックを始めることを防ぐ。代替テキストは同一）。text の先読み（`amark_md_text_flags` など）も同じ述語で text とみなす
+   - **見出し**: 内容に改行がなく設定だけで Setext を選ぶ見出しは、Setext の状態で仮に計画し、強調の区切り・空の強調・フックのない拡張インラインを越えた最初の出力が生 HTML の開きタグなら ATX に替える（再パースした木では HTML inline が先頭になり ATX を選ぶため）。仮の計画は下ろして、選んだ形式で計画し直す（見出しあたり最大 2 回）
+   - **フック**: フックを持つ emphasis / strong は既定へ委譲する前提で、フックのない強調と同じに計画する。フックを持つその他のノードは不透明（O）で、その中の強調は優先記号で計画し検証しない（11.10）
+5. **計画の保持**: 計画はコンテキストの `emphasis_plan`（伸長する配列）にスコープごとに積み、各要素はノード、記号、置換、印を持つ。起点の外側に番兵のスコープを置き、計画は組み込みの ENTER 出力の後に作る（子を省略したスコープでは作らない）。描画時は訪問関数がフックの有無にかかわらず emphasis / strong の ENTER で `amark_md_emphasis_bind` を呼び、スコープのカーソルを文書順に進めて自分の要素を引く（飛ばされた要素は読み飛ばす）。スコープのフレームを降ろすとき積んだ分を下ろす。確保は倍々の伸長だけで、描画の終わりに解放する（12.6）
+- 上の「開きの計画」「閉じの計画」の判定は、描画時の Writer の出力ではなく、事前計画のトークンと隙間の要約（前後の分類、置換の可否、1 文字か）に対して行う。スコープ内の開いている数（`open_emphasis` に当たるもの）は計画中のトークン走査で数える。除外する記号は「間に出力のない直前のトークンの記号」と「自分の閉じの直後に間なく続く外側の閉じの記号」。両方除かれたら優先記号だけを候補にする（同じ記号が隣接しても模擬で一致すればそのまま書く）。内容が 1 文字で直後に開きが続くときは置換後も条件が成り立つ組を先に探す。満たす組がなければ除外されていない最初の候補を置換なしで採り、検証に委ねる
+- text の端は、隣接する text を 1 つにつないだ木と同じに書く（端の `_` が単語内か、端の空白が折り返し候補か、末尾の `!` の後が `[` か。`AMARK_MD_ESCAPE_BEFORE_ALNUM` / `BEFORE_WORD`）。B 側の置換で、直前が前置せずに書いた単語内の `_` なら、それも `\_` に書き直す
+- 間に文字のない 4 段以上の強調の入れ子は、2 記号では隣接の規則を満たせないため外側が生 HTML になる
 - 6.2 の規則（隣接する区切りは異なる記号）はそのまま守る。同じ記号の並びを意図的につなぐ例外は設けない
 - 決定性（6.6）: 計画・模擬・是正は木・設定・フックの有無だけで決まる
 - 計算量（13.2）: 各スコープの計画と模擬は最大 3 回で、模擬は openers_bottom により線形。スコープは互いに素なので全体で O(n)。フックが書く内容は検証の対象外（11.10）
@@ -587,7 +601,7 @@ struct amark_markdown_context
 | HTML inline | 内容を生で書く（4.11） | — |
 
 - 行頭で安全な次の出力: 次の兄弟が text で最初の文字が `- + = # > ~` と数字でない、または次の兄弟が emphasis / strong / code / link（オートリンクの形を除く）/ image。それ以外（HTML inline、オートリンク、フックを持つ種別、拡張）は安全でない（8.4）
-- link / image の ENTER で強調のスコープのフレームとし、`open_emphasis` を 0 で始める。paragraph / heading も同じ
+- link / image の ENTER で強調のスコープのフレームとし、スコープの強調を事前に計画する（MarkdownEmphasis の「区切りの検証と生 HTML への切り替え」）。paragraph / heading も同じ
 - 空の強調・コードスパンなどの近似は下の表
 
 **表現できない木の近似規則**（9.6。エラーにしない）

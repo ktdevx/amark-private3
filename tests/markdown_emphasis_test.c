@@ -214,6 +214,10 @@ NAOS_TEST(outer_replacement_keeps_written_delimiter)
     /* 参照にした文字の直後の単語内の `_` は前置して区切りにしない */
     test_check_parsed("(*--**(b**b_b*\n", &opts, "(_--__(b__&#98;\\_b_\n");
     test_check_parsed("*a*b_c_d\n", &opts, "_a_&#98;\\_c_d\n");
+
+    /* 外側の置換で参照にする文字の直前の単語内の `_` は、一緒に前置して区切りにしない */
+    test_check_parsed("_b_a*b*_\n", NULL, "*b\\_&#97;_b_*\n");
+    test_check_parsed("(_b_b*b*b_\n", NULL, "(*b\\_&#98;*b*b*\n");
 }
 
 /* 段落に text "x" と emphasis[text "a", type[text "b"], (last があれば text last)] を並べた文書を作る */
@@ -303,6 +307,426 @@ NAOS_TEST(determinism)
     amark_node_destroy(doc);
 }
 
+/* 設定の組（往復テストと同じ 4 組: 既定 / 別記法 A / 別記法 B / 折り返し幅 20）を opts に書く */
+static void test_option_set(size_t index, amark_markdown_options_t *opts)
+{
+    amark_markdown_options_init(opts);
+    if (index == 1u)
+    {
+        opts->bullet_char = '*';
+        opts->ordered_delimiter = ')';
+        opts->emphasis_char = '_';
+        opts->strong_char = '_';
+        opts->fence_char = '~';
+        opts->thematic_break_char = '*';
+        opts->heading_style = AMARK_MARKDOWN_HEADING_SETEXT;
+        opts->line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+        opts->use_autolinks = false;
+    }
+    else if (index == 2u)
+    {
+        opts->bullet_char = '+';
+        opts->thematic_break_char = '_';
+    }
+    else if (index == 3u)
+    {
+        opts->wrap_width = 20;
+    }
+}
+
+/* root を HTML にする（space_breaks なら soft break を空白として出す） */
+static void test_html_breaks(const amark_node_t *root, bool space_breaks, amark_buffer_t *out)
+{
+    amark_html_options_t opts;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = true;
+    opts.allow_dangerous_urls = true;
+    if (space_breaks)
+    {
+        opts.softbreak = AMARK_HTML_SOFTBREAK_SPACE;
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(root, &opts, out));
+}
+
+/* data に needle が含まれるか */
+static bool test_contains(const amark_buffer_t *data, const char *needle)
+{
+    size_t len = strlen(needle);
+    size_t i;
+
+    for (i = 0; (i + len) <= data->len; ++i)
+    {
+        if (memcmp(data->data + i, needle, len) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/*
+ * input を commonmark でパースし、設定の組 index で描画して out に書く。再パースした木の HTML が元と一致し
+ * （9.1、9.2）、再パースした木を再び描画した Markdown が 1 回目と一致する（9.3）ことを確かめる
+ */
+static void test_roundtrip(const char *input, size_t index, amark_buffer_t *out)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *again = NULL;
+    amark_buffer_t expected;
+    amark_buffer_t actual;
+    amark_buffer_t second;
+
+    test_option_set(index, &opts);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(doc, &opts, out));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse((out->len > 0) ? out->data : "", out->len, NULL, &again));
+
+    amark_buffer_init(&expected);
+    amark_buffer_init(&actual);
+    amark_buffer_init(&second);
+    test_html_breaks(doc, opts.wrap_width > 0, &expected);
+    test_html_breaks(again, opts.wrap_width > 0, &actual);
+    NAOS_CHECK_MEM_EQ(expected.data, expected.len, actual.data, actual.len);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(again, &opts, &second));
+    NAOS_CHECK_MEM_EQ(out->data, out->len, second.data, second.len);
+    amark_buffer_deinit(&expected);
+    amark_buffer_deinit(&actual);
+    amark_buffer_deinit(&second);
+    amark_node_destroy(again);
+    amark_node_destroy(doc);
+}
+
+/* 区切りで表現できない形を含む、パーサが生成した強調の多い木（往復で崩れていた入力） */
+static const char *const test_hard_inputs[] = {
+    "__b_*(*_\n",
+    "**a*_*_*\n",
+    "**_*(*_*\n",
+    "***(*_(_*\n",
+    "***ab*a*_b_*\n",
+    "_*.*a*b*_a__\n",
+    "__a_b***a***b_\n",
+    "***(bb*b*bb*\n",
+    "_a*b*(*._b*_a__*_\n",
+    "(_b*b_a*_b*aaaa*___\n",
+    "_a*a.*_b*a*(b(___\n",
+    "_**_b**_ab***a(***__\n",
+    "_a**a.**__*.b*___\n",
+    "_a*b.*_b*b*b__(.\n",
+    "**&_])!_#*\n#*\n",
+    "*a **_*(*_* b*\n",
+    "[**_*(*_*](/u) _b_a*b*_\n",
+    "# ***(*_(_*\n",
+};
+
+NAOS_TEST(unrepresentable_trees_roundtrip)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /* 区切りの並びを模擬して木と一致しない強調は生 HTML で書き、4 組の設定で往復・冪等になる（6.7、9.1〜9.3） */
+    for (i = 0; i < (sizeof(test_hard_inputs) / sizeof(test_hard_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_hard_inputs[i], set, &out);
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+/* 最初の出力が生 HTML の強調になる見出し（Setext の設定では行頭の HTML になるため ATX で書く） */
+static const char *const test_heading_raw_first_inputs[] = {
+    "# **b*_.(_*\n",
+    "__a_*.a*b_&\n===\n",
+    "## **aa*_*_(* _..\n",
+    "> ## **b*_.(_*\n",
+};
+
+NAOS_TEST(heading_raw_first_uses_atx)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /*
+     * 見出しの最初の出力が生 HTML の開きタグなら、Setext の設定でも HTML inline が最初の見出しと同じく ATX で書き、
+     * 再パースした木（HTML inline が最初）の再描画と一致する（2.4〜2.7、9.3）
+     */
+    for (i = 0; i < (sizeof(test_heading_raw_first_inputs) / sizeof(test_heading_raw_first_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_heading_raw_first_inputs[i], set, &out);
+            NAOS_CHECK_TRUE(test_contains(&out, "# <"));
+            NAOS_CHECK_FALSE(test_contains(&out, "\n==="));
+            NAOS_CHECK_FALSE(test_contains(&out, "\n---"));
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+/* 最初の出力が区切りで書く強調で、その中の最初の出力が生 HTML の強調になる見出し（区切りを越えて判定する） */
+static const char *const test_heading_nested_raw_first_inputs[] = {
+    "# __*a*_b__(_\n",
+    "> # ___b_*b*_*_! \n",
+    "- ## ____a *_*a*___\n",
+    "- ## ****b!_*__a__****\n",
+};
+
+NAOS_TEST(heading_nested_raw_first_uses_atx)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /*
+     * 再パースした木では生 HTML の開きタグが区切りの強調の中の HTML inline になり、見出しの形式の判定は強調の区切りを
+     * 数えないため ATX を選ぶ。元の木も区切りで書く強調を越えて最初の出力を調べ、Setext の設定でも ATX で書く（9.3）
+     */
+    for (i = 0; i < (sizeof(test_heading_nested_raw_first_inputs) / sizeof(test_heading_nested_raw_first_inputs[0]));
+         ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_heading_nested_raw_first_inputs[i], set, &out);
+            NAOS_CHECK_TRUE(test_contains(&out, "# "));
+            NAOS_CHECK_FALSE(test_contains(&out, "==="));
+            NAOS_CHECK_FALSE(test_contains(&out, "---"));
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+/* 生 HTML で書く強調の最初の子が line break になる木（開きタグの後の line break は HTML inline の後と同じ形式） */
+static const char *const test_raw_edge_break_inputs[] = {
+    "****b*_\\\n**_*\n",
+    "_****\\\n_.*.*_\n",
+    "  \n*<b>**\\\n*_<b>_**\n",
+    "_\\\n_*\\\n\\\n<b>*__\n",
+};
+
+NAOS_TEST(raw_emphasis_first_line_break_roundtrip)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /* 空白 2 つの形式を含む 4 組の設定で往復・冪等になる（4.3、4.4、9.1〜9.3） */
+    for (i = 0; i < (sizeof(test_raw_edge_break_inputs) / sizeof(test_raw_edge_break_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_raw_edge_break_inputs[i], set, &out);
+            NAOS_CHECK_TRUE(test_contains(&out, "<em>"));
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+NAOS_TEST(unrepresentable_trees_use_raw_html)
+{
+    amark_buffer_t out;
+
+    /* どの区切り文字と置換でも木と一致しない形は生 HTML になる（6.7） */
+    amark_buffer_init(&out);
+    test_roundtrip("**_*(*_*\n", 0, &out);
+    NAOS_CHECK_TRUE(test_contains(&out, "<em>"));
+    amark_buffer_deinit(&out);
+
+    amark_buffer_init(&out);
+    test_roundtrip("***(*_(_*\n", 0, &out);
+    NAOS_CHECK_TRUE(test_contains(&out, "<em>"));
+    amark_buffer_deinit(&out);
+
+    /* 生 HTML の開きタグが段落・項目・引用の行頭に来ても HTML ブロックを始めない（往復で同じ HTML） */
+    amark_buffer_init(&out);
+    test_roundtrip("- **_*(*_*\n\n> ***(*_(_*\n", 0, &out);
+    NAOS_CHECK_TRUE(test_contains(&out, "<em>"));
+    amark_buffer_deinit(&out);
+}
+
+/* 区切りの計画だけで表現できる強調（生 HTML を使わない） */
+static const char *const test_representable_inputs[] = {
+    "*a*\n",
+    "**a**\n",
+    "***foo***\n",
+    "*foo**bar**baz*\n",
+    "*foo**bar***\n",
+    "foo***bar***baz\n",
+    "a*b*c\n",
+    "*a*_b_*c*\n",
+    "**a**__b__**c**\n",
+    "foo-*(bar)*\n",
+    "*(**foo**)*\n",
+    "**foo \"*bar*\" foo**\n",
+    "*foo [bar](/url)*\n",
+    "_foo __bar__ baz_\n",
+    "これは*強調*です\n",
+    "*a\nb*\n",
+    "***ab*a*_b_*\n",
+    "_*.*a*b*_a__\n",
+    "![*a*_b_](/u)\n",
+    "_b_a*b*_\n",
+    "(_b_b*b*b_\n",
+};
+
+NAOS_TEST(representable_trees_use_delimiters)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /* 区切りで表現できる木は 4 組の設定のどれでも生 HTML を使わない（6.1〜6.4、6.7） */
+    for (i = 0; i < (sizeof(test_representable_inputs) / sizeof(test_representable_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_representable_inputs[i], set, &out);
+            NAOS_CHECK_FALSE(test_contains(&out, "<em>"));
+            NAOS_CHECK_FALSE(test_contains(&out, "<strong>"));
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+NAOS_TEST(image_description_writes_content_only)
+{
+    amark_buffer_t out;
+
+    /* 画像の説明の中で区切りで表現できない強調は、タグも区切りも書かず内容だけを書く（6.7） */
+    amark_buffer_init(&out);
+    test_roundtrip("![**_*(*_*](/u)\n", 0, &out);
+    NAOS_CHECK_FALSE(test_contains(&out, "<"));
+    amark_buffer_deinit(&out);
+
+    amark_buffer_init(&out);
+    test_roundtrip("![_b_a*b*_ x](/u) _b_a*b*_\n", 0, &out);
+    amark_buffer_deinit(&out);
+}
+
+/* 画像の説明で区切りを書かない強調の境界をまたぐ判定（行末の空白、soft break、単語内の `_`、折り返し） */
+static const char *const test_image_inputs[] = {
+    "![(_b_b*b*b&#32;_\nb](/u)\n",
+    "![***(*_(&#32;_*\nb](/u)\n",
+    "![_a\n**(a*_a*_](/u)\n",
+    "![** **_(_* _**_*](/u)\n",
+};
+
+NAOS_TEST(image_description_content_only_roundtrip)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /*
+     * 説明の中で区切りを書かない強調は、前後の判定でも区切りの境界にせず、強調のない説明と同じに書く。4 組の
+     * 設定で往復・冪等になる（6.7、9.1〜9.3）
+     */
+    for (i = 0; i < (sizeof(test_image_inputs) / sizeof(test_image_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_image_inputs[i], set, &out);
+            NAOS_CHECK_FALSE(test_contains(&out, "<"));
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+/*
+ * 画像の説明（入れ子のリンク・画像の中を含む）で区切りを書かない強調と、そのスコープで text として書く code・
+ * HTML inline（往復で崩れていた入力）
+ */
+static const char *const test_image_nested_inputs[] = {
+    "![[\\*******_******.](u)](v)\n",
+    "![b#__`c`***`c`****__\\*](u)***](u)\n",
+    "![![](u)***_b_<!-- -->  \n___<!-- -->\n&&___***](u)](v)\n",
+    "![![![__\\\n___<!-- -->___*__*****](u)](v)\n",
+    "![![![__\\\\\n___<!-- -->___*__*****](u)](v)\n",
+    "![[![\\*******_******.](u)](v)](w)\n",
+    "Foo ![\\*******_<b\nc>******.](u)\n===\n",
+    "![[**ba ***!*****`c`](u)](v)\n",
+};
+
+NAOS_TEST(image_description_nested_scope_roundtrip)
+{
+    amark_buffer_t out;
+    size_t i;
+    size_t set;
+
+    /*
+     * 画像の説明の中のリンクも説明の一部として強調を内容だけで書き、隣り合う code の backtick の並びや soft break
+     * 直後の HTML inline が再パースで別の構造にならない。4 組の設定で往復・冪等になる（6.7、9.1、9.3）
+     */
+    for (i = 0; i < (sizeof(test_image_nested_inputs) / sizeof(test_image_nested_inputs[0])); ++i)
+    {
+        for (set = 0; set < 4u; ++set)
+        {
+            amark_buffer_init(&out);
+            test_roundtrip(test_image_nested_inputs[i], set, &out);
+            if (i == 0u)
+            {
+                NAOS_CHECK_FALSE(test_contains(&out, "<strong>"));
+                NAOS_CHECK_FALSE(test_contains(&out, "<em>"));
+            }
+            else if (i == 1u)
+            {
+                NAOS_CHECK_FALSE(test_contains(&out, "``"));
+            }
+
+            amark_buffer_deinit(&out);
+        }
+    }
+}
+
+NAOS_TEST(raw_html_hand_built_tree)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+    amark_node_t *outer;
+    amark_node_t *inner;
+
+    /*
+     * em[em[em["("]]] の前に "*"（パーサの `**_*(*_*` と同じ木）: 区切りでは表現できないため生 HTML で書き、
+     * 再パースした HTML が元と一致する（6.7）
+     */
+    test_add_text(paragraph, "*");
+    outer = test_add_node(paragraph, AMARK_NODE_EMPHASIS);
+    inner = test_add_node(test_add_node(outer, AMARK_NODE_EMPHASIS), AMARK_NODE_EMPHASIS);
+    test_add_text(inner, "(");
+    test_check_with(doc, NULL, "\\*<em><em><em>(</em></em></em>\n");
+    amark_node_destroy(doc);
+
+    /*
+     * 生 HTML の開きタグがブロックの行頭に来ても、内容の先頭の soft break は `&#10;` で書くため、タグだけの行
+     * （HTML ブロックの開始条件 7）にならない
+     */
+    doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    NAOS_REQUIRE_NOT_NULL(doc);
+    outer = test_tree_node(AMARK_NODE_BLOCK_QUOTE);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, outer));
+    paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(outer, paragraph));
+    inner = test_add_node(test_add_node(test_add_node(paragraph, AMARK_NODE_EMPHASIS), AMARK_NODE_EMPHASIS),
+                          AMARK_NODE_EMPHASIS);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(inner, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_text(inner, "(");
+    test_add_text(paragraph, "*");
+    test_check_with(doc, NULL, "> <em><em><em>&#10;(</em></em></em>\\*\n");
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_emphasis,
     NAOS_ADD_TEST(simple_and_intraword),
@@ -317,7 +741,17 @@ NAOS_SUITE(markdown_emphasis,
     NAOS_ADD_TEST(outer_replacement_keeps_written_delimiter),
     NAOS_ADD_TEST(nested_after_single_character),
     NAOS_ADD_TEST(empty_and_soft_break_edges),
-    NAOS_ADD_TEST(determinism)
+    NAOS_ADD_TEST(determinism),
+    NAOS_ADD_TEST(unrepresentable_trees_roundtrip),
+    NAOS_ADD_TEST(heading_raw_first_uses_atx),
+    NAOS_ADD_TEST(heading_nested_raw_first_uses_atx),
+    NAOS_ADD_TEST(raw_emphasis_first_line_break_roundtrip),
+    NAOS_ADD_TEST(unrepresentable_trees_use_raw_html),
+    NAOS_ADD_TEST(representable_trees_use_delimiters),
+    NAOS_ADD_TEST(image_description_writes_content_only),
+    NAOS_ADD_TEST(image_description_content_only_roundtrip),
+    NAOS_ADD_TEST(image_description_nested_scope_roundtrip),
+    NAOS_ADD_TEST(raw_html_hand_built_tree)
 )
 
 NAOS_MAIN(

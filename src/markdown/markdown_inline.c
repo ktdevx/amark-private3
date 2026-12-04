@@ -75,18 +75,22 @@ static const amark_node_t *next_output(const amark_markdown_context_t *ctx, cons
 }
 
 /*
- * text の後に続く出力の判定（エスケープの flags）。次に出力されるノード（next_output）がなく親がブロック（または
+ * text の後に続く出力の判定（エスケープの flags。強調の事前計画も 1 文字の text
+ * の分類に使う）。次に出力されるノード（next_output）がなく親がブロック（または
  * 起点に達した）なら行末。見つかったノードが行末処理で書く soft break / line break なら行末（`&#10;` で書くものは
  * 行末でないが、参照を続けられない `&` で始まる）、link なら link が続く。フックのない text は最初のバイトが
  * ASCII 英数字・`#` でなければ参照を続けられない（text の中の `&` の判定と同じ）。フックの出力は分からないため、
  * それ以外は末尾の `&` を前置する（安全側）
  */
-static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
+unsigned amark_md_text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     const amark_node_t *next;
     amark_node_type_t type;
     amark_slice_t literal;
     unsigned char first;
+    unsigned flags;
+    bool digit;
+    bool alpha;
     bool block_end;
 
     next = next_output(ctx, node, &block_end);
@@ -108,19 +112,29 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
                                                                                         : AMARK_MD_ESCAPE_LINE_END;
     }
 
-    if ((type == AMARK_NODE_TEXT) &&
-        (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(next)) == NULL))
+    if (((type == AMARK_NODE_TEXT) &&
+         (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(next)) == NULL)) ||
+        amark_md_literal_as_text(ctx, next))
     {
         /* next_output は空の text を飛ばすため、literal は 1 バイト以上 */
         literal = amark_node_get_literal(next);
         first = (unsigned char)literal.data[0];
-        if (!(((first >= '0') && (first <= '9')) || ((first >= 'A') && (first <= 'Z')) ||
-              ((first >= 'a') && (first <= 'z')) || (first == '#')))
+        digit = (first >= '0') && (first <= '9');
+        alpha = ((first >= 'A') && (first <= 'Z')) || ((first >= 'a') && (first <= 'z'));
+
+        /*
+         * 隣接する text が 1 つにつながった木と同じ判定にする: 末尾の `_` は次が英数字なら単語内、末尾の空白は次が
+         * 行頭で意味を持たない文字なら折り返し候補、末尾の `!` は次が `[` なら前置する
+         */
+        flags = (digit || alpha || (first == '#')) ? 0u : AMARK_MD_ESCAPE_AMP_PLAIN;
+        flags |= (digit || alpha) ? AMARK_MD_ESCAPE_BEFORE_ALNUM : 0u;
+        flags |= (first == '[') ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
+        if ((first != ' ') && (first != '\t') && !digit && (strchr("-+=#>~", (int)first) == NULL))
         {
-            return AMARK_MD_ESCAPE_AMP_PLAIN;
+            flags |= AMARK_MD_ESCAPE_BEFORE_WORD;
         }
 
-        return 0u;
+        return flags;
     }
 
     return (type == AMARK_NODE_LINK) ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
@@ -169,8 +183,9 @@ static bool previous_text_ends_blank(const amark_markdown_context_t *ctx, const 
             continue;
         }
 
-        if ((amark_node_get_type(prev) != AMARK_NODE_TEXT) ||
-            (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(prev)) != NULL))
+        if (((amark_node_get_type(prev) != AMARK_NODE_TEXT) ||
+             (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(prev)) != NULL)) &&
+            !amark_md_literal_as_text(ctx, prev))
         {
             return false;
         }
@@ -199,6 +214,14 @@ static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amar
     if ((next == NULL) || (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(next)) != NULL))
     {
         return false;
+    }
+
+    if (amark_md_literal_as_text(ctx, next))
+    {
+        /* text として書く code・HTML inline は text と同じく最初の文字で判定する（literal は 1 バイト以上） */
+        literal = amark_node_get_literal(next);
+        c = (unsigned char)literal.data[0];
+        return (c != ' ') && (c != '\t') && ((c < '0') || (c > '9')) && (strchr("-+=#>~", (int)c) == NULL);
     }
 
     switch (amark_node_get_type(next))
@@ -402,6 +425,19 @@ static amark_error_t render_link(amark_markdown_context_t *ctx, const amark_node
     return err;
 }
 
+/* 内容だけで書く画像の説明の code・HTML inline を、記法を付けず text として書く（6.7） */
+static amark_error_t render_literal_as_text(amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    amark_slice_t literal = amark_node_get_literal(node);
+
+    if (literal.len == 0)
+    {
+        return AMARK_OK;
+    }
+
+    return amark_md_escape_text(ctx, literal, amark_md_text_flags(ctx, node));
+}
+
 amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -418,7 +454,7 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
             return AMARK_OK;
         }
 
-        return amark_md_escape_text(ctx, literal, text_flags(ctx, node));
+        return amark_md_escape_text(ctx, literal, amark_md_text_flags(ctx, node));
 
     case AMARK_NODE_SOFT_BREAK:
         /*
@@ -443,6 +479,11 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
         return render_line_break(ctx, node);
 
     case AMARK_NODE_CODE:
+        if (amark_md_literal_as_text(ctx, node))
+        {
+            return render_literal_as_text(ctx, node);
+        }
+
         return render_code(&ctx->writer, amark_node_get_literal(node));
 
     case AMARK_NODE_LINK:
@@ -452,13 +493,18 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
         return render_link(ctx, node, true);
 
     case AMARK_NODE_HTML_INLINE:
+        if (amark_md_literal_as_text(ctx, node))
+        {
+            return render_literal_as_text(ctx, node);
+        }
+
         /* 内容を変換せずに書く。内容の改行の後には行頭プレフィックスが付く（4.11、5.11） */
         literal = amark_node_get_literal(node);
         return amark_md_writer_raw(&ctx->writer, literal.data, literal.len);
 
     case AMARK_NODE_EMPHASIS:
     case AMARK_NODE_STRONG:
-        /* 区切り文字の計画（4.7、6.1〜6.6） */
+        /* 区切り文字の事前計画に従った出力（4.7、6.1〜6.7） */
         if (ctx->walk->event == AMARK_NODE_ITER_ENTER)
         {
             return amark_md_plan_open(ctx);

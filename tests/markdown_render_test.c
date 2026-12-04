@@ -848,9 +848,10 @@ NAOS_TEST(render_nested_frames_release_memory)
 
 /*
  * 描画中に倍々に伸長しうる領域の数: 出力先、フレームの配列、プレフィックスの連結、プレフィックスの段の配列、
- * 折り返しの一時領域。確保済みの出力先では出力先を除く 4 つ
+ * 折り返しの一時領域、強調の事前計画の配列と、その計画と模擬のトークンの配列（6.7）。確保済みの出力先では
+ * 出力先を除く 6 つ
  */
-#define TEST_GROWABLE_AREAS 5u
+#define TEST_GROWABLE_AREAS 7u
 
 /* 失敗注入でフックを登録する種別と、各フックが ENTER で書く目印 */
 static const amark_node_type_t test_marker_types[TEST_MARKER_HOOKS] = {
@@ -1290,7 +1291,8 @@ typedef struct test_render_cost
  * 全体を収める容量を確保済みの出力先へ描画し、単発の描画（フックなし）でも描画する。どの出力も expected と
  * 一致することと、確保の上限を確かめる:
  * - 描画中に伸長しうる領域は TEST_GROWABLE_AREAS 個で、どれも容量を倍々に伸長する（出力先は amark/buffer.h の
- *   契約、フレームとプレフィックスの段の配列は 2 倍、プレフィックスの連結と一時領域は foundation のバッファ）。
+ *   契約、フレーム・プレフィックスの段・強調の計画とトークンの配列は 2 倍、プレフィックスの連結と一時領域は
+ *   foundation のバッファ）。
  *   これらの入力では各領域の最終の大きさ（要素数）は出力長 len 以下なので、各領域の確保は
  *   floor(log2(len)) + 2 回以下
  * - 空の出力先: 確保は TEST_GROWABLE_AREAS * (floor(log2(len)) + 2) 回以下。生存ブロックの増分は出力先の
@@ -1424,30 +1426,24 @@ static void test_build_deep_lists(test_linear_case_t *input, size_t depth)
 }
 
 /*
- * 段落の中の深さ depth の emphasis の最も深い所に text "x"。区切り文字は外側から '*' と '_' を交互に使い、
- * 出力は開きの depth 文字、"x"、その逆順の閉じの depth 文字、"\n"
+ * 段落の中の深さ depth（3 で割って 1 余る数）の emphasis の最も深い所に text "x"。間に文字のない 4 段以上の入れ子の
+ * 強調は区切りでは表現できない（隣接する区切りは記号を交互にするが、3 段目の開きが両用になり 1 段目と対になる）ため、
+ * 区切りの並びの模擬で一致しない強調を生 HTML にする（6.7）。出力は外側の depth - 1 段の `<em>`、"*x*"、
+ * depth - 1 段の `</em>`、"\n" で、長さは 9 * depth - 5
  */
 static void test_build_deep_emphasis(test_linear_case_t *input, size_t depth)
 {
     amark_node_t *doc = test_linear_begin(input);
     amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
-    size_t i;
 
+    NAOS_REQUIRE_INT_EQ(1, (int)(depth % 3u));
     NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
     NAOS_REQUIRE_NOT_NULL(
         test_tree_add(test_add_chain(paragraph, AMARK_NODE_EMPHASIS, depth), test_tree_literal(AMARK_NODE_TEXT, "x")));
 
-    for (i = 0; i < depth; ++i)
-    {
-        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, ((i % 2u) == 0) ? '*' : '_'));
-    }
-
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, 'x'));
-    for (i = depth; i > 0; --i)
-    {
-        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, (((i - 1u) % 2u) == 0) ? '*' : '_'));
-    }
-
+    test_append_repeat(&input->expected, "<em>", depth - 1u);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&input->expected, "*x*"));
+    test_append_repeat(&input->expected, "</em>", depth - 1u);
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&input->expected, '\n'));
 }
 
@@ -1591,10 +1587,13 @@ NAOS_TEST(render_deep_lists_is_linear)
     test_check_linear(test_build_deep_lists, TEST_LINEAR_N, 4u, 5u, 2u, 2u);
 }
 
-/* 深い emphasis（n = 1 万、10n = 10 万段）: 訪問は 2n + 5 回、出力長は 2n + 2（13.1、13.2） */
+/*
+ * 深い emphasis（n = 1 万、10n = 10 万段）: 訪問は 2n + 5 回、出力長は 9n - 5（13.1、13.2）。スコープの事前計画は
+ * 区切りの計画・模擬・生 HTML への切り替えを含めて線形
+ */
 NAOS_TEST(render_deep_emphasis_is_linear)
 {
-    test_check_linear(test_build_deep_emphasis, TEST_LINEAR_N, 2u, 5u, 2u, 2u);
+    test_check_linear(test_build_deep_emphasis, TEST_LINEAR_N, 2u, 5u, 9u, (size_t)-5);
 }
 
 /*

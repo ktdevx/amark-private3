@@ -162,14 +162,13 @@ static amark_error_t begin_write(amark_md_writer_t *w)
 /*
  * 折り返し: 桁が幅を超え、現在の行に折り返し候補があれば、候補の空白の後ろを scratch へ移し、候補の
  * 位置まで切り詰めて行末処理、プレフィックス、scratch の内容の順に書き直す（空白は消える）。移した内容を指す
- * last_text_char と delim_end は移した先へ動かす。候補の後ろに候補はないため、各バイトは高々 1 回だけ移される
+ * last_text_char は移した先へ動かす。候補の後ろに候補はないため、各バイトは高々 1 回だけ移される
  */
 static amark_error_t wrap(amark_md_writer_t *w)
 {
     amark_error_t err;
     size_t tail_start;
     size_t text_offset;
-    size_t delim_offset;
 
     if ((w->wrap_width == 0) || (w->break_at == SIZE_MAX) || (w->column <= w->wrap_width))
     {
@@ -193,12 +192,6 @@ static amark_error_t wrap(amark_md_writer_t *w)
     if ((w->last_text_char != SIZE_MAX) && (w->last_text_char >= tail_start))
     {
         text_offset = w->last_text_char - tail_start;
-    }
-
-    delim_offset = SIZE_MAX;
-    if ((w->delim_end != SIZE_MAX) && (w->delim_end >= tail_start))
-    {
-        delim_offset = w->delim_end - tail_start;
     }
 
     (void)amark_buffer_truncate(w->out, w->break_at);
@@ -234,11 +227,6 @@ static amark_error_t wrap(amark_md_writer_t *w)
         w->last_text_char = tail_start + text_offset;
     }
 
-    if (delim_offset != SIZE_MAX)
-    {
-        w->delim_end = tail_start + delim_offset;
-    }
-
     return AMARK_OK;
 }
 
@@ -247,6 +235,7 @@ static amark_error_t put(amark_md_writer_t *w, const char *data, size_t len, boo
 {
     amark_error_t err;
     size_t last;
+    bool after;
 
     if (len == 0)
     {
@@ -263,6 +252,9 @@ static amark_error_t put(amark_md_writer_t *w, const char *data, size_t len, boo
     {
         return err;
     }
+
+    /* 直前の出力が組み込みの text の前置しない `_` で終わるか（保留の区切りを書き出した後で判定する） */
+    after = (w->last_text_char != SIZE_MAX) && w->last_text_underscore;
 
     err = amark_buffer_append(w->out, data, len);
     if (err != AMARK_OK)
@@ -287,6 +279,13 @@ static amark_error_t put(amark_md_writer_t *w, const char *data, size_t len, boo
         }
 
         w->last_text_char = w->out->len - len + last;
+
+        /*
+         * 組み込みの text は `\` を必ず前置するため、1 回の書き込みの中の `_` は、前置の 2 バイトの組（`\_`）の
+         * 後ろでなければ前置せずに書いた `_`
+         */
+        w->after_underscore = (last > 0) ? (data[last - 1] == '_') : after;
+        w->last_text_underscore = (data[last] == '_') && ((last == 0) || (data[last - 1] != '\\'));
     }
 
     if (!check_wrap)
@@ -315,9 +314,10 @@ void amark_md_writer_init(amark_md_writer_t *w, amark_buffer_t *out, size_t wrap
     w->wrap_width = wrap_width;
     w->break_at = SIZE_MAX;
     w->last_text_char = SIZE_MAX;
+    w->last_text_underscore = false;
+    w->after_underscore = false;
     w->entity_next_text_char = false;
     amark_buffer_init(&w->scratch);
-    w->delim_end = SIZE_MAX;
 }
 
 void amark_md_writer_deinit(amark_md_writer_t *w)
@@ -664,6 +664,8 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w)
     size_t consumed;
     size_t removed;
     size_t pos = w->last_text_char;
+    bool underscore;
+    amark_error_t err;
 
     if ((pos == SIZE_MAX) || (pos < w->start) || (pos >= w->out->len))
     {
@@ -678,7 +680,14 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w)
         cp = 0xFFFDu;
     }
 
-    removed = count_columns(rest.data, rest.len);
+    /* 直前の前置しない単語内の `_` は、参照（句読点）の前で区切りとして働かないよう一緒に書き直す */
+    underscore = w->after_underscore && (pos > w->start) && (w->out->data[pos - 1] == '_');
+    if (underscore)
+    {
+        --pos;
+    }
+
+    removed = count_columns(w->out->data + pos, w->out->len - pos);
     w->column = (w->column > removed) ? (w->column - removed) : 0;
     (void)amark_buffer_truncate(w->out, pos);
     w->marker_tail = pos;
@@ -688,6 +697,15 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w)
     if ((w->break_at != SIZE_MAX) && (w->break_at >= pos))
     {
         w->break_at = SIZE_MAX;
+    }
+
+    if (underscore)
+    {
+        err = put(w, "\\_", 2, false, true);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
     }
 
     return amark_md_writer_entity(w, cp);

@@ -192,15 +192,17 @@ static void scan_heading(const amark_markdown_context_t *ctx, const amark_node_t
  * で前の兄弟が paragraph なら常に ATX。そうでなく、レベルが 1・2 で、改行以外の内容があり、内容が改行を含むか、
  * 設定が Setext で最初の出力が改行を含まない HTML inline でない（行頭の HTML が HTML block の開始になる）なら
  * Setext。それ以外は ATX（改行だけの内容の見出しは ATX で、soft break は `&#10;`、末尾の line break は書かない。
- * 近似規則、9.6）
+ * 近似規則、9.6）。内容が改行を含まず設定だけで Setext を選んだら *by_option を真にする（強調の区切りを数えずに
+ * 最初の出力が生 HTML の強調なら ATX に替える。render_heading）
  */
-static char heading_underline(const amark_markdown_context_t *ctx, const amark_node_t *heading)
+static char heading_underline(const amark_markdown_context_t *ctx, const amark_node_t *heading, bool *by_option)
 {
     int level = amark_node_get_heading_level(heading);
     bool has_break;
     bool has_content;
     bool html_first;
 
+    *by_option = false;
     if ((level > 2) || follows_paragraph_tightly(heading))
     {
         return 0;
@@ -210,10 +212,72 @@ static char heading_underline(const amark_markdown_context_t *ctx, const amark_n
     if (has_content &&
         (has_break || ((ctx->renderer->opts.heading_style == AMARK_MARKDOWN_HEADING_SETEXT) && !html_first)))
     {
+        *by_option = !has_break;
         return (level == 1) ? '=' : '-';
     }
 
     return 0;
+}
+
+/*
+ * 見出しの最初の出力が生 HTML の強調の開きタグか。見出しのフレームに積んだ強調の計画（文書順）を引きながら、
+ * 子孫を文書順に最初の出力まで反復で調べる（再帰しない）。生 HTML の計画の強調なら真、自身の出力を持つ inline・
+ * soft break / line break なら偽。区切りを書く強調と空の強調（区切りは再パースした木の scan_heading でも出力として
+ * 数えない）とフックのない拡張インラインは子へ下りる（フックを持つ強調は計画と同じく委譲するものとして扱う）。
+ * 調べるのは最初の出力までで、計画のカーソルは戻らないため見出しの内容に比例する
+ */
+static bool first_output_raw(const amark_markdown_context_t *ctx, const amark_node_t *heading)
+{
+    const amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
+    const amark_node_t *node = amark_node_get_first_child(heading);
+    size_t cursor = frame->plan_begin;
+    size_t i;
+    amark_node_type_t type;
+
+    while (node != NULL)
+    {
+        type = amark_node_get_type(node);
+        if ((type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG))
+        {
+            /* フックを持つ強調も、計画と同じく開き・閉じを組み込みに委譲するものとして扱う */
+            i = cursor;
+            while ((i < ctx->emphasis_plan_count) && (ctx->emphasis_plan[i].node != node))
+            {
+                ++i;
+            }
+
+            if (i == ctx->emphasis_plan_count)
+            {
+                return false;
+            }
+
+            if (ctx->emphasis_plan[i].raw)
+            {
+                return true;
+            }
+
+            cursor = i + 1;
+        }
+        else if ((type == AMARK_NODE_SOFT_BREAK) || (type == AMARK_NODE_LINE_BREAK) || inline_writes_itself(ctx, node))
+        {
+            return false;
+        }
+
+        if (amark_node_get_first_child(node) != NULL)
+        {
+            node = amark_node_get_first_child(node);
+            continue;
+        }
+
+        while ((node != heading) && (amark_node_get_next(node) == NULL))
+        {
+            node = amark_node_get_parent(node);
+        }
+
+        node = (node == heading) ? NULL : amark_node_get_next(node);
+    }
+
+    return false;
 }
 
 /* c を count 個、内容として書く */
@@ -239,11 +303,19 @@ static amark_error_t write_repeated(amark_md_writer_t *w, char c, size_t count)
     return AMARK_OK;
 }
 
-/* 見出し（ENTER / EXIT）。形式は ENTER で選び、見出しのフレームの mark に下線の文字（ATX は 0）を記録する */
+/*
+ * 見出し（ENTER / EXIT）。形式は ENTER で選び、見出しのフレームの mark に下線の文字（ATX は 0）を記録する。
+ * 設定だけで Setext を選んだ見出しは、Setext の状態で強調を仮に計画し、強調の区切りを数えずに最初の出力が生 HTML
+ * の強調の開きタグなら ATX に替える（再パースではそのタグが HTML inline になり、最初の出力が HTML inline の
+ * 見出しとして ATX を選ぶため。9.3）。仮の計画はここで下ろし、訪問関数が選んだ形式の状態で計画し直す（見出しごとに最大
+ * 2 回で線形）
+ */
 static amark_error_t render_heading(amark_markdown_context_t *ctx, bool enter)
 {
     amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     const amark_node_t *node = ctx->walk->node;
+    bool by_option;
+    bool raw_first;
     int level;
     amark_error_t err;
 
@@ -261,7 +333,23 @@ static amark_error_t render_heading(amark_markdown_context_t *ctx, bool enter)
     }
 
     amark_md_block_separate(ctx);
-    frame->mark = heading_underline(ctx, node);
+    frame->mark = heading_underline(ctx, node, &by_option);
+    if ((frame->mark != 0) && by_option)
+    {
+        err = amark_md_emphasis_prepare(ctx);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        raw_first = first_output_raw(ctx, node);
+        ctx->emphasis_plan_count = frame->plan_begin;
+        if (raw_first)
+        {
+            frame->mark = 0;
+        }
+    }
+
     if (frame->mark != 0)
     {
         return AMARK_OK;

@@ -1378,6 +1378,75 @@ NAOS_TEST(enter_only_delegate_emphasis_count_is_confined)
     amark_node_destroy(doc);
 }
 
+/* 強調のフック: user_data のノードは子を省略して委譲し、他の強調はそのまま委譲する */
+static amark_error_t test_skip_emphasis_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                             amark_node_iter_event_t event, void *user_data)
+{
+    if ((node == (const amark_node_t *)user_data) && (event == AMARK_NODE_ITER_ENTER))
+    {
+        amark_markdown_context_skip_children(ctx);
+    }
+
+    return amark_markdown_context_render_default(ctx);
+}
+
+/*
+ * 強調の事前計画はスコープの ENTER で作り、描画は文書順のカーソルで引く: フックが子を省略して飛ばした強調の要素は
+ * 読み飛ばし、後の強調は自分の計画で書く。フックを持つ拡張インラインの中の強調は、委譲されたとき優先記号で書く
+ * （フックの出力は検証の対象外、11.10）。委譲するだけのフックは強調の出力を変えない（6.7、11.4）
+ */
+NAOS_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *skipped = test_child(paragraph, AMARK_NODE_EMPHASIS);
+    amark_node_t *node = NULL;
+    test_probe_t span_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+
+    /* em[strong["x"]] "a" strong["b"] "c" span[em["d"]] "e" */
+    test_text(test_child(skipped, AMARK_NODE_STRONG), "x");
+    test_text(paragraph, "a");
+    test_text(test_child(paragraph, AMARK_NODE_STRONG), "b");
+    test_text(paragraph, "c");
+    node = test_kind_child(paragraph, span);
+    test_text(test_child(node, AMARK_NODE_EMPHASIS), "d");
+    test_text(paragraph, "e");
+
+    /* フックなし: すべて計画どおり */
+    test_check_render(renderer, doc, "*__x__*&#97;**b**c*d*e\n");
+
+    /* 委譲するだけの強調のフックは出力を変えない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_EMPHASIS),
+                                                                   test_skip_emphasis_hook, NULL));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_STRONG),
+                                                                   test_skip_emphasis_hook, NULL));
+    test_check_render(renderer, doc, "*__x__*&#97;**b**c*d*e\n");
+
+    /* 子を省略した強調の中の strong の要素は読み飛ばし、後の strong は自分の計画で書く */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_EMPHASIS),
+                                                                   test_skip_emphasis_hook, skipped));
+    test_check_render(renderer, doc, "**&#97;**b**c*d*e\n");
+
+    /* フックを持つ拡張インラインの中の強調は、委譲されると優先記号で書く */
+    test_probe_init(&span_probe);
+    span_probe.delegate = true;
+    span_probe.enter_text = "<";
+    span_probe.exit_text = ">";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &span_probe));
+    test_check_render(renderer, doc, "**&#97;**b**c<*d*>e\n");
+    NAOS_CHECK_UINT_EQ(1, span_probe.enter_count);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_hook,
     NAOS_SET_TEARDOWN(restore_default),
@@ -1401,7 +1470,8 @@ NAOS_SUITE(markdown_hook,
     NAOS_ADD_TEST(hook_output_adjacent_to_emphasis),
     NAOS_ADD_TEST(enter_only_delegate_heading_state_is_confined),
     NAOS_ADD_TEST(enter_only_delegate_paragraph_wrap_is_confined),
-    NAOS_ADD_TEST(enter_only_delegate_emphasis_count_is_confined)
+    NAOS_ADD_TEST(enter_only_delegate_emphasis_count_is_confined),
+    NAOS_ADD_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
 )
 
 NAOS_MAIN(

@@ -108,6 +108,14 @@ static amark_error_t out_escaped(const md_out_t *out, char c)
 #define MD_TEXT_ENTITY 2
 #define MD_TEXT_BREAK 3
 
+/*
+ * text_action の flags に加える text の前の出力の判定（公開の flags と重ならない。amark_md_escape_text が Writer の
+ * 状態から求める）: 直前に組み込みの text が書いた文字が ASCII 英数字か（先頭の `_` は単語内）、空白・タブでないか
+ * （先頭の空白は折り返し候補）
+ */
+#define MD_AFTER_ALNUM 0x100u
+#define MD_AFTER_WORD 0x200u
+
 static int text_action(const amark_markdown_context_t *ctx, const char *data, size_t len, size_t i, unsigned flags,
                        bool at_start, bool after_digits)
 {
@@ -129,9 +137,18 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
             return MD_TEXT_ENTITY;
         }
 
-        /* 折り返し候補: 前後の文字が空白でない単一の空白で、直後が行頭で意味を持つ文字・数字でない（8.4） */
-        if (ctx->wrap_enabled && (c == ' ') && (i > 0) && !last && !is_blank((unsigned char)data[i - 1]))
+        /*
+         * 折り返し候補: 前後の文字が空白でない単一の空白で、直後が行頭で意味を持つ文字・数字でない（8.4）。text の
+         * 端では前後の出力の判定（MD_AFTER_WORD、AMARK_MD_ESCAPE_BEFORE_WORD）を使う
+         */
+        if (ctx->wrap_enabled && (c == ' ') &&
+            ((i > 0) ? !is_blank((unsigned char)data[i - 1]) : ((flags & MD_AFTER_WORD) != 0)))
         {
+            if (last)
+            {
+                return ((flags & AMARK_MD_ESCAPE_BEFORE_WORD) != 0) ? MD_TEXT_BREAK : MD_TEXT_PLAIN;
+            }
+
             next = (unsigned char)data[i + 1];
             if (!is_blank(next) && !is_digit(next) && (strchr("-+=#>~", (int)next) == NULL))
             {
@@ -150,7 +167,9 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
         return MD_TEXT_ESCAPE;
 
     case '_':
-        if ((i > 0) && !last && is_alnum((unsigned char)data[i - 1]) && is_alnum((unsigned char)data[i + 1]))
+        /* 単語内（前後が ASCII 英数字）ならそのまま。text の端では前後の出力の判定を使う */
+        if (((i > 0) ? is_alnum((unsigned char)data[i - 1]) : ((flags & MD_AFTER_ALNUM) != 0)) &&
+            (last ? ((flags & AMARK_MD_ESCAPE_BEFORE_ALNUM) != 0) : is_alnum((unsigned char)data[i + 1])))
         {
             return MD_TEXT_PLAIN;
         }
@@ -198,19 +217,47 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
     }
 }
 
-bool amark_md_escape_first_plain(const amark_markdown_context_t *ctx, amark_slice_t text)
+void amark_md_escape_text_edges(const amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags, bool at_start,
+                                amark_md_gap_t *gap)
 {
-    /*
-     * 区切りの直後は行の内容の先頭でも数字の並びの直後でもない。text の後の判定（flags）は 1 文字の text の空白・
-     * `&`・`!` にだけ効く。`&` と `!` は句読点のまま変わらず、行末の直前の空白は参照（句読点）になるが空白と
-     * 分類すると計画は内側の置換を選び同じ参照を書くため、0 で判定する
-     */
+    uint32_t cp;
+    size_t consumed;
+    size_t last;
+    int action;
+
+    gap->empty = false;
+    gap->single = false;
+    gap->first_ok = false;
+    gap->last_ok = false;
+    gap->first = AMARK_MD_CLASS_PUNCT;
+    gap->last = AMARK_MD_CLASS_PUNCT;
     if ((text.len == 0) || (text.data == NULL))
     {
-        return false;
+        gap->empty = true;
+        return;
     }
 
-    return text_action(ctx, text.data, text.len, 0, 0u, false, false) == MD_TEXT_PLAIN;
+    /* 最初の文字: そのまま書くならその分類（不正な UTF-8 は U+FFFD としてその他）、前置・参照なら句読点 */
+    (void)amark_utf8_decode(text, &cp, &consumed);
+    gap->single = consumed == text.len;
+    if (text_action(ctx, text.data, text.len, 0, flags, at_start, false) == MD_TEXT_PLAIN)
+    {
+        gap->first = amark_md_classify(cp);
+        gap->first_ok = gap->first != AMARK_MD_CLASS_PUNCT;
+    }
+
+    /*
+     * 最後の文字: 折り返し候補の空白もそのまま書く文字と同じ。直前にそのまま書く単語内の `_` があっても置き換え
+     * られる（Writer が置き換えるときにその `_` を前置する）
+     */
+    (void)amark_utf8_decode_previous(text, text.len, &cp, &consumed);
+    last = text.len - consumed;
+    action = text_action(ctx, text.data, text.len, last, flags, at_start && (last == 0), false);
+    if ((action == MD_TEXT_PLAIN) || (action == MD_TEXT_BREAK))
+    {
+        gap->last = amark_md_classify(cp);
+        gap->last_ok = gap->last != AMARK_MD_CLASS_PUNCT;
+    }
 }
 
 amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags)
@@ -225,6 +272,7 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
     bool at_start;
     bool after_digits;
     bool escape_underscore = false;
+    unsigned char c;
     int action;
 
     if (text.len == 0)
@@ -246,6 +294,18 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
      */
     at_start = (w->pending > 0) || (w->begin_content && (w->line != AMARK_MD_LINE_CONTENT));
     after_digits = (w->pending == 0) && w->begin_content && (w->line == AMARK_MD_LINE_CONTENT);
+
+    /*
+     * 直前に組み込みの text が書いた文字（同じ行の出力の末尾）。text の端の `_` と空白の判定を、隣接する text が
+     * つながった木と同じにする
+     */
+    flags &= ~(MD_AFTER_ALNUM | MD_AFTER_WORD);
+    if ((w->pending == 0) && (w->last_text_char != SIZE_MAX))
+    {
+        c = (unsigned char)w->out->data[w->last_text_char];
+        flags |= is_alnum(c) ? MD_AFTER_ALNUM : 0u;
+        flags |= is_blank(c) ? 0u : MD_AFTER_WORD;
+    }
 
     /* 強調の計画が求めた場合は最初の文字を表に関係なく数値文字参照で書く */
     if (w->entity_next_text_char)

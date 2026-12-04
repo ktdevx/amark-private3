@@ -229,6 +229,10 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
     frame->node = node;
     frame->prefix_depth = ctx->writer.prefix_depth;
     frame->scope = ctx->frame_count;
+    frame->plan_begin = ctx->emphasis_plan_count;
+    frame->plan_cursor = ctx->emphasis_plan_count;
+    frame->plan_index = SIZE_MAX;
+    frame->emphasis_flat = false;
     frame->last_child = NULL;
     frame->saved_atx_heading = ctx->in_atx_heading;
     frame->saved_wrap = ctx->wrap_enabled;
@@ -241,6 +245,12 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
         {
             frame->scope = ctx->frames[ctx->frame_count - 1].scope;
         }
+        else if ((type == AMARK_NODE_LINK) || (type == AMARK_NODE_IMAGE))
+        {
+            /* 画像の説明の中か: 自身が image か、外側のスコープ（説明の中のリンク・画像）が説明の中 */
+            frame->in_image = (type == AMARK_NODE_IMAGE) ||
+                              ((ctx->frame_count > 0) && ctx->frames[ctx->frames[ctx->frame_count - 1].scope].in_image);
+        }
     }
 
     ++ctx->frame_count;
@@ -248,34 +258,33 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
 }
 
 /*
- * フレームを降ろす。降ろしたノードが emphasis / strong / list なら、親のフレームに「最後に終えた子」と
- * その記号を記録する（隣接する強調・リストの記号の選択に使う）。フックがリストの子を省略するなどして記号が
- * 決まっていないリストは、親のフレームの記録から記号を補ってから記録する（後続のリストが木をさかのぼらず、
- * 隣接するリストの数に比例しない）。
+ * フレームを降ろす。降ろしたノードが list なら、親のフレームに「最後に終えた子」とその記号を記録する（隣接する
+ * リストの記号の選択に使う）。フックがリストの子を省略するなどして記号が決まっていないリストは、親のフレームの
+ * 記録から記号を補ってから記録する（後続のリストが木をさかのぼらず、隣接するリストの数に比例しない）。強調の
+ * スコープのフレームなら、そのスコープで積んだ強調の計画を下ろす。
  *
- * 組み込みが ENTER で設定するノード単位の状態（ATX 見出しの中、折り返しの有効、強調のスコープの開いている数）は、
- * フックが ENTER だけを組み込みに委譲した場合も、ここで ENTER 前の値に戻す（ノードの外へ漏らさない）
+ * 組み込みが ENTER で設定するノード単位の状態（ATX 見出しの中、折り返しの有効）は、フックが ENTER だけを組み込みに
+ * 委譲した場合も、ここで ENTER 前の値に戻す（ノードの外へ漏らさない）
  */
 static void pop_frame(amark_markdown_context_t *ctx)
 {
     amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     amark_md_frame_t *parent;
-    amark_node_type_t type = amark_node_get_type(frame->node);
     char mark = frame->mark;
 
     --ctx->frame_count;
 
     ctx->in_atx_heading = frame->saved_atx_heading;
     ctx->wrap_enabled = frame->saved_wrap;
-    if (frame->emphasis_counted)
+    if (frame->scope == ctx->frame_count)
     {
-        amark_md_uncount_emphasis(ctx, frame);
+        ctx->emphasis_plan_count = frame->plan_begin;
     }
 
-    if ((type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG) || (type == AMARK_NODE_LIST))
+    if (amark_node_get_type(frame->node) == AMARK_NODE_LIST)
     {
         parent = &ctx->frames[ctx->frame_count - 1];
-        if ((type == AMARK_NODE_LIST) && (mark == 0))
+        if (mark == 0)
         {
             mark = amark_md_list_mark(ctx, parent, frame->node);
         }
@@ -290,6 +299,7 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
 {
     amark_markdown_context_t *ctx = (amark_markdown_context_t *)c;
     bool leaf = amark_node_kind_is_leaf(amark_node_get_kind(walk->node));
+    amark_node_type_t type;
     amark_error_t err;
 
     if (!leaf && (walk->event == AMARK_NODE_ITER_ENTER))
@@ -298,6 +308,13 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
         if (err != AMARK_OK)
         {
             return err;
+        }
+
+        /* 強調はスコープの計画から自分の要素を引く（フックの有無によらず文書順） */
+        type = amark_node_get_type(walk->node);
+        if ((type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG))
+        {
+            amark_md_emphasis_bind(ctx);
         }
     }
 
@@ -315,6 +332,20 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
     if (err != AMARK_OK)
     {
         return err;
+    }
+
+    /*
+     * 強調のスコープ（block / link / image）の ENTER の後で、スコープ内の強調を前もって計画する（6.7）。ENTER の
+     * 出力が設定する状態（ATX 見出しの中など）を計画が使うため後で行う。子を省略したスコープは計画しない
+     */
+    if (!leaf && (walk->event == AMARK_NODE_ITER_ENTER) && !walk->skip_children &&
+        (ctx->frames[ctx->frame_count - 1].scope == (ctx->frame_count - 1)))
+    {
+        err = amark_md_emphasis_prepare(ctx);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
     }
 
     if (leaf || (walk->event == AMARK_NODE_ITER_EXIT))
@@ -353,11 +384,22 @@ static amark_error_t markdown_renderer_run(const amark_markdown_renderer_t *rend
     ctx.node_prefix_depth = 0;
     ctx.in_atx_heading = false;
     ctx.wrap_enabled = false;
-    memset(&ctx.last_delim, 0, sizeof(ctx.last_delim));
     ctx.break_run_next = NULL;
     ctx.break_run_trailing = false;
+    ctx.emphasis_plan = NULL;
+    ctx.emphasis_plan_count = 0;
+    ctx.emphasis_plan_cap = 0;
+    ctx.emphasis_tokens = NULL;
+    ctx.emphasis_token_cap = 0;
+    ctx.emphasis_plan_limit = SIZE_MAX;
 
+    /* 起点の外側の番兵は起点を内容とする強調のスコープ（起点が強調・インラインのとき） */
     err = push_frame(&ctx, NULL);
+    if (err == AMARK_OK)
+    {
+        err = amark_md_emphasis_prepare(&ctx);
+    }
+
     if (err == AMARK_OK)
     {
         err = amark_node_walk_run(&walk, root, &renderer->hooks, markdown_renderer_visit, &ctx);
@@ -369,6 +411,8 @@ static amark_error_t markdown_renderer_run(const amark_markdown_renderer_t *rend
     }
 
     amark_free(ctx.frames);
+    amark_free(ctx.emphasis_plan);
+    amark_free(ctx.emphasis_tokens);
     amark_md_writer_deinit(&ctx.writer);
 
     if (err != AMARK_OK)
