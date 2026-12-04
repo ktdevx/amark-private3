@@ -408,7 +408,7 @@ static bool replace_keeps_previous(const amark_markdown_context_t *ctx, size_t p
         return true;
     }
 
-    if (d->end == pos)
+    if (w->delim_end == pos)
     {
         if (!d->open)
         {
@@ -554,7 +554,7 @@ static amark_error_t write_delimiters(amark_markdown_context_t *ctx, char c, siz
         return err;
     }
 
-    ctx->last_delim.end = w->out->len;
+    w->delim_end = w->out->len;
     ctx->last_delim.symbol = c;
     ctx->last_delim.open = open;
     ctx->last_delim.free = free_open;

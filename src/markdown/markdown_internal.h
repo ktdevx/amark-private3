@@ -88,16 +88,16 @@ typedef struct amark_md_writer
     size_t last_text_char; /* 組み込みの text が書いた最後の文字の位置（出力の末尾でなければ SIZE_MAX） */
     bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
+    size_t delim_end; /* 強調の計画が最後に書いた区切りの並びの直後の位置（なければ SIZE_MAX。折り返しで移す） */
 } amark_md_writer_t;
 
 /*
- * 最後に書いた強調の区切りの並び（外側の置換がその直後の文字を書き換えるときの再確認に使う）。end はその並びの
- * 直後の出力の位置（なければ SIZE_MAX）、before は並びを書いたときの直前の文字の分類（置換後）、free は開きの
- * とき同じ記号・同じ長さの開いている祖先がなかったか
+ * 最後に書いた強調の区切りの並び（外側の置換がその直後の文字を書き換えるときの再確認に使う）。並びの直後の出力の
+ * 位置は Writer の delim_end（折り返しで内容を移すと一緒に動く）、before は並びを書いたときの直前の文字の分類
+ * （置換後）、free は開きのとき同じ記号・同じ長さの開いている祖先がなかったか
  */
 typedef struct amark_md_last_delim
 {
-    size_t end;
     char symbol;
     bool open;
     bool free;

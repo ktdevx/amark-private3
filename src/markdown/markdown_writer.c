@@ -161,14 +161,15 @@ static amark_error_t begin_write(amark_md_writer_t *w)
 
 /*
  * 折り返し: 桁が幅を超え、現在の行に折り返し候補があれば、候補の空白の後ろを scratch へ移し、候補の
- * 位置まで切り詰めて行末処理、プレフィックス、scratch の内容の順に書き直す（空白は消える）。候補の後ろに
- * 候補はないため、各バイトは高々 1 回だけ移される
+ * 位置まで切り詰めて行末処理、プレフィックス、scratch の内容の順に書き直す（空白は消える）。移した内容を指す
+ * last_text_char と delim_end は移した先へ動かす。候補の後ろに候補はないため、各バイトは高々 1 回だけ移される
  */
 static amark_error_t wrap(amark_md_writer_t *w)
 {
     amark_error_t err;
     size_t tail_start;
     size_t text_offset;
+    size_t delim_offset;
 
     if ((w->wrap_width == 0) || (w->break_at == SIZE_MAX) || (w->column <= w->wrap_width))
     {
@@ -192,6 +193,12 @@ static amark_error_t wrap(amark_md_writer_t *w)
     if ((w->last_text_char != SIZE_MAX) && (w->last_text_char >= tail_start))
     {
         text_offset = w->last_text_char - tail_start;
+    }
+
+    delim_offset = SIZE_MAX;
+    if ((w->delim_end != SIZE_MAX) && (w->delim_end >= tail_start))
+    {
+        delim_offset = w->delim_end - tail_start;
     }
 
     (void)amark_buffer_truncate(w->out, w->break_at);
@@ -225,6 +232,11 @@ static amark_error_t wrap(amark_md_writer_t *w)
     if (text_offset != SIZE_MAX)
     {
         w->last_text_char = tail_start + text_offset;
+    }
+
+    if (delim_offset != SIZE_MAX)
+    {
+        w->delim_end = tail_start + delim_offset;
     }
 
     return AMARK_OK;
@@ -305,6 +317,7 @@ void amark_md_writer_init(amark_md_writer_t *w, amark_buffer_t *out, size_t wrap
     w->last_text_char = SIZE_MAX;
     w->entity_next_text_char = false;
     amark_buffer_init(&w->scratch);
+    w->delim_end = SIZE_MAX;
 }
 
 void amark_md_writer_deinit(amark_md_writer_t *w)

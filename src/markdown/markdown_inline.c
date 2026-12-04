@@ -18,23 +18,23 @@
 #include <string.h>
 
 /*
- * text の後に続く出力の判定（エスケープの flags）。文書順で次に出力されうるノードを探す: 何も出力しないノード
- * （空の text・code・HTML inline、空の強調）は飛ばし、フックのない拡張インラインは自身の記法を出さないため子へ
- * 下り（子がなければ飛ばし）、兄弟が尽きたら親がフックのない拡張インラインなら 1 段上で続ける。親がブロック
- * （または起点に達した）なら行末。見つかったノードが行末処理で書く soft break / line break なら行末（`&#10;` で
- * 書くものは行末でない）、link なら link が続く
+ * node の後に文書順で最初に出力されるノードを返す。何も出力しないノード（空の text・code・HTML inline、空の強調）は
+ * 飛ばし、フックのない拡張インラインは自身の記法を出さないため子へ下り（子がなければ飛ばし）、兄弟が尽きたら親が
+ * フックのない拡張インラインなら 1 段上で続ける。見つからなければ NULL を返し、*block_end に、親がブロック（または
+ * 起点に達した）で後が行末かを書く（偽なら link・強調などの閉じの記法が続く）
  */
-static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
+static const amark_node_t *next_output(const amark_markdown_context_t *ctx, const amark_node_t *node, bool *block_end)
 {
     const amark_node_t *next;
     const amark_node_t *parent;
-    amark_node_type_t type;
 
+    *block_end = false;
     for (;;)
     {
         if (node == ctx->root)
         {
-            return AMARK_MD_ESCAPE_LINE_END;
+            *block_end = true;
+            return NULL;
         }
 
         next = amark_node_get_next(node);
@@ -44,12 +44,13 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
             if ((parent == NULL) ||
                 (amark_node_kind_get_category(amark_node_get_kind(parent)) == AMARK_NODE_CATEGORY_BLOCK))
             {
-                return AMARK_MD_ESCAPE_LINE_END;
+                *block_end = true;
+                return NULL;
             }
 
             if (!amark_md_transparent_inline(ctx, parent))
             {
-                return 0u;
+                return NULL;
             }
 
             node = parent;
@@ -69,20 +70,136 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
             continue;
         }
 
-        type = amark_node_get_type(next);
-        if (type == AMARK_NODE_SOFT_BREAK)
+        return next;
+    }
+}
+
+/*
+ * text の後に続く出力の判定（エスケープの flags）。次に出力されるノード（next_output）がなく親がブロック（または
+ * 起点に達した）なら行末。見つかったノードが行末処理で書く soft break / line break なら行末（`&#10;` で書くものは
+ * 行末でない）、link なら link が続く
+ */
+static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *next;
+    amark_node_type_t type;
+    bool block_end;
+
+    next = next_output(ctx, node, &block_end);
+    if (next == NULL)
+    {
+        return block_end ? AMARK_MD_ESCAPE_LINE_END : 0u;
+    }
+
+    type = amark_node_get_type(next);
+    if (type == AMARK_NODE_SOFT_BREAK)
+    {
+        return amark_md_softbreak_entity(ctx, next) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+    }
+
+    if (type == AMARK_NODE_LINE_BREAK)
+    {
+        /* 末尾で書かない line break の前も行末 */
+        return (amark_md_line_break_form(ctx, next) == AMARK_MD_LINE_BREAK_FORM_ENTITY) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+    }
+
+    return (type == AMARK_NODE_LINK) ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
+}
+
+/*
+ * soft break の前に出力されるのが、空白・タブで終わる text か。その text は後が行末として最後の空白を参照で書くため、
+ * soft break を空白にすると再パースで空白が生の文字になり、再描画の出力が変わる（9.3）。何も出力しないノードは飛ばし、
+ * フックのない拡張インラインは最後の子へ下り、兄弟が尽きたら親がフックのない拡張インラインなら 1 段上で続ける
+ */
+static bool previous_text_ends_blank(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *prev;
+    const amark_node_t *parent;
+    amark_slice_t literal;
+    unsigned char c;
+
+    for (;;)
+    {
+        if (node == ctx->root)
         {
-            return amark_md_softbreak_entity(ctx, next) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+            return false;
         }
 
-        if (type == AMARK_NODE_LINE_BREAK)
+        prev = amark_node_get_previous(node);
+        if (prev == NULL)
         {
-            /* 末尾で書かない line break の前も行末 */
-            return (amark_md_line_break_form(ctx, next) == AMARK_MD_LINE_BREAK_FORM_ENTITY) ? 0u
-                                                                                            : AMARK_MD_ESCAPE_LINE_END;
+            parent = amark_node_get_parent(node);
+            if ((parent == NULL) || !amark_md_transparent_inline(ctx, parent))
+            {
+                return false;
+            }
+
+            node = parent;
+            continue;
         }
 
-        return (type == AMARK_NODE_LINK) ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
+        while (amark_md_transparent_inline(ctx, prev) && (amark_node_get_last_child(prev) != NULL))
+        {
+            prev = amark_node_get_last_child(prev);
+        }
+
+        if (amark_md_transparent_inline(ctx, prev) || amark_md_outputs_nothing(ctx, prev))
+        {
+            node = prev;
+            continue;
+        }
+
+        if ((amark_node_get_type(prev) != AMARK_NODE_TEXT) ||
+            (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(prev)) != NULL))
+        {
+            return false;
+        }
+
+        literal = amark_node_get_literal(prev);
+        c = (unsigned char)literal.data[literal.len - 1];
+        return (c == ' ') || (c == '\t');
+    }
+}
+
+/*
+ * soft break の次の出力が行頭で安全か（8.3、8.4）: 次に出力されるノードが text で最初の文字が `- + = # > ~`・数字・
+ * 空白・タブでない（行の内容の途中で書いたエスケープのまま行頭に来ても、ブロックの構文を始めず、行頭の空白として
+ * 除かれない）、または emphasis / strong / code / オートリンクの形でない link / image。それ以外（HTML inline、
+ * オートリンク、soft break・line break、フックを持つ種別、閉じの記法、ブロックの端）は安全でない
+ */
+static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *next;
+    amark_slice_t literal;
+    amark_slice_t inner;
+    unsigned char c;
+    bool block_end;
+
+    next = next_output(ctx, node, &block_end);
+    if ((next == NULL) || (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(next)) != NULL))
+    {
+        return false;
+    }
+
+    switch (amark_node_get_type(next))
+    {
+    case AMARK_NODE_TEXT:
+        /* 何も出力しない空の text は next_output が飛ばすため、literal は 1 文字以上 */
+        literal = amark_node_get_literal(next);
+        c = (unsigned char)literal.data[0];
+        return (c != ' ') && (c != '\t') && ((c < '0') || (c > '9')) && (strchr("-+=#>~", (int)c) == NULL);
+
+    case AMARK_NODE_EMPHASIS:
+    case AMARK_NODE_STRONG:
+    case AMARK_NODE_CODE:
+    case AMARK_NODE_IMAGE:
+        return true;
+
+    case AMARK_NODE_LINK:
+        return !amark_md_autolink_form(next, ctx->renderer->opts.use_autolinks, &inner);
+
+    default:
+        return false;
     }
 }
 
@@ -287,11 +404,17 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
         /*
          * ATX 見出しの中では行を分けられず、空行を生む位置（前後が段落・見出しの内容の端、soft break、line break）
          * では段落が分かれ、強調の区切りの直内側では区切りが行頭・行末に接して開き・閉じにならないため数値文字
-         * 参照にする（9.6）。それ以外は行末処理（4.2）
+         * 参照にする（9.6）。それ以外は行末処理（4.2）。段落の折り返しでは次の出力が行頭で安全で、前の出力が空白・
+         * タブで終わる text でなければ折り返し候補の空白にする（8.3、9.3）
          */
         if (amark_md_softbreak_entity(ctx, node))
         {
             return amark_md_writer_entity(&ctx->writer, 0x0Au);
+        }
+
+        if (ctx->wrap_enabled && next_line_start_safe(ctx, node) && !previous_text_ends_blank(ctx, node))
+        {
+            return amark_md_writer_break_space(&ctx->writer);
         }
 
         return amark_md_writer_newline(&ctx->writer);

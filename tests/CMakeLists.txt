@@ -303,3 +303,9 @@ amark_target_warnings(amark_markdown_inline_test)
 # 内容の先頭・末尾の空白、リンクの中の強調、優先記号の設定、commonmark で再パースした HTML の一致）
 naos_add_executable(amark_markdown_emphasis_test SOURCES markdown_emphasis_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_emphasis_test)
+
+# 整形オプションのテスト（各記法の選択の出力、段落の折り返し: 幅 20、行頭がブロックの構文を始めうる位置と連続する
+# 空白で折り返さないこと、プレフィックスを含む桁、長い単語、soft break の詰め直しと保持、見出し・コード・リンク先・
+# title で折り返さないこと、commonmark で再パースした HTML の一致と再描画の同一性）
+naos_add_executable(amark_markdown_options_test SOURCES markdown_options_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_options_test)
