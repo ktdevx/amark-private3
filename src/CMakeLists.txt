@@ -159,5 +159,6 @@ target_sources(amark PRIVATE
     markdown/markdown_emphasis.c
     markdown/markdown_block.c
     markdown/markdown_inline.c
+    markdown/markdown_context.c
     markdown/markdown_renderer.c
 )

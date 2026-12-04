@@ -475,6 +475,11 @@ static char list_mark(const amark_markdown_context_t *ctx, const amark_md_frame_
     return list_mark_from_tree(ctx, list);
 }
 
+char amark_md_list_mark(const amark_markdown_context_t *ctx, const amark_md_frame_t *parent, const amark_node_t *list)
+{
+    return list_mark(ctx, parent, list);
+}
+
 /* 箇条書き記号 c の line_bullets のビット */
 static unsigned bullet_bit(char c)
 {

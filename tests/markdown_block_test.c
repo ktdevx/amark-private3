@@ -896,16 +896,28 @@ NAOS_TEST(marker_only_line_is_not_thematic_break)
     test_check_parsed("- *\n  - b\n", NULL, "- *\n  - b\n");
 }
 
-/* 何も書かないフック */
-static amark_error_t test_silent_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
-                                      amark_node_iter_event_t event, void *user_data)
+/* リストの前後を空行で区切り、リストの前に HTML のコメントを書くフック（項目は組み込みが出力する） */
+static amark_error_t test_comment_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                       amark_node_iter_event_t event, void *user_data)
 {
-    (void)ctx;
+    amark_error_t err;
+
     (void)node;
-    (void)event;
     (void)user_data;
 
-    return AMARK_OK;
+    err = amark_markdown_context_ensure_blank_line(ctx);
+    if ((err != AMARK_OK) || (event != AMARK_NODE_ITER_ENTER))
+    {
+        return err;
+    }
+
+    err = amark_markdown_context_write(ctx, amark_slice_from_cstr("<!-- list -->"));
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    return amark_markdown_context_ensure_blank_line(ctx);
 }
 
 NAOS_TEST(items_of_hooked_lists)
@@ -913,16 +925,17 @@ NAOS_TEST(items_of_hooked_lists)
     amark_markdown_renderer_t *renderer = NULL;
     amark_node_t *doc = test_document(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "a"));
     amark_buffer_t out;
-    const char *expected = "1. a1) b\n2) c\n";
+    const char *expected = "<!-- list -->\n\n1. a\n\n<!-- list -->\n\n1) b\n2) c\n";
 
     /*
      * リストをフックが出力したとき、項目の記号と番号は木から求める（隣接するリストの区切り文字を含む）。
-     * リストの前の区切りはフックが担うため、何も書かないフックでは 2 つ目のリストが前の行に続く
+     * リストの前の区切りはフックが担う
      */
     test_append(doc, test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "b"), "c"));
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
-    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(
-                                      renderer, amark_node_kind_get_standard(AMARK_NODE_LIST), test_silent_hook, NULL));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(AMARK_NODE_LIST),
+                                                         test_comment_hook, NULL));
     amark_buffer_init(&out);
     NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, &out));
     NAOS_CHECK_MEM_EQ(expected, strlen(expected), out.data, out.len);

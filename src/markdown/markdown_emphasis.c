@@ -757,13 +757,26 @@ amark_error_t amark_md_plan_open(amark_markdown_context_t *ctx)
     free_open = open_counts[open_index(c, len)] == 0;
     frame->mark = c;
     ++open_counts[open_index(c, len)];
+    frame->emphasis_counted = true;
     return write_delimiters(ctx, c, len, chosen_replace, true, b2, free_open);
+}
+
+void amark_md_uncount_emphasis(amark_markdown_context_t *ctx, amark_md_frame_t *frame)
+{
+    uint32_t *open_counts = ctx->frames[frame->scope].open_emphasis;
+    size_t index = open_index(frame->mark, (amark_node_get_type(frame->node) == AMARK_NODE_STRONG) ? 2u : 1u);
+
+    if (frame->emphasis_counted && (open_counts[index] > 0))
+    {
+        --open_counts[index];
+    }
+
+    frame->emphasis_counted = false;
 }
 
 amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx)
 {
-    const amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
-    uint32_t *open_counts = ctx->frames[frame->scope].open_emphasis;
+    amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     size_t len = (amark_node_get_type(frame->node) == AMARK_NODE_STRONG) ? 2u : 1u;
     char c = frame->mark;
     unsigned replace;
@@ -796,10 +809,7 @@ amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx)
         }
     }
 
-    if (open_counts[open_index(c, len)] > 0)
-    {
-        --open_counts[open_index(c, len)];
-    }
+    amark_md_uncount_emphasis(ctx, frame);
 
     b2 = before;
     a2 = after;

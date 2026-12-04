@@ -230,6 +230,8 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
     frame->prefix_depth = ctx->writer.prefix_depth;
     frame->scope = ctx->frame_count;
     frame->last_child = NULL;
+    frame->saved_atx_heading = ctx->in_atx_heading;
+    frame->saved_wrap = ctx->wrap_enabled;
 
     if (node != NULL)
     {
@@ -247,21 +249,39 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
 
 /*
  * フレームを降ろす。降ろしたノードが emphasis / strong / list なら、親のフレームに「最後に終えた子」と
- * その記号を記録する（隣接する強調・リストの記号の選択に使う）
+ * その記号を記録する（隣接する強調・リストの記号の選択に使う）。フックがリストの子を省略するなどして記号が
+ * 決まっていないリストは、親のフレームの記録から記号を補ってから記録する（後続のリストが木をさかのぼらず、
+ * 隣接するリストの数に比例しない）。
+ *
+ * 組み込みが ENTER で設定するノード単位の状態（ATX 見出しの中、折り返しの有効、強調のスコープの開いている数）は、
+ * フックが ENTER だけを組み込みに委譲した場合も、ここで ENTER 前の値に戻す（ノードの外へ漏らさない）
  */
 static void pop_frame(amark_markdown_context_t *ctx)
 {
-    const amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
+    amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     amark_md_frame_t *parent;
     amark_node_type_t type = amark_node_get_type(frame->node);
+    char mark = frame->mark;
 
     --ctx->frame_count;
+
+    ctx->in_atx_heading = frame->saved_atx_heading;
+    ctx->wrap_enabled = frame->saved_wrap;
+    if (frame->emphasis_counted)
+    {
+        amark_md_uncount_emphasis(ctx, frame);
+    }
 
     if ((type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG) || (type == AMARK_NODE_LIST))
     {
         parent = &ctx->frames[ctx->frame_count - 1];
+        if ((type == AMARK_NODE_LIST) && (mark == 0))
+        {
+            mark = amark_md_list_mark(ctx, parent, frame->node);
+        }
+
         parent->last_child = frame->node;
-        parent->last_child_mark = frame->mark;
+        parent->last_child_mark = mark;
     }
 }
 

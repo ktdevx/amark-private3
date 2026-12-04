@@ -53,6 +53,9 @@ typedef struct amark_md_frame
     uint32_t next_number;           /* 番号付きリスト: 次の項目の番号 */
     const amark_node_t *last_child; /* 最後に終えた強調 / リストの子と、その記号 */
     char last_child_mark;
+    bool emphasis_counted; /* 強調: 開きでスコープの open_emphasis を数え、まだ閉じで戻していない */
+    bool saved_atx_heading; /* ENTER 前のコンテキストの in_atx_heading（降ろすときに戻す） */
+    bool saved_wrap;        /* ENTER 前のコンテキストの wrap_enabled（降ろすときに戻す） */
 } amark_md_frame_t;
 
 /* 現在の行の状態: 行頭（何も書いていない）、印（プレフィックス・記号）だけ、内容あり */
@@ -351,6 +354,12 @@ amark_error_t amark_md_plan_open(amark_markdown_context_t *ctx);
 amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx);
 
 /*
+ * 強調のフレーム frame が開きで数えたスコープの開いている数を 1 つ戻す（数えていなければ何もしない）。閉じと、
+ * フックが閉じを組み込みに委譲しなかった強調のフレームを降ろすときに使う
+ */
+void amark_md_uncount_emphasis(amark_markdown_context_t *ctx, amark_md_frame_t *frame);
+
+/*
  * ---- Block（markdown_block.c）----
  */
 
@@ -364,6 +373,13 @@ void amark_md_block_separate(amark_markdown_context_t *ctx);
 
 /* 現在の (ノード, イベント) の標準ブロック種別の組み込み出力 */
 amark_error_t amark_md_block_render(amark_markdown_context_t *ctx);
+
+/*
+ * リスト list の記号（箇条書き記号・番号の区切り文字）。直前の兄弟が同種のリストでなければ最初の記号、そうなら
+ * list の親のフレーム parent（なければ NULL）に記録された直前の兄弟の記号の次、記録がなければ木から求める。
+ * フックがリストの子を省略して記号が決まらなかったフレームに、降ろすときに記号を補うために使う
+ */
+char amark_md_list_mark(const amark_markdown_context_t *ctx, const amark_md_frame_t *parent, const amark_node_t *list);
 
 /*
  * ---- Inline（markdown_inline.c）----

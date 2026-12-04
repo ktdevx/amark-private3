@@ -309,3 +309,9 @@ amark_target_warnings(amark_markdown_emphasis_test)
 # title で折り返さないこと、commonmark で再パースした HTML の一致と再描画の同一性）
 naos_add_executable(amark_markdown_options_test SOURCES markdown_options_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_options_test)
+
+# フックのテスト（拡張種別への追加と呼び出しの回数、標準種別の上書き・置き換え・解除、利用者データ、子の省略の後の
+# EXIT とフレーム・プレフィックスの釣り合い、組み込みへの委譲、未登録の拡張種別の透過と区切り、フックのエラーでの
+# 中止と巻き戻し、コンテキストの各操作、プレフィックスの自動の戻しと不正な操作、パーサなしの登録）
+naos_add_executable(amark_markdown_hook_test SOURCES markdown_hook_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_hook_test)

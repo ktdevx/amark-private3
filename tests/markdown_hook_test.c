@@ -1,0 +1,1410 @@
+/*
+ * Copyright (c) 2026 The Amark Authors
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Markdown レンダラのフックのテスト。拡張種別へのフックの追加（子を取る種別は ENTER / EXIT の 2 回、葉は 1 回）、
+ * 標準種別の上書き・置き換え・解除、空の種別の拒否、利用者データの受け渡し、子の省略（省略したノードの EXIT で
+ * フックがちょうど 1 回呼ばれ、フレームとプレフィックスが釣り合うこと、フックがリストの子を省略しても後続の
+ * リストの記号が記録から決まること）、組み込みの出力への委譲（項目と強調、拡張種別は区切りだけ）、未登録の
+ * 拡張ブロック・インラインの透過と区切り、フックのエラーでの中止と出力先の巻き戻し、コンテキストの各操作
+ * （そのまま・エスケープ・リンク先・title の出力、行頭保証、空行保証、プレフィックスの追加と削除、設定の参照）、
+ * プレフィックスがノードを出ると自動で戻ること、積んでいない段の削除と改行を含むプレフィックスのエラーを確かめる。
+ * パーサを使わず、node-tree のレジストリの種別ハンドルだけでフックを結び付ける。
+ */
+#include <amark/buffer.h>
+#include <amark/error.h>
+#include <amark/markdown.h>
+#include <amark/memory.h>
+#include <amark/node.h>
+#include <amark/node_iter.h>
+#include <amark/node_kind.h>
+#include <amark/slice.h>
+
+#include <naos/naos.h>
+
+#include "support/test_allocator.h"
+#include "support/test_tree.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* フックが返す独自のエラー（中止の確認用。foundation の任意のコードでよい） */
+#define TEST_HOOK_ERROR AMARK_ERROR_OVERFLOW
+
+/*
+ * 汎用のテスト用フックの振る舞いと呼び出しの記録（フックの利用者データ）。ENTER では、要求があれば子の
+ * 省略と組み込みへの委譲をしてから enter_text を書き、enter_error を返す。EXIT では exit_text を書いて
+ * から、要求があれば組み込みへ委譲し、exit_error を返す。block なら各文字列の前後で行頭を保証する
+ */
+typedef struct test_probe
+{
+    const char *enter_text;    /* ENTER で書く文字列（NULL は書かない） */
+    const char *exit_text;     /* EXIT で書く文字列（NULL は書かない） */
+    const char *prefix;        /* ENTER で積むプレフィックス（NULL は積まない） */
+    bool block;                /* 文字列の前後で行頭を保証する */
+    bool skip;                 /* ENTER で子の省略を要求する */
+    bool skip_on_exit;         /* EXIT でも子の省略を要求する（無視される） */
+    bool delegate;             /* 組み込みの出力に委譲する */
+    amark_error_t enter_error; /* ENTER の戻り値 */
+    amark_error_t exit_error;  /* EXIT の戻り値 */
+    size_t enter_count;        /* ENTER の呼び出し回数 */
+    size_t exit_count;         /* EXIT の呼び出し回数 */
+} test_probe_t;
+
+/* 利用者データと呼び出しの引数を記録するフックの記録 */
+typedef struct test_record
+{
+    void *user_data;
+    const amark_node_t *node;
+    amark_node_iter_event_t event;
+    size_t count;
+} test_record_t;
+
+/* test_record_hook が書き込む記録 */
+static test_record_t test_last_record;
+
+NAOS_TEARDOWN(restore_default)
+{
+    test_allocator_uninstall();
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_allocator_set(NULL));
+}
+
+/* probe を既定（何も書かず、省略も委譲もせず、AMARK_OK を返す）にする */
+static void test_probe_init(test_probe_t *probe)
+{
+    memset(probe, 0, sizeof(*probe));
+    probe->enter_error = AMARK_OK;
+    probe->exit_error = AMARK_OK;
+}
+
+/* text（NULL は何もしない）をそのまま出力する。block なら前後で行頭を保証する */
+static amark_error_t test_write(amark_markdown_context_t *ctx, const char *text, bool block)
+{
+    amark_error_t error;
+
+    if (text == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    if (block)
+    {
+        error = amark_markdown_context_ensure_newline(ctx);
+        if (error != AMARK_OK)
+        {
+            return error;
+        }
+    }
+
+    error = amark_markdown_context_write(ctx, amark_slice_from_cstr(text));
+    if ((error != AMARK_OK) || !block)
+    {
+        return error;
+    }
+
+    return amark_markdown_context_ensure_newline(ctx);
+}
+
+/* 汎用のテスト用フック（user_data は test_probe_t） */
+static amark_error_t test_probe_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                     amark_node_iter_event_t event, void *user_data)
+{
+    test_probe_t *probe = (test_probe_t *)user_data;
+    amark_error_t error;
+
+    (void)node;
+
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        probe->enter_count++;
+
+        if (probe->skip)
+        {
+            amark_markdown_context_skip_children(ctx);
+        }
+
+        if (probe->delegate)
+        {
+            error = amark_markdown_context_render_default(ctx);
+            if (error != AMARK_OK)
+            {
+                return error;
+            }
+        }
+
+        if (probe->prefix != NULL)
+        {
+            error = amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr(probe->prefix));
+            if (error != AMARK_OK)
+            {
+                return error;
+            }
+        }
+
+        error = test_write(ctx, probe->enter_text, probe->block);
+        if (error != AMARK_OK)
+        {
+            return error;
+        }
+
+        return probe->enter_error;
+    }
+
+    probe->exit_count++;
+
+    if (probe->skip_on_exit)
+    {
+        amark_markdown_context_skip_children(ctx);
+    }
+
+    error = test_write(ctx, probe->exit_text, probe->block);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    if (probe->delegate)
+    {
+        error = amark_markdown_context_render_default(ctx);
+        if (error != AMARK_OK)
+        {
+            return error;
+        }
+    }
+
+    return probe->exit_error;
+}
+
+/* 受け取った利用者データと引数を test_last_record に記録するフック（何も出力しない） */
+static amark_error_t test_record_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                      amark_node_iter_event_t event, void *user_data)
+{
+    (void)ctx;
+
+    test_last_record.user_data = user_data;
+    test_last_record.node = node;
+    test_last_record.event = event;
+    test_last_record.count++;
+
+    return AMARK_OK;
+}
+
+/* 標準種別 type のハンドルを返す */
+static const amark_node_kind_t *test_standard(amark_node_type_t type)
+{
+    const amark_node_kind_t *kind = amark_node_kind_get_standard(type);
+
+    NAOS_REQUIRE_NOT_NULL(kind);
+
+    return kind;
+}
+
+/* registry に拡張種別を登録してハンドルを返す */
+static const amark_node_kind_t *test_add_kind(amark_node_registry_t *registry, const char *name,
+                                              amark_node_category_t category, amark_node_content_t content)
+{
+    amark_node_kind_desc_t desc;
+    const amark_node_kind_t *kind = NULL;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.name = amark_slice_from_cstr(name);
+    desc.category = category;
+    desc.content = content;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_add(registry, &desc, &kind));
+    NAOS_REQUIRE_NOT_NULL(kind);
+
+    return kind;
+}
+
+/* 標準種別 type の子を parent の末尾に加えて子を返す */
+static amark_node_t *test_child(amark_node_t *parent, amark_node_type_t type)
+{
+    amark_node_t *child = test_tree_node(type);
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(parent, child));
+
+    return child;
+}
+
+/* 種別 kind の子を parent の末尾に加えて子を返す */
+static amark_node_t *test_kind_child(amark_node_t *parent, const amark_node_kind_t *kind)
+{
+    amark_node_t *child = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(kind, &child));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(parent, child));
+
+    return child;
+}
+
+/* text の子を parent の末尾に加える */
+static void test_text(amark_node_t *parent, const char *text)
+{
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(parent, test_tree_literal(AMARK_NODE_TEXT, text)));
+}
+
+/* text だけを持つ段落を parent の末尾に加えて段落を返す */
+static amark_node_t *test_paragraph(amark_node_t *parent, const char *text)
+{
+    amark_node_t *paragraph = test_child(parent, AMARK_NODE_PARAGRAPH);
+
+    test_text(paragraph, text);
+
+    return paragraph;
+}
+
+/* 種類 type、tight のリストを parent の末尾に加えて返す */
+static amark_node_t *test_list(amark_node_t *parent, amark_node_list_type_t type)
+{
+    amark_node_t *list = test_child(parent, AMARK_NODE_LIST);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_type(list, type));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, true));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_start(list, 1));
+
+    return list;
+}
+
+/* 段落 text だけを持つ項目（text が NULL なら子のない項目）を list の末尾に加えて項目を返す */
+static amark_node_t *test_item(amark_node_t *list, const char *text)
+{
+    amark_node_t *item = test_child(list, AMARK_NODE_ITEM);
+
+    if (text != NULL)
+    {
+        (void)test_paragraph(item, text);
+    }
+
+    return item;
+}
+
+/* 空の文書を作る */
+static amark_node_t *test_document(void)
+{
+    amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+
+    NAOS_REQUIRE_NOT_NULL(doc);
+
+    return doc;
+}
+
+/* 段落 1 つ（"a" と強調の "b"）の文書を作る */
+static amark_node_t *test_make_emphasis_document(void)
+{
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "a");
+    amark_node_t *emphasis = test_child(paragraph, AMARK_NODE_EMPHASIS);
+
+    test_text(emphasis, "b");
+
+    return doc;
+}
+
+/* 既定の設定のレンダラを作る */
+static amark_markdown_renderer_t *test_renderer(void)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
+    NAOS_REQUIRE_NOT_NULL(renderer);
+
+    return renderer;
+}
+
+/* out の内容が expected と一致することを確かめる */
+static void test_check_out(const amark_buffer_t *out, const char *expected)
+{
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), out->data, out->len);
+}
+
+/* renderer で root を空のバッファへ描画し、expected と一致することを確かめる */
+static void test_check_render(const amark_markdown_renderer_t *renderer, const amark_node_t *root, const char *expected)
+{
+    amark_buffer_t out;
+
+    amark_buffer_init(&out);
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, root, &out));
+    test_check_out(&out, expected);
+    amark_buffer_deinit(&out);
+}
+
+/*
+ * renderer で root を "keep" を持つバッファへ描画し、error で失敗して出力先が "keep" に戻ることを
+ * 確かめる（11.9、12.3）
+ */
+static void test_check_render_fails(const amark_markdown_renderer_t *renderer, const amark_node_t *root,
+                                    amark_error_t error)
+{
+    amark_buffer_t out;
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "keep"));
+    NAOS_CHECK_INT_EQ(error, amark_markdown_renderer_render(renderer, root, &out));
+    test_check_out(&out, "keep");
+    amark_buffer_deinit(&out);
+}
+
+/*
+ * 子を取る拡張種別のフックは ENTER と EXIT の 2 回、葉の拡張種別のフックは ENTER の 1 回だけ呼ばれ、
+ * その種別のノードの出力になる。パーサなしに、レジストリの種別ハンドルだけで登録できる（10.1、10.3、
+ * 10.8、11.1、11.2）
+ */
+NAOS_TEST(extension_hooks_are_called_per_event)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *pin = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    test_probe_t box_probe;
+    test_probe_t pin_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    node = test_kind_child(test_kind_child(doc, box), box);
+    node = test_paragraph(node, "a");
+    (void)test_kind_child(node, pin);
+    test_text(node, "b");
+
+    test_probe_init(&box_probe);
+    box_probe.enter_text = ":::";
+    box_probe.exit_text = ";;;";
+    box_probe.block = true;
+    test_probe_init(&pin_probe);
+    pin_probe.enter_text = "{pin}";
+    pin_probe.exit_text = "{never}";
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_probe_hook, &box_probe));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pin, test_probe_hook, &pin_probe));
+
+    test_check_render(renderer, doc, ":::\n:::\na{pin}b\n;;;\n;;;\n");
+    NAOS_CHECK_UINT_EQ(2, box_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(2, box_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(1, pin_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(0, pin_probe.exit_count);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 標準種別へのフックは組み込みの出力を置き換え、再登録は後のフックで置き換え、解除（NULL）で組み込みの
+ * 出力に戻る。未登録の種別の解除は何もせず成功する（10.2、10.4、10.5）
+ */
+NAOS_TEST(standard_hook_overrides_replaces_and_unsets)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_make_emphasis_document();
+    const amark_node_kind_t *emphasis = test_standard(AMARK_NODE_EMPHASIS);
+    test_probe_t first;
+    test_probe_t second;
+
+    test_probe_init(&first);
+    first.enter_text = "<i>";
+    first.exit_text = "</i>";
+    test_probe_init(&second);
+    second.enter_text = "{";
+    second.exit_text = "}";
+
+    test_check_render(renderer, doc, "a*b*\n");
+
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, emphasis, test_probe_hook, &first));
+    test_check_render(renderer, doc, "a<i>b</i>\n");
+
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, emphasis, test_probe_hook, &second));
+    test_check_render(renderer, doc, "a{b}\n");
+    NAOS_CHECK_UINT_EQ(1, first.enter_count);
+    NAOS_CHECK_UINT_EQ(1, first.exit_count);
+    NAOS_CHECK_UINT_EQ(1, second.enter_count);
+    NAOS_CHECK_UINT_EQ(1, second.exit_count);
+
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, emphasis, NULL, &second));
+    test_check_render(renderer, doc, "a*b*\n");
+    NAOS_CHECK_UINT_EQ(1, second.enter_count);
+
+    NAOS_CHECK_INT_EQ(AMARK_OK,
+                      amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_STRONG), NULL, NULL));
+    test_check_render(renderer, doc, "a*b*\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 拡張種別のフックの解除で、自身を出さず子を出力する既定の扱いに戻る（10.5、11.8） */
+NAOS_TEST(extension_hook_unset_restores_transparency)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    (void)test_paragraph(test_kind_child(doc, box), "in");
+
+    test_probe_init(&probe);
+    probe.enter_text = ":::";
+    probe.exit_text = ":::";
+    probe.block = true;
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_probe_hook, &probe));
+    test_check_render(renderer, doc, ":::\nin\n:::\n");
+
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, NULL, NULL));
+    test_check_render(renderer, doc, "in\n");
+    NAOS_CHECK_UINT_EQ(1, probe.enter_count);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 種別（またはレンダラ）が NULL なら AMARK_ERROR_INVALID_ARGUMENT を返し、登録内容を変えない（10.7） */
+NAOS_TEST(set_hook_rejects_null_kind)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_make_emphasis_document();
+    const amark_node_kind_t *emphasis = test_standard(AMARK_NODE_EMPHASIS);
+    test_probe_t probe;
+    test_probe_t other;
+
+    test_probe_init(&probe);
+    probe.enter_text = "<i>";
+    probe.exit_text = "</i>";
+    test_probe_init(&other);
+    other.enter_text = "<x>";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, emphasis, test_probe_hook, &probe));
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_hook(renderer, NULL, test_probe_hook, &other));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_hook(renderer, NULL, NULL, NULL));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_hook(NULL, emphasis, test_probe_hook, &other));
+
+    test_check_render(renderer, doc, "a<i>b</i>\n");
+    NAOS_CHECK_UINT_EQ(0, other.enter_count);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 登録時の利用者データ・ノード・イベントが、呼び出しのたびにそのまま渡る。置き換えで新しい利用者データになる（10.6） */
+NAOS_TEST(hook_receives_user_data_node_and_event)
+{
+    static int first_data;
+    static int second_data;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *rule = test_child(doc, AMARK_NODE_THEMATIC_BREAK);
+    const amark_node_kind_t *kind = test_standard(AMARK_NODE_THEMATIC_BREAK);
+
+    memset(&test_last_record, 0, sizeof(test_last_record));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, kind, test_record_hook, &first_data));
+    test_check_render(renderer, doc, "");
+    NAOS_CHECK_UINT_EQ(1, test_last_record.count);
+    NAOS_CHECK_PTR_EQ(&first_data, test_last_record.user_data);
+    NAOS_CHECK_PTR_EQ(rule, test_last_record.node);
+    NAOS_CHECK_INT_EQ(AMARK_NODE_ITER_ENTER, test_last_record.event);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, kind, test_record_hook, &second_data));
+    test_check_render(renderer, doc, "");
+    NAOS_CHECK_UINT_EQ(2, test_last_record.count);
+    NAOS_CHECK_PTR_EQ(&second_data, test_last_record.user_data);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, kind, test_record_hook, NULL));
+    test_check_render(renderer, doc, "");
+    NAOS_CHECK_UINT_EQ(3, test_last_record.count);
+    NAOS_CHECK_NULL(test_last_record.user_data);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * ENTER で子の省略を要求したノードは、子孫のフックが呼ばれず、同じノードの EXIT でフックがちょうど 1 回
+ * 呼ばれる。上流の走査駆動部が同じノードの EXIT を 1 回訪問するため、ENTER で積んだプレフィックスはその EXIT で
+ * 戻り（後の段落に付かない）、フレームも釣り合う（後の兄弟のリストの記号と強調が通常どおり）。葉での要求と
+ * EXIT での要求は効果を持たない。NULL は何もしない（11.3、11.6）
+ */
+NAOS_TEST(skip_children_visits_exit_once)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *pin = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    amark_node_t *paragraph = NULL;
+    test_probe_t box_probe;
+    test_probe_t pin_probe;
+    test_probe_t text_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    (void)test_item(test_list(doc, AMARK_NODE_LIST_BULLET), "l");
+    node = test_kind_child(doc, box);
+    (void)test_paragraph(test_kind_child(node, box), "hidden");
+    (void)test_paragraph(node, "hidden");
+    (void)test_item(test_list(doc, AMARK_NODE_LIST_BULLET), "m");
+    paragraph = test_paragraph(doc, "after");
+    (void)test_kind_child(paragraph, pin);
+    node = test_child(paragraph, AMARK_NODE_EMPHASIS);
+    test_text(node, "e");
+
+    test_probe_init(&box_probe);
+    box_probe.enter_text = "box";
+    box_probe.exit_text = "end";
+    box_probe.prefix = "| ";
+    box_probe.block = true;
+    box_probe.skip = true;
+    box_probe.skip_on_exit = true;
+    test_probe_init(&pin_probe);
+    pin_probe.enter_text = "{pin}";
+    pin_probe.skip = true;
+    test_probe_init(&text_probe);
+    text_probe.delegate = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_probe_hook, &box_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pin, test_probe_hook, &pin_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_TEXT),
+                                                                   test_probe_hook, &text_probe));
+
+    /*
+     * 外側の box だけが呼ばれ、内側の box と hidden の text は呼ばれない。box の前の区切りはフックが担う（行頭保証
+     * だけ）。box を出るとプレフィックスが戻り、後のリスト・段落・強調は通常どおり
+     */
+    test_check_render(renderer, doc, "- l\n| box\n| end\n\n- m\n\nafter{pin}*e*\n");
+    NAOS_CHECK_UINT_EQ(1, box_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(1, box_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(1, pin_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(0, pin_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(4, text_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(0, text_probe.exit_count);
+
+    /* NULL のコンテキストへの要求は何もしない */
+    amark_markdown_context_skip_children(NULL);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 子を省略したノードの EXIT のフックのエラーで描画が中止され、出力先が呼び出し前に戻る（11.3、11.9、12.3） */
+NAOS_TEST(skip_children_exit_error_aborts)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    (void)test_paragraph(doc, "before");
+    (void)test_paragraph(test_kind_child(doc, box), "hidden");
+    (void)test_paragraph(doc, "after");
+
+    test_probe_init(&probe);
+    probe.enter_text = "box";
+    probe.exit_text = "end";
+    probe.block = true;
+    probe.skip = true;
+    probe.exit_error = TEST_HOOK_ERROR;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_probe_hook, &probe));
+
+    test_check_render_fails(renderer, doc, TEST_HOOK_ERROR);
+    NAOS_CHECK_UINT_EQ(1, probe.enter_count);
+    NAOS_CHECK_UINT_EQ(1, probe.exit_count);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* リストのフック: user_data のノードだけ子を省略して "\nB" を書き、他のリストは組み込みに委譲する */
+static amark_error_t test_skip_one_list_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                             amark_node_iter_event_t event, void *user_data)
+{
+    if (node != (const amark_node_t *)user_data)
+    {
+        return amark_markdown_context_render_default(ctx);
+    }
+
+    if (event == AMARK_NODE_ITER_EXIT)
+    {
+        return AMARK_OK;
+    }
+
+    amark_markdown_context_skip_children(ctx);
+    return amark_markdown_context_write(ctx, amark_slice_from_cstr("\nB"));
+}
+
+/*
+ * フックがリストの子を省略して組み込みの記号を決めなかった場合も、そのリストの記号は親のフレームの記録から
+ * 決まり、後の兄弟のリストの記号は記録から順に決まる（木から求め直さない）。区切り線を避けて替えた記号
+ * （`- *` の `*`）の後では、木から求めると記号が異なる（3.6、3.3 の申し送り、13.2）
+ */
+NAOS_TEST(skipped_list_keeps_sibling_marks)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *outer = test_item(test_list(doc, AMARK_NODE_LIST_BULLET), NULL);
+    amark_node_t *skipped = NULL;
+
+    (void)test_item(test_list(outer, AMARK_NODE_LIST_BULLET), NULL);
+    skipped = test_list(outer, AMARK_NODE_LIST_BULLET);
+    (void)test_item(skipped, "hidden");
+    (void)test_item(test_list(outer, AMARK_NODE_LIST_BULLET), "c");
+
+    test_check_render(renderer, doc, "- *\n  - hidden\n  * c\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_LIST),
+                                                                   test_skip_one_list_hook, skipped));
+    test_check_render(renderer, doc, "- *\n  B\n  * c\n");
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 組み込みの出力への委譲: 項目のフックは ENTER で組み込みの印とプレフィックスを書いた後に自身の内容を足せ、
+ * 強調のフックは ENTER / EXIT とも委譲すると組み込みと同じ出力になる。拡張ブロック種別の委譲は区切りだけを
+ * 行い、拡張インライン種別の委譲は何も出力しない（11.4、11.8）
+ */
+NAOS_TEST(render_default_delegates_current_event)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *list = test_list(doc, AMARK_NODE_LIST_BULLET);
+    amark_node_t *item = test_item(list, "a");
+    amark_node_t *paragraph = NULL;
+    test_probe_t item_probe;
+    test_probe_t emphasis_probe;
+    test_probe_t box_probe;
+    test_probe_t span_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+
+    /* 項目 a の 2 行目、項目 b の強調、箇条書きの後の拡張ブロックとその中の拡張インライン */
+    (void)test_paragraph(item, "a2");
+    paragraph = test_paragraph(test_item(list, NULL), "b");
+    test_text(test_child(paragraph, AMARK_NODE_EMPHASIS), "em");
+    paragraph = test_paragraph(test_kind_child(doc, box), "x");
+    test_text(test_kind_child(paragraph, span), "y");
+
+    test_probe_init(&item_probe);
+    item_probe.enter_text = "[ ] ";
+    item_probe.delegate = true;
+    test_probe_init(&emphasis_probe);
+    emphasis_probe.delegate = true;
+    test_probe_init(&box_probe);
+    box_probe.enter_text = ":::";
+    box_probe.delegate = true;
+    test_probe_init(&span_probe);
+    span_probe.delegate = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_ITEM),
+                                                                   test_probe_hook, &item_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_EMPHASIS),
+                                                                   test_probe_hook, &emphasis_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_probe_hook, &box_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &span_probe));
+
+    test_check_render(renderer, doc, "- [ ] a\n\n  a2\n- [ ] b*em*\n\n:::xy\n");
+    NAOS_CHECK_UINT_EQ(2, item_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(2, item_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(1, emphasis_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(1, emphasis_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(1, span_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(1, span_probe.exit_count);
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_render_default(NULL));
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * フックのない拡張種別は自身の記法を出さず子を通常どおり出力し、ブロックの種別では前後のブロックとの区切りを
+ * 他のブロックと同じに保つ（11.8）
+ */
+NAOS_TEST(unregistered_extension_is_transparent)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+
+    (void)test_paragraph(doc, "a");
+    node = test_kind_child(doc, box);
+    (void)test_paragraph(node, "b");
+    (void)test_paragraph(node, "c");
+    node = test_paragraph(doc, "x");
+    test_text(test_kind_child(node, span), "*y*");
+    test_text(node, "z");
+    node = test_item(test_list(doc, AMARK_NODE_LIST_BULLET), "i");
+    (void)test_paragraph(test_kind_child(node, box), "j");
+
+    test_check_render(renderer, doc, "a\n\nb\n\nc\n\nx\\*y\\*z\n\n- i\n  j\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * フックのエラーで直ちに描画が中止され、以後のフックは呼ばれず、出力先は呼び出し前の内容に戻る。ENTER で
+ * 書いた後のエラー、葉のエラー、プレフィックスの不正な操作のエラーを返した場合も同じ（11.9、12.3）
+ */
+NAOS_TEST(hook_error_aborts_and_rolls_back)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "a");
+    test_probe_t paragraph_probe;
+    test_probe_t text_probe;
+
+    (void)paragraph;
+    (void)test_paragraph(doc, "b");
+
+    test_probe_init(&paragraph_probe);
+    paragraph_probe.enter_text = "P";
+    paragraph_probe.delegate = true;
+    paragraph_probe.enter_error = TEST_HOOK_ERROR;
+    test_probe_init(&text_probe);
+    text_probe.enter_text = "T";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_PARAGRAPH),
+                                                                   test_probe_hook, &paragraph_probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_TEXT),
+                                                                   test_probe_hook, &text_probe));
+
+    test_check_render_fails(renderer, doc, TEST_HOOK_ERROR);
+    NAOS_CHECK_UINT_EQ(1, paragraph_probe.enter_count);
+    NAOS_CHECK_UINT_EQ(0, paragraph_probe.exit_count);
+    NAOS_CHECK_UINT_EQ(0, text_probe.enter_count);
+
+    /* 葉のエラー */
+    paragraph_probe.enter_error = AMARK_OK;
+    text_probe.enter_error = TEST_HOOK_ERROR;
+    test_check_render_fails(renderer, doc, TEST_HOOK_ERROR);
+    NAOS_CHECK_UINT_EQ(1, text_probe.enter_count);
+
+    /* 改行を含むプレフィックスのエラー */
+    text_probe.enter_error = AMARK_OK;
+    text_probe.prefix = "a\nb";
+    test_check_render_fails(renderer, doc, AMARK_ERROR_INVALID_ARGUMENT);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 操作のフックが行う操作 */
+typedef enum test_op
+{
+    TEST_OP_WRITE,
+    TEST_OP_WRITE_ESCAPED,
+    TEST_OP_WRITE_URL,
+    TEST_OP_WRITE_TITLE,
+    TEST_OP_ENSURE_NEWLINE,
+    TEST_OP_ENSURE_BLANK_LINE,
+    TEST_OP_PUSH_PREFIX,
+    TEST_OP_POP_PREFIX,
+    TEST_OP_POP_UNPUSHED,
+    TEST_OP_INVALID_PREFIX,
+    TEST_OP_INVALID_SLICE,
+    TEST_OP_OPTIONS
+} test_op_t;
+
+/* 操作のフックの利用者データ: 行う操作と、各操作の戻り値の記録 */
+typedef struct test_ops
+{
+    test_op_t op;
+    amark_error_t results[8];
+    size_t count;
+    const amark_markdown_options_t *options;
+} test_ops_t;
+
+/* 操作の戻り値を記録する */
+static void test_ops_note(test_ops_t *ops, amark_error_t error)
+{
+    if (ops->count < (sizeof(ops->results) / sizeof(ops->results[0])))
+    {
+        ops->results[ops->count] = error;
+    }
+
+    ops->count++;
+}
+
+/* s をそのまま書いて戻り値を記録する */
+static void test_ops_write(amark_markdown_context_t *ctx, test_ops_t *ops, const char *s)
+{
+    test_ops_note(ops, amark_markdown_context_write(ctx, amark_slice_from_cstr(s)));
+}
+
+/* 葉の拡張インライン種別の操作のフック（user_data は test_ops_t）。各操作の戻り値を記録し、AMARK_OK を返す */
+static amark_error_t test_ops_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                   amark_node_iter_event_t event, void *user_data)
+{
+    test_ops_t *ops = (test_ops_t *)user_data;
+    amark_slice_t invalid = {NULL, 1};
+
+    (void)node;
+    (void)event;
+
+    switch (ops->op)
+    {
+    case TEST_OP_WRITE:
+        test_ops_write(ctx, ops, "1\n2");
+        break;
+
+    case TEST_OP_WRITE_ESCAPED:
+        test_ops_note(ops, amark_markdown_context_write_escaped(ctx, amark_slice_from_cstr("- *a* [b] <c> #")));
+        break;
+
+    case TEST_OP_WRITE_URL:
+        test_ops_note(ops, amark_markdown_context_write_url(ctx, amark_slice_from_cstr("a b")));
+        test_ops_write(ctx, ops, " ");
+        test_ops_note(ops, amark_markdown_context_write_url(ctx, amark_slice_from_cstr("/p(q)")));
+        test_ops_write(ctx, ops, " ");
+        test_ops_note(ops, amark_markdown_context_write_url(ctx, amark_slice_from_cstr("")));
+        break;
+
+    case TEST_OP_WRITE_TITLE:
+        test_ops_note(ops, amark_markdown_context_write_title(ctx, amark_slice_from_cstr("a\"b\nc")));
+        break;
+
+    case TEST_OP_ENSURE_NEWLINE:
+        test_ops_note(ops, amark_markdown_context_ensure_newline(ctx));
+        test_ops_write(ctx, ops, "1");
+        test_ops_note(ops, amark_markdown_context_ensure_newline(ctx));
+        test_ops_note(ops, amark_markdown_context_ensure_newline(ctx));
+        test_ops_write(ctx, ops, "2");
+        test_ops_note(ops, amark_markdown_context_ensure_newline(ctx));
+        break;
+
+    case TEST_OP_ENSURE_BLANK_LINE:
+        test_ops_note(ops, amark_markdown_context_ensure_blank_line(ctx));
+        test_ops_write(ctx, ops, "1");
+        test_ops_note(ops, amark_markdown_context_ensure_blank_line(ctx));
+        test_ops_note(ops, amark_markdown_context_ensure_newline(ctx));
+        test_ops_write(ctx, ops, "2");
+        test_ops_note(ops, amark_markdown_context_ensure_blank_line(ctx));
+        break;
+
+    case TEST_OP_PUSH_PREFIX:
+        test_ops_note(ops, amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr("| ")));
+        test_ops_write(ctx, ops, "1\n2");
+        break;
+
+    case TEST_OP_POP_PREFIX:
+        test_ops_note(ops, amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr("| ")));
+        test_ops_note(ops, amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr("% ")));
+        test_ops_note(ops, amark_markdown_context_pop_prefix(ctx));
+        test_ops_write(ctx, ops, "1\n2");
+        test_ops_note(ops, amark_markdown_context_pop_prefix(ctx));
+        test_ops_note(ops, amark_markdown_context_pop_prefix(ctx));
+        test_ops_write(ctx, ops, "\n3");
+        break;
+
+    case TEST_OP_POP_UNPUSHED:
+        test_ops_note(ops, amark_markdown_context_pop_prefix(ctx));
+        test_ops_write(ctx, ops, "1\n2");
+        break;
+
+    case TEST_OP_INVALID_PREFIX:
+        test_ops_note(ops, amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr("| \n")));
+        test_ops_note(ops, amark_markdown_context_push_prefix(ctx, invalid));
+        test_ops_write(ctx, ops, "1\n2");
+        break;
+
+    case TEST_OP_INVALID_SLICE:
+        test_ops_note(ops, amark_markdown_context_write(ctx, invalid));
+        test_ops_note(ops, amark_markdown_context_write_escaped(ctx, invalid));
+        test_ops_note(ops, amark_markdown_context_write_url(ctx, invalid));
+        test_ops_note(ops, amark_markdown_context_write_title(ctx, invalid));
+        break;
+
+    case TEST_OP_OPTIONS:
+        ops->options = amark_markdown_context_get_options(ctx);
+        break;
+    }
+
+    return AMARK_OK;
+}
+
+/* 操作のフックを登録した renderer で root を描画し、expected と一致し、記録した戻り値が results と一致する */
+static void test_check_ops(const amark_markdown_renderer_t *renderer, const amark_node_t *root, test_ops_t *ops,
+                           test_op_t op, const char *expected, const amark_error_t *results, size_t count)
+{
+    size_t i;
+
+    ops->op = op;
+    ops->count = 0;
+    test_check_render(renderer, root, expected);
+    NAOS_CHECK_UINT_EQ(count, ops->count);
+    for (i = 0; (i < count) && (i < ops->count); ++i)
+    {
+        NAOS_CHECK_INT_EQ(results[i], ops->results[i]);
+    }
+}
+
+/*
+ * コンテキストの出力の操作: そのままの出力（改行の後にプレフィックス）、text と同じエスケープ、リンク先と
+ * title の書式。引数の検査（NULL のコンテキスト、スライスの不変条件違反）（11.5）
+ */
+NAOS_TEST(context_write_operations)
+{
+    static const amark_error_t ok3[] = {AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK};
+    static const amark_error_t invalid4[] = {AMARK_ERROR_INVALID_ARGUMENT, AMARK_ERROR_INVALID_ARGUMENT,
+                                             AMARK_ERROR_INVALID_ARGUMENT, AMARK_ERROR_INVALID_ARGUMENT};
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = NULL;
+    amark_slice_t empty = {NULL, 0};
+    test_ops_t ops;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    paragraph = test_paragraph(test_child(doc, AMARK_NODE_BLOCK_QUOTE), "x");
+    (void)test_kind_child(paragraph, op);
+    test_text(paragraph, "y");
+
+    memset(&ops, 0, sizeof(ops));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_ops_hook, &ops));
+
+    test_check_ops(renderer, doc, &ops, TEST_OP_WRITE, "> x1\n> 2y\n", ok3, 1);
+    test_check_ops(renderer, doc, &ops, TEST_OP_WRITE_ESCAPED, "> x- \\*a\\* \\[b\\] \\<c> #y\n", ok3, 1);
+    test_check_ops(renderer, doc, &ops, TEST_OP_WRITE_URL, "> x<a b> /p\\(q\\) <>y\n", ok3, 5);
+    test_check_ops(renderer, doc, &ops, TEST_OP_WRITE_TITLE, "> x\"a\\\"b&#10;c\"y\n", ok3, 1);
+    test_check_ops(renderer, doc, &ops, TEST_OP_INVALID_SLICE, "> xy\n", invalid4, 4);
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_write(NULL, empty));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_write_escaped(NULL, empty));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_write_url(NULL, empty));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_write_title(NULL, empty));
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * write_escaped は行の内容の先頭の記法（`#`、`-`）も組み込みの text と同じにエスケープし、ATX 見出しの中の `#`
+ * も組み込みと同じに扱う（11.5）
+ */
+NAOS_TEST(context_write_escaped_uses_text_context)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *heading = NULL;
+    test_ops_t ops;
+    static const amark_error_t ok[] = {AMARK_OK, AMARK_OK};
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    (void)test_kind_child(test_child(doc, AMARK_NODE_PARAGRAPH), op);
+    heading = test_child(doc, AMARK_NODE_HEADING);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(heading, 2));
+    test_text(heading, "h");
+    (void)test_kind_child(heading, op);
+
+    memset(&ops, 0, sizeof(ops));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_ops_hook, &ops));
+    test_check_ops(renderer, doc, &ops, TEST_OP_WRITE_ESCAPED,
+                   "\\- \\*a\\* \\[b\\] \\<c> #\n\n## h- \\*a\\* \\[b\\] \\<c> \\#\n", ok, 2);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 行頭保証と空行保証: 内容のある行でだけ改行・空行を保留し、次の内容を書くときにだけ出力して末尾には残さない。
+ * 空行保証は何も書いていないとき、印だけの行では何もしない。NULL は AMARK_ERROR_INVALID_ARGUMENT（11.5）
+ */
+NAOS_TEST(context_ensure_operations)
+{
+    static const amark_error_t ok[] = {AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK};
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *quote_doc = test_document();
+    amark_node_t *item_doc = test_document();
+    amark_node_t *paragraph = NULL;
+    test_ops_t ops;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    /* 文書の先頭の段落の最初の出力 */
+    (void)test_kind_child(test_child(doc, AMARK_NODE_PARAGRAPH), op);
+
+    /* ブロック引用の中の段落 "x" の後 */
+    paragraph = test_paragraph(test_child(quote_doc, AMARK_NODE_BLOCK_QUOTE), "x");
+    (void)test_kind_child(paragraph, op);
+
+    /* 項目の印だけの行 */
+    (void)test_kind_child(
+        test_child(test_item(test_list(item_doc, AMARK_NODE_LIST_BULLET), NULL), AMARK_NODE_PARAGRAPH), op);
+
+    memset(&ops, 0, sizeof(ops));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_ops_hook, &ops));
+
+    test_check_ops(renderer, doc, &ops, TEST_OP_ENSURE_NEWLINE, "1\n2\n", ok, 6);
+    test_check_ops(renderer, quote_doc, &ops, TEST_OP_ENSURE_NEWLINE, "> x\n> 1\n> 2\n", ok, 6);
+    test_check_ops(renderer, item_doc, &ops, TEST_OP_ENSURE_NEWLINE, "- 1\n  2\n", ok, 6);
+
+    test_check_ops(renderer, doc, &ops, TEST_OP_ENSURE_BLANK_LINE, "1\n\n2\n", ok, 6);
+    test_check_ops(renderer, quote_doc, &ops, TEST_OP_ENSURE_BLANK_LINE, "> x\n>\n> 1\n>\n> 2\n", ok, 6);
+    test_check_ops(renderer, item_doc, &ops, TEST_OP_ENSURE_BLANK_LINE, "- 1\n\n  2\n", ok, 6);
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_ensure_newline(NULL));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_ensure_blank_line(NULL));
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_destroy(quote_doc);
+    amark_node_destroy(item_doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * プレフィックスの追加と削除: 追加した段は以後に始まる行に付き、葉の種別ではフックの呼び出しの後に自動で
+ * 取り除かれる。現在のノードで積んだ段だけを削除でき、積んでいない段（親のブロック引用の段を含む）の削除は
+ * プレフィックスを変えず AMARK_ERROR_INVALID_STATE。改行を含むプレフィックスとスライスの不変条件違反は
+ * AMARK_ERROR_INVALID_ARGUMENT でプレフィックスを変えない（11.5、11.6、11.7）
+ */
+NAOS_TEST(context_prefix_operations)
+{
+    static const amark_error_t push[] = {AMARK_OK, AMARK_OK};
+    static const amark_error_t pop[] = {AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK, AMARK_OK, AMARK_ERROR_INVALID_STATE,
+                                        AMARK_OK};
+    static const amark_error_t unpushed[] = {AMARK_ERROR_INVALID_STATE, AMARK_OK};
+    static const amark_error_t invalid[] = {AMARK_ERROR_INVALID_ARGUMENT, AMARK_ERROR_INVALID_ARGUMENT, AMARK_OK};
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = NULL;
+    test_ops_t ops;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    paragraph = test_paragraph(test_child(doc, AMARK_NODE_BLOCK_QUOTE), "x");
+    (void)test_kind_child(paragraph, op);
+    test_text(paragraph, "y");
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, "z");
+
+    memset(&ops, 0, sizeof(ops));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_ops_hook, &ops));
+
+    /* 葉で積んだ段は呼び出しの後に取り除かれ、soft break の後の行には付かない */
+    test_check_ops(renderer, doc, &ops, TEST_OP_PUSH_PREFIX, "> x1\n> | 2y\n> z\n", push, 2);
+    test_check_ops(renderer, doc, &ops, TEST_OP_POP_PREFIX, "> x1\n> | 2\n> 3y\n> z\n", pop, 7);
+    test_check_ops(renderer, doc, &ops, TEST_OP_POP_UNPUSHED, "> x1\n> 2y\n> z\n", unpushed, 2);
+    test_check_ops(renderer, doc, &ops, TEST_OP_INVALID_PREFIX, "> x1\n> 2y\n> z\n", invalid, 3);
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_context_push_prefix(NULL, amark_slice_from_cstr("| ")));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_pop_prefix(NULL));
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 子を取るノードのフックの EXIT: ENTER で積んだ段を削除する、または段を数える */
+static amark_error_t test_prefix_box_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                          amark_node_iter_event_t event, void *user_data)
+{
+    amark_error_t *exit_pop = (amark_error_t *)user_data;
+    amark_error_t error;
+
+    (void)node;
+
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        error = amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr("| "));
+        if (error != AMARK_OK)
+        {
+            return error;
+        }
+
+        return amark_markdown_context_push_prefix(ctx, amark_slice_from_cstr(""));
+    }
+
+    /* ENTER で積んだ 2 段のうち 1 段は EXIT で削除でき、もう 1 段は自動で取り除かれる */
+    *exit_pop = amark_markdown_context_pop_prefix(ctx);
+    return AMARK_OK;
+}
+
+/*
+ * 子を取るノードで積んだ段は子孫の行（空行を含む）に付き、同じノードの EXIT で削除でき、そのノードを出ると
+ * 自動で取り除かれる（後の兄弟に付かない）（11.6）
+ */
+NAOS_TEST(prefix_is_restored_on_exit)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *box = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    amark_error_t exit_pop = AMARK_ERROR_NO_MEMORY;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    node = test_kind_child(doc, box);
+    (void)test_paragraph(node, "b");
+    (void)test_paragraph(test_child(node, AMARK_NODE_BLOCK_QUOTE), "c");
+    (void)test_paragraph(doc, "d");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_prefix_box_hook, &exit_pop));
+    test_check_render(renderer, doc, "| b\n|\n| > c\n\nd\n");
+    NAOS_CHECK_INT_EQ(AMARK_OK, exit_pop);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 設定の参照: 描画に使っている設定（レンダラに複製した値）を返す。NULL は NULL（11.5） */
+NAOS_TEST(context_get_options)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_markdown_options_t opts;
+    amark_node_t *doc = test_document();
+    test_ops_t ops;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    (void)test_kind_child(test_paragraph(doc, "x"), op);
+
+    amark_markdown_options_init(&opts);
+    opts.bullet_char = '+';
+    opts.wrap_width = 72;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    opts.bullet_char = '*';
+
+    memset(&ops, 0, sizeof(ops));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_ops_hook, &ops));
+    test_check_ops(renderer, doc, &ops, TEST_OP_OPTIONS, "x\n", NULL, 0);
+    NAOS_REQUIRE_NOT_NULL(ops.options);
+    NAOS_CHECK_INT_EQ('+', ops.options->bullet_char);
+    NAOS_CHECK_UINT_EQ(72, ops.options->wrap_width);
+    NAOS_CHECK_INT_EQ('*', ops.options->emphasis_char);
+
+    NAOS_CHECK_NULL(amark_markdown_context_get_options(NULL));
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * フックの出力が強調に隣接しても描画は成功し、組み込みの強調の区切りは閉じる（再パースの保証の対象外だが、
+ * 状態を壊さない）。フックの出力の最後の文字は強調の計画で置き換えられない
+ */
+NAOS_TEST(hook_output_adjacent_to_emphasis)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *pin = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = NULL;
+    amark_node_t *emphasis = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    /* pin "a" em["b" pin] pin "c" */
+    paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    (void)test_kind_child(paragraph, pin);
+    test_text(paragraph, "a");
+    emphasis = test_child(paragraph, AMARK_NODE_EMPHASIS);
+    test_text(emphasis, "b");
+    (void)test_kind_child(emphasis, pin);
+    (void)test_kind_child(paragraph, pin);
+    test_text(paragraph, "c");
+
+    test_probe_init(&probe);
+    probe.enter_text = "x";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pin, test_probe_hook, &probe));
+    test_check_render(renderer, doc, "xa*bx*xc\n");
+
+    /* フックが書いた `*` はそのまま出力され、強調の区切りは組み込みの計画どおりに閉じる（決定的な出力） */
+    probe.enter_text = "*";
+    test_check_render(renderer, doc, "*a*b***c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* ENTER だけを組み込みに委譲し、EXIT では user_data の文字列（NULL は何もしない）を書くフック */
+static amark_error_t test_enter_only_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                          amark_node_iter_event_t event, void *user_data)
+{
+    (void)node;
+
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        return amark_markdown_context_render_default(ctx);
+    }
+
+    if (user_data == NULL)
+    {
+        return AMARK_OK;
+    }
+
+    return amark_markdown_context_write(ctx, amark_slice_from_cstr((const char *)user_data));
+}
+
+/*
+ * 見出しのフックが ENTER だけを組み込みに委譲しても、ATX 見出しの中の状態は見出しを出ると戻り、後の段落の
+ * soft break と `#` は通常どおり（11.4）
+ */
+NAOS_TEST(enter_only_delegate_heading_state_is_confined)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = test_child(doc, AMARK_NODE_HEADING);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(node, 1));
+    test_text(node, "H");
+    node = test_paragraph(doc, "a");
+    (void)test_child(node, AMARK_NODE_SOFT_BREAK);
+    test_text(node, "b #c");
+    node = test_child(doc, AMARK_NODE_PARAGRAPH);
+    test_text(test_child(node, AMARK_NODE_EMPHASIS), "x");
+    (void)test_child(node, AMARK_NODE_SOFT_BREAK);
+    test_text(node, "y");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_HEADING),
+                                                                   test_enter_only_hook, " {#x}"));
+    test_check_render(renderer, doc, "# H {#x}\n\na\nb #c\n\n*x*\ny\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 段落のフックが ENTER だけを組み込みに委譲しても、折り返しの有効は段落を出ると戻り、後の見出しは折り返さない。
+ * 同じフックの段落は各自の ENTER で折り返す（8.1、11.4）
+ */
+NAOS_TEST(enter_only_delegate_paragraph_wrap_is_confined)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_markdown_options_t opts;
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+
+    (void)test_paragraph(doc, "para");
+    node = test_child(doc, AMARK_NODE_HEADING);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(node, 1));
+    test_text(node, "aaaa bbbb cccc dddd");
+    (void)test_paragraph(doc, "xxxx yyyy zzzz");
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 10;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_PARAGRAPH),
+                                                                   test_enter_only_hook, NULL));
+    test_check_render(renderer, doc, "para\n\n# aaaa bbbb cccc dddd\n\nxxxx yyyy\nzzzz\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 強調のフック: user_data のノードは ENTER だけを委譲して EXIT で `*` を書き、他の強調は両方を委譲する */
+static amark_error_t test_enter_only_emphasis_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                                   amark_node_iter_event_t event, void *user_data)
+{
+    if ((node == (const amark_node_t *)user_data) && (event == AMARK_NODE_ITER_EXIT))
+    {
+        return amark_markdown_context_write(ctx, amark_slice_from_cstr("*"));
+    }
+
+    return amark_markdown_context_render_default(ctx);
+}
+
+/*
+ * 強調のフックが開きだけを組み込みに委譲しても、スコープの開いている数は強調を出ると戻り、同じスコープの後の
+ * 単語内の強調は `*` で開ける（同記号同長の開いている祖先がない）（6.1、11.4）
+ */
+NAOS_TEST(enter_only_delegate_emphasis_count_is_confined)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *first = test_child(paragraph, AMARK_NODE_EMPHASIS);
+
+    test_text(first, "x");
+    test_text(paragraph, " a");
+    test_text(test_child(paragraph, AMARK_NODE_EMPHASIS), "b");
+    test_text(paragraph, "c");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, test_standard(AMARK_NODE_EMPHASIS),
+                                                                   test_enter_only_emphasis_hook, first));
+    test_check_render(renderer, doc, "*x* a*b*c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* clang-format off */
+NAOS_SUITE(markdown_hook,
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(extension_hooks_are_called_per_event),
+    NAOS_ADD_TEST(standard_hook_overrides_replaces_and_unsets),
+    NAOS_ADD_TEST(extension_hook_unset_restores_transparency),
+    NAOS_ADD_TEST(set_hook_rejects_null_kind),
+    NAOS_ADD_TEST(hook_receives_user_data_node_and_event),
+    NAOS_ADD_TEST(skip_children_visits_exit_once),
+    NAOS_ADD_TEST(skip_children_exit_error_aborts),
+    NAOS_ADD_TEST(skipped_list_keeps_sibling_marks),
+    NAOS_ADD_TEST(render_default_delegates_current_event),
+    NAOS_ADD_TEST(unregistered_extension_is_transparent),
+    NAOS_ADD_TEST(hook_error_aborts_and_rolls_back),
+    NAOS_ADD_TEST(context_write_operations),
+    NAOS_ADD_TEST(context_write_escaped_uses_text_context),
+    NAOS_ADD_TEST(context_ensure_operations),
+    NAOS_ADD_TEST(context_prefix_operations),
+    NAOS_ADD_TEST(prefix_is_restored_on_exit),
+    NAOS_ADD_TEST(context_get_options),
+    NAOS_ADD_TEST(hook_output_adjacent_to_emphasis),
+    NAOS_ADD_TEST(enter_only_delegate_heading_state_is_confined),
+    NAOS_ADD_TEST(enter_only_delegate_paragraph_wrap_is_confined),
+    NAOS_ADD_TEST(enter_only_delegate_emphasis_count_is_confined)
+)
+
+NAOS_MAIN(
+    NAOS_ADD_SUITE(markdown_hook)
+)
+/* clang-format on */
