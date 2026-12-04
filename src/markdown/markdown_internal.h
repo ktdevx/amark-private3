@@ -197,6 +197,54 @@ amark_error_t amark_md_writer_entity(amark_md_writer_t *w, uint32_t cp);
 amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
 
 /*
+ * ---- Escape（markdown_escape.c）----
+ */
+
+/* amark_md_escape_text の flags */
+#define AMARK_MD_ESCAPE_LINE_END 1u    /* text の後が行末（最後の空白・タブを参照にする） */
+#define AMARK_MD_ESCAPE_BEFORE_LINK 2u /* text の後に link が続く（末尾の `!` をエスケープする） */
+
+/*
+ * text を文脈依存のエスケープ表（5.1〜5.5）に従って組み込みの text として書く。行の内容の先頭と数字の並びの
+ * 判定は Writer の状態から、ATX 見出しの中と折り返しの有効はコンテキストから得る。entity_next_text_char が
+ * 立っていれば最初の文字を数値文字参照で書く。wrap_enabled なら折り返し候補の空白を break_space で書く
+ */
+amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags);
+
+/*
+ * リンク先を書く（5.7、5.8）。空、または空白・制御文字を含むなら `<` `>` で囲み中の `<` `>` `\` と文字参照に
+ * なりうる `&` を前置し制御文字（タブを含む）を参照にする。それ以外は `(` `)` `\` `<` `>` と文字参照になりうる
+ * `&` を前置する
+ */
+amark_error_t amark_md_escape_url(amark_md_writer_t *w, amark_slice_t url);
+
+/* title を `"` で囲んで書く（5.9）。`"` `\` と文字参照になりうる `&` を前置し、改行・制御文字は参照にする */
+amark_error_t amark_md_escape_title(amark_md_writer_t *w, amark_slice_t title);
+
+/* info string を書く（5.10）。`\` と文字参照になりうる `&` を前置し、制御文字と先頭・末尾の空白は参照にする */
+amark_error_t amark_md_escape_info(amark_md_writer_t *w, amark_slice_t info);
+
+/*
+ * コードスパンの囲みのバッククォートの数（内容に現れる並びの長さに含まれない最小の 1 以上の長さ）を返し、
+ * 両側に空白 1 つを入れるべきか（内容がバッククォートで始まるか終わる、または空白で始まりかつ空白で終わり
+ * 空白以外を含む。改行は空白とみなす）を *pad に書く（4.5、4.6）
+ */
+size_t amark_md_code_ticks(amark_slice_t literal, bool *pad);
+
+/*
+ * フェンスの文字を *fence_char に書き、長さを返す（2.11、2.12）。文字は preferred、ただしそれが `` ` `` で
+ * info が `` ` `` を含めば `~`。長さは内容中のその文字の最長の連続 + 1、最小 3
+ */
+size_t amark_md_fence_len(amark_slice_t literal, amark_slice_t info, char preferred, char *fence_char);
+
+/*
+ * link をオートリンクの形で書けるか（4.10）。use_autolinks が真、title が空、子がちょうど 1 つの text で、
+ * text == url かつ url がオートリンクの URI、または url == `mailto:` + text かつ text がメールアドレスなら真を
+ * 返し、`<` と `>` の間に生で書く内容（URI は url、メールは text）を *inner に書く
+ */
+bool amark_md_autolink_form(const amark_node_t *link, bool use_autolinks, amark_slice_t *inner);
+
+/*
  * ---- Block（markdown_block.c）----
  */
 

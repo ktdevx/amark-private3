@@ -284,3 +284,7 @@ amark_target_warnings(amark_cmark_error_test)
 # 描画の入口のテスト（引数、設定の検証、追記、区切り、起点の末尾、決定性、フックの登録、巻き戻し、資源）
 naos_add_executable(amark_markdown_render_test SOURCES markdown_render_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_render_test)
+
+# 文脈依存のエスケープのテスト（text のエスケープ表の各行の出力と、commonmark で再パースした text の一致）
+naos_add_executable(amark_markdown_escape_test SOURCES markdown_escape_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_escape_test)
