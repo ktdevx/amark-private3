@@ -1,0 +1,198 @@
+/*
+ * Copyright (c) 2026 The Amark Authors
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * Markdown レンダラの非公開の共有定義。レンダラ・コンテキスト・フレーム・行の書き出し部（Writer）の
+ * 構造体と、markdown の .c が互いに呼ぶ内部関数を宣言する。宣言に AMARK_API を付けず、動的ライブラリから
+ * export しない。公開ヘッダから include しない。
+ *
+ * 依存の向き: Writer（markdown_writer.c）は他の Markdown ファイルに依存しない。Escape は Writer、
+ * Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Context は Block・Inline・
+ * Writer、Renderer は全部を使う。各ファイルの内部関数の宣言はそのファイルを追加するときにここへ加える。
+ */
+#ifndef AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
+#define AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
+
+#include <amark/buffer.h>
+#include <amark/error.h>
+#include <amark/markdown.h>
+#include <amark/slice.h>
+
+#include "base/unicode_class.h"
+#include "tree/node_walk.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* レンダラ: 設定の複製とフック表 */
+struct amark_markdown_renderer
+{
+    amark_markdown_options_t opts;
+    amark_node_walk_table_t hooks;
+};
+
+/* 強調の flanking の判定に使う文字の分類（空白・句読点・その他） */
+typedef enum amark_md_class
+{
+    AMARK_MD_CLASS_SPACE,
+    AMARK_MD_CLASS_PUNCT,
+    AMARK_MD_CLASS_OTHER
+} amark_md_class_t;
+
+/* 子を取りうる開いているノード 1 つにつき 1 つのフレーム */
+typedef struct amark_md_frame
+{
+    const amark_node_t *node;
+    size_t prefix_depth; /* ENTER 時のプレフィックスの段数（EXIT でここへ戻す） */
+    size_t scope; /* 最も内側の強調スコープのフレーム番号（block / link / image のフレーム） */
+    uint32_t open_emphasis[4]; /* スコープのフレームだけ: (記号 * / _) × (長さ 1 / 2) の開いている数 */
+    char mark; /* 自分の記号: 強調の区切り文字、リストの箇条書き記号・区切り文字。未決定は 0 */
+    uint32_t next_number;           /* 番号付きリスト: 次の項目の番号 */
+    const amark_node_t *last_child; /* 最後に終えた強調 / リストの子と、その記号 */
+    char last_child_mark;
+} amark_md_frame_t;
+
+/* 現在の行の状態: 行頭（何も書いていない）、印（プレフィックス・記号）だけ、内容あり */
+typedef enum amark_md_line_state
+{
+    AMARK_MD_LINE_START,
+    AMARK_MD_LINE_MARKERS,
+    AMARK_MD_LINE_CONTENT
+} amark_md_line_state_t;
+
+/* line_bullets のビット（現在の行に書いた箇条書き記号） */
+#define AMARK_MD_BULLET_DASH 1u
+#define AMARK_MD_BULLET_STAR 2u
+#define AMARK_MD_BULLET_PLUS 4u
+
+/* 行の書き出し部の状態。判定はこの描画で書いた内容（out の start 以降）だけで行う */
+typedef struct amark_md_writer
+{
+    amark_buffer_t *out;
+    size_t start;   /* 描画開始時の out->len（巻き戻しの基準） */
+    bool wrote_any; /* この描画で何かを書いたか（内容・記号・生・参照） */
+    amark_md_line_state_t line;
+    int pending;        /* 0: なし、1: 行頭保証、2: 空行保証 */
+    size_t marker_tail; /* 現在の行でプレフィックス・記号に由来する末尾の空白の開始位置 */
+    size_t column;      /* 現在の行の桁（コードポイント数。プレフィックスを含む） */
+    unsigned line_bullets; /* 現在の行に書いた箇条書き記号の集合（AMARK_MD_BULLET_*） */
+    bool begin_content;    /* 行の内容の先頭（数字の並びの間は真のまま） */
+    amark_buffer_t prefix; /* 継続行のプレフィックスを連結したもの */
+    size_t *prefix_ends;   /* 段ごとの prefix の終わりの位置（段が 0 の間は NULL と容量 0） */
+    size_t prefix_depth, prefix_cap;
+    size_t wrap_width; /* 折り返し幅（設定の wrap_width。0 なら折り返さない） */
+    size_t break_at;   /* 現在の行の最後の折り返し候補の空白の位置（SIZE_MAX でなし） */
+    size_t last_text_char; /* 組み込みの text が書いた最後の文字の位置（出力の末尾でなければ SIZE_MAX） */
+    bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
+    amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
+} amark_md_writer_t;
+
+/* 1 回の描画のコンテキスト（スタック上に置き、描画の間だけ有効） */
+struct amark_markdown_context
+{
+    const amark_markdown_renderer_t *renderer; /* 設定とフック表（単発描画ではスタック上の一時レンダラ） */
+    amark_md_writer_t writer;
+    amark_node_walk_t *walk;
+    amark_md_frame_t *frames; /* 子を取りうる開いているノードのフレーム（深さ順） */
+    size_t frame_count, frame_cap;
+    const amark_node_t *root;
+    bool in_atx_heading; /* ATX 見出しの内容の中 */
+    bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
+};
+
+/*
+ * ---- Writer（markdown_writer.c）----
+ *
+ * 書き込みの関数は失敗を戻り値で返す（AMARK_ERROR_NO_MEMORY / AMARK_ERROR_OVERFLOW）。失敗時は出力に
+ * 途中まで書いた内容が残りうる。呼び出し側（描画の入口）が出力を start へ切り詰め、作業領域を
+ * amark_md_writer_deinit で解放する。失敗後も状態は解放と切り詰めに対して安全である。
+ *
+ * last_text_char は組み込みの text（amark_md_writer_text / amark_md_writer_break_space）だけが設定し、
+ * それ以外の書き込みは SIZE_MAX に戻す。entity_next_text_char は text・記号・生・参照の書き込みで偽に
+ * 戻る（amark_md_writer_content は変えない）。強調の計画は区切り文字を書いた後にこれを立てる。
+ */
+
+/* out の現在の末尾を起点として w を初期化する。確保しない */
+void amark_md_writer_init(amark_md_writer_t *w, amark_buffer_t *out, size_t wrap_width);
+
+/* 作業領域（プレフィックス、段の配列、一時領域）を解放する。成功・失敗とも描画の終わりに呼ぶ */
+void amark_md_writer_deinit(amark_md_writer_t *w);
+
+/*
+ * 内容（組み込みの text 以外）を書く。保留の区切りを書き出し、行頭ならプレフィックスを書いてから書く。
+ * 行末の空白の除去の対象外になる。len が 0 なら何もしない。data は改行を含まない
+ */
+amark_error_t amark_md_writer_content(amark_md_writer_t *w, const char *data, size_t len);
+
+/* 組み込みの text として内容を書く。content と同じで、書いた最後の文字の位置を last_text_char に記録する */
+amark_error_t amark_md_writer_text(amark_md_writer_t *w, const char *data, size_t len);
+
+/*
+ * 折り返し候補の空白 1 つを組み込みの text として書き、その位置を break_at に記録する。以後の内容で桁が
+ * wrap_width を超えると、この位置で改行してプレフィックスを付け直す（空白は消える）
+ */
+amark_error_t amark_md_writer_break_space(amark_md_writer_t *w);
+
+/*
+ * 印（ブロック引用の `> `、リスト項目の印、見出しの `#` など）を書く。保留を書き出した後に書くが、
+ * 印の末尾の空白は行末で取り除かれる。箇条書き記号は line_bullets に加え、行は MARKERS、
+ * begin_content は真になる。len が 0 なら何もしない
+ */
+amark_error_t amark_md_writer_marker(amark_md_writer_t *w, const char *data, size_t len);
+
+/*
+ * 生の内容を書く（コードブロック・HTML・フックの write）。データ中の改行ごとに行末処理を行い、次の行の
+ * 文字の前でプレフィックスを書く。行頭での改行はプレフィックスだけの行（末尾の空白を除く）になる
+ */
+amark_error_t amark_md_writer_raw(amark_md_writer_t *w, const char *data, size_t len);
+
+/*
+ * 行末処理を 1 回行う（soft break・line break・Setext の下線の前など）。先に保留を書き出す。行頭で
+ * 呼ぶとプレフィックスだけの行になる
+ */
+amark_error_t amark_md_writer_newline(amark_md_writer_t *w);
+
+/*
+ * 区切りを保留する（失敗しない）。blank_lines が 1 なら行頭保証（内容のある行の途中なら）、2 なら
+ * 空行保証（何も書いていない、または印だけの行では何もしない）。保留は次の書き込みでまとめて書き出す
+ */
+void amark_md_writer_ensure(amark_md_writer_t *w, int blank_lines);
+
+/*
+ * ブロックの区切りを保留する（前の兄弟があるときに組み込みのブロックが使う。失敗しない）。ensure と
+ * 同じだが、印だけの行（空の項目・空の見出しなど前の兄弟の出力）も終わった行として扱う
+ */
+void amark_md_writer_separate(amark_md_writer_t *w, int blank_lines);
+
+/* 終了処理: 保留を捨て、block_root が真で行の途中なら行末処理を 1 回行う（改行 1 つで終える） */
+amark_error_t amark_md_writer_flush_end(amark_md_writer_t *w, bool block_root);
+
+/*
+ * プレフィックスの段を積む。以後に始まる行の先頭に付く。prefix が改行を含む、またはスライスの不変条件に
+ * 反するなら AMARK_ERROR_INVALID_ARGUMENT。確保失敗は AMARK_ERROR_NO_MEMORY（段は変わらない）
+ */
+amark_error_t amark_md_writer_push_prefix(amark_md_writer_t *w, amark_slice_t prefix);
+
+/*
+ * プレフィックスの段を 1 つ降ろす。段数が min_depth（現在のノードの ENTER 時の段数）以下なら
+ * AMARK_ERROR_INVALID_STATE を返し何も変えない
+ */
+amark_error_t amark_md_writer_pop_prefix(amark_md_writer_t *w, size_t min_depth);
+
+/* プレフィックスの段数を depth に戻す（訪問関数が EXIT、葉では呼び出しの後に使う）。浅くするだけ */
+void amark_md_writer_restore_prefix(amark_md_writer_t *w, size_t depth);
+
+/* 数値文字参照 `&#N;`（N は 10 進）を内容として書く */
+amark_error_t amark_md_writer_entity(amark_md_writer_t *w, uint32_t cp);
+
+/*
+ * 組み込みの text が書いた最後の文字（last_text_char）を数値文字参照で書き直す。その文字が出力の末尾で
+ * なければ（last_text_char == SIZE_MAX）何もしない。不正な UTF-8 は U+FFFD の参照にする。置き換えた位置
+ * 以降を指す折り返し候補（break_at）は無効にする。強調の計画が使う
+ */
+amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
+
+#endif /* AMARK_MARKDOWN_MARKDOWN_INTERNAL_H */

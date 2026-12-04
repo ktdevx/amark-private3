@@ -150,3 +150,9 @@ target_sources(amark PRIVATE
 target_sources(amark PRIVATE
     cmark/cmark_convert.c
 )
+
+# markdown-renderer
+# 宣言に AMARK_API を付けない内部関数（amark_md_*）は動的ライブラリから export しない
+target_sources(amark PRIVATE
+    markdown/markdown_writer.c
+)
