@@ -196,7 +196,7 @@ stateDiagram-v2
 | 3.1–3.9 | リスト | MarkdownBlock, MarkdownWriter | リスト記号の選択、プレフィックス | 1 イベント |
 | 4.1–4.11 | インライン種別 | MarkdownInline, MarkdownEscape, MarkdownEmphasis | 組み込み出力の規則（インライン） | — |
 | 5.1–5.11 | 文脈依存のエスケープ | MarkdownEscape, MarkdownWriter | エスケープ表 | — |
-| 6.1–6.6 | 強調の区切り文字 | MarkdownEmphasis, MarkdownWriter（commonmark の `unicode_class`、foundation の `amark_utf8_decode_previous` を使用） | 区切り文字の計画 | — |
+| 6.1–6.7 | 強調の区切り文字 | MarkdownEmphasis, MarkdownWriter（commonmark の `unicode_class`、foundation の `amark_utf8_decode_previous` を使用） | 区切り文字の計画、区切りの検証と生 HTML への切り替え | — |
 | 7.1–7.4 | 整形オプション | MarkdownRenderer | `amark_markdown_options_t`、検証 | — |
 | 8.1–8.5 | 折り返し | MarkdownWriter, MarkdownEscape, MarkdownInline | 折り返し候補の規則 | 行の状態 |
 | 9.1–9.5 | 再パースの正しさ | 全組み込み, RoundTripTest | 組み込み出力の規則 | — |
@@ -393,9 +393,11 @@ struct amark_markdown_context
     const amark_node_t *root;
     bool in_atx_heading; /* ATX 見出しの内容の中 */
     bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
+    amark_md_emphasis_plan_t *emphasis_plan; /* スコープごとに積む強調の事前計画（6.7） */
+    size_t emphasis_plan_count, emphasis_plan_cap;
 };
 ```
-- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_first_class`、`amark_md_next_class`、`amark_md_plan_open`、`amark_md_plan_close`）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
+- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_first_class`、`amark_md_next_class`、`amark_md_plan_open`、`amark_md_plan_close`、`amark_md_emphasis_prepare`、`amark_md_emphasis_simulate`）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
 - 依存の向き: Writer は他の Markdown ファイルに依存しない。Escape は Writer、Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Context は Block・Inline・Writer、Renderer は全部を使う（実装順もこの順）
 
 ### 行の管理
@@ -474,8 +476,8 @@ struct amark_markdown_context
 
 | Field | Detail |
 |-------|--------|
-| Intent | 文字の分類、先読み、区切り文字の計画 |
-| Requirements | 4.7, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6 |
+| Intent | 文字の分類、先読み、区切り文字の計画、計画の検証と生 HTML への切り替え |
+| Requirements | 4.7, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 9.1, 9.3 |
 
 **Contracts**: Service [x]
 
@@ -512,6 +514,19 @@ struct amark_markdown_context
 - 安全性の根拠（6.3）: 開き専用・閉じ専用の並びは木の入れ子どおりに対になる。両用の開きは、同じ記号・同じ長さの開いている祖先がなければ、長さの異なる祖先とは長さの和（3）の規則で対にならないため安全。両用の閉じは自分の開きと長さの和が 2k（3 の倍数でない）で必ず対になり、使い切られる。リンク・画像の中のデリミタはパーサがブラケットごとに処理するため、スコープはブロック・link・image のフレームで区切る
 - 決定性（6.6）: 判定は木・設定・この描画の出力だけで決まる
 - 計算量: 先読みはフックのない拡張インラインの連鎖だけを下り・上るため、各ノードは定数回しか先読みされない。スコープの判定は定数時間（13.2）
+
+**区切りの検証と生 HTML への切り替え**（6.7、9.1、9.3）
+
+上の計画は局所的な判定で、区切りの並び全体の対応付け（長さの和の規則、同じ記号の並びの連結、開きの探索の範囲）を予測しきれない。予測の近似を積み重ねる代わりに、計画をスコープ単位で前もって作り、CommonMark の強調の処理を模擬して検証し、一致しない強調だけを区切り以外の形で書く。正しさは予測ではなく検証で保証する。
+
+1. **事前計画**（`amark_md_emphasis_prepare(ctx, scope)`）: 強調のスコープ（paragraph / heading / link / image と、強調のスコープになる拡張ブロック）の ENTER で、スコープ内のインラインを文書順に反復でたどる（入れ子の link / image は別スコープとして不透明な 1 文字（P）とみなし中へ入らない。フックを持つ種別は O の不透明な出力とみなす）。各 emphasis / strong に上の開き・閉じの計画（記号、置換）をこの時点の模擬した出力に対して適用し、記号を書く位置ごとに区切りの並びのトークン（記号、長さ、`can_open`、`can_close`、ノード、開き / 閉じ）を作る。B・A の分類は書く予定の出力（text のエスケープ、置換による参照、`<`・`>` など）から求め、描画時の判定と同じ関数を使う
+2. **模擬**（`amark_md_emphasis_simulate`）: トークンの列に CommonMark 0.31.2 の「process emphasis」を適用する。間に文字を挟まない同じ記号のトークンは 1 つの並び（長さは和、flanking は並びの両端の文字で判定し直す）として扱う。openers_bottom を（記号、長さ mod 3、開きにもなるか）ごとに持ち、長さの和の規則、使った区切りの消費を仕様どおりに行う。結果が木と一致する条件: 各 emphasis（strong）の開きの区切りが自分の閉じの区切りとちょうど 1 個（2 個）で対になり、他と対にならない区切りが残らない
+3. **是正**: 一致しない emphasis / strong に「区切りを書かない」印を付け、印の付いたものを除いて 1. からやり直す（印は単調に増える）。2 回目でも一致しなければ、スコープ内のすべての emphasis / strong に印を付ける（区切りが 1 つもないので必ず一致する）。したがってスコープあたり最大 3 回の計画と模擬で終わる
+4. **印の付いた強調の出力**: 生 HTML インライン `<em>` … `</em>`、`<strong>` … `</strong>` を書く（`<`・`>` は P として隣の分類に使う）。image のスコープ（代替テキスト）の中ではタグを書かず内容だけを書く（生 HTML は代替テキストでは文字として出るため）。開きタグが行頭に来て、その行にタグ以外の内容がない形（HTML ブロックの開始条件 7）を作らない。内容の先頭・末尾の soft break は既存の近似規則（`&#10;`）で書く
+5. **計画の保持**: 計画はコンテキストの `emphasis_plan`（伸長する配列）にスコープごとに積み、各要素はノード、記号、置換、印を持つ。描画時の emphasis / strong の ENTER / EXIT はスコープのカーソルを文書順に進めて自分の要素を引く（フックが子を省略して飛ばされた要素は読み飛ばす）。スコープの EXIT で積んだ分を下ろす。確保は倍々の伸長だけで、描画の終わりに解放する（12.6）
+- 6.2 の規則（隣接する区切りは異なる記号）はそのまま守る。同じ記号の並びを意図的につなぐ例外は設けない
+- 決定性（6.6）: 計画・模擬・是正は木・設定・フックの有無だけで決まる
+- 計算量（13.2）: 各スコープの計画と模擬は最大 3 回で、模擬は openers_bottom により線形。スコープは互いに素なので全体で O(n)。フックが書く内容は検証の対象外（11.10）
 
 ### 出力規則
 
@@ -593,10 +608,10 @@ struct amark_markdown_context
 | text の NUL | `&#0;` | U+FFFD |
 | 項目の中のコードブロックの空白だけの行 | そのまま | 空行になる |
 | link の中の link | そのまま書く | 外側がリンクでなくなる |
-| 強調の計画を満たす組がない（偶数個の隣接する強調が親の強調の子を占める、両用で同記号同長の祖先がある等） | 優先記号、置換なし | 強調の範囲が変わりうる |
+| 区切りの計画が模擬で木と一致しない emphasis / strong（6.7） | 生 HTML `<em>`…`</em>` / `<strong>`…`</strong>`。画像の説明の中では内容だけ | HTML は同一。再パースした木では強調のノードでなく HTML inline と text になる |
 | 終了条件のない HTML block の内容 | そのまま | 後続のブロックを取り込む |
 
-- パーサが生成した木にこれらの形は現れない（往復テストで確認する。現れた場合は除外一覧に理由とともに載せ、規則を見直す）
+- 区切りの検証による生 HTML（6.7）以外の形は、パーサが生成した木に現れない（往復テストで確認する。現れた場合は除外一覧に理由とともに載せ、規則を見直す）。区切りの検証による生 HTML は、強調の多いパーサ由来の木で現れる（区切り文字の選択と置換だけでは表現できない木がある）
 
 ### フック操作
 
@@ -682,7 +697,7 @@ struct amark_markdown_context
 - `markdown_escape_test.c`: エスケープ表の各行（`\` `` ` `` `*` `[` `]` `<`、単語内と単語の端の `_`、`![` と text 末尾の `!` + link、`&amp` `&#` と `& `）、行頭の `# > - + = ~` と `1.` `10)` `1234567890.` と `-1.`、行頭・行末の空白とタブの参照、`\n` `\r` `\x01` の参照、ATX 内の `#`、リンク先（空 → `<>`、空白 → `<a b>`、括弧・`\`・`<` の bare 形、改行の参照）、title（`"`・`\`・改行）、info（`\`、`&ouml;`、先頭・末尾の空白、バッククォートでチルダ）、コードスパン（`a`、`` a`b ``、`` `a ``、` a `、`  `、内容の改行）、フェンス長（内容に ``` ```` ``` がある場合 5）、オートリンク（URI、メール、`MAILTO:`、空白を含む URL で inline 形、title ありで inline 形、`use_autolinks = false`）（2.11、2.12、4.5、4.6、4.10、5.1〜5.11）
 - `markdown_block_test.c`: 各ブロック種別の出力、区切り（document 直下・ブロック引用内・loose / tight の項目）、Setext / ATX の選択（soft break を含む見出し、レベル 3、空、tight で段落の直後）、区切り線の文字の切り替え（`- ___`、`* ___`、段落の直後の `-`）、リストの記号と番号（開始番号 0 と 999999999 の 2 項目、10 項目の字下げ幅）、隣接する 3 つの箇条書きリストと 2 つの番号付きリスト、項目の最初の子が各ブロック、空の項目、入れ子の引用とリストのプレフィックス、空行の `>`、行末の空白の除去とコード内の空白の保持、部分木の起点（tight な項目、番号付きの 3 番目の項目）（2.1〜2.15、3.1〜3.9、1.2）
 - `markdown_inline_test.c`: 各インライン種別、line break の 2 形式、オートリンクの子の省略、近似規則の表の各行（再パースした結果も確認）（4.1〜4.11、9.6）
-- `markdown_emphasis_test.c`: `*a*`、単語内 `a*b*c`、日本語 `これは*強調*です` と `本*「強調」*` が置換なしと置換ありの期待どおりになること、`***a***` → `*__a__*`、隣接する兄弟の強調 3 つ、`*foo**bar***`、`foo***bar***baz`、`foo-*(bar)*`、同記号同長の祖先がある両用の開き、内容の先頭・末尾の空白、リンクの中の強調、優先記号 `_` の設定。各ケースを commonmark で再パースして同じ HTML になること（6.1〜6.6）
+- `markdown_emphasis_test.c`: `*a*`、単語内 `a*b*c`、日本語 `これは*強調*です` と `本*「強調」*` が置換なしと置換ありの期待どおりになること、`***a***` → `*__a__*`、隣接する兄弟の強調 3 つ、`*foo**bar***`、`foo***bar***baz`、`foo-*(bar)*`、同記号同長の祖先がある両用の開き、内容の先頭・末尾の空白、リンクの中の強調、優先記号 `_` の設定。各ケースを commonmark で再パースして同じ HTML になること（6.1〜6.6）。区切りで表現できない木（`**_*(*_*`、`_b_a*b*_` の兄弟が絡む形など）が生 HTML で書かれ同じ HTML になること、表現できる木では生 HTML を使わないこと、画像の説明の中では内容だけになること、生 HTML の開きタグが HTML ブロックを始めないこと（6.7）
 - `markdown_options_test.c`: 既定値、各記法の選択の出力、未定義値で `INVALID_ARGUMENT`、折り返し（幅 20 での段落、行頭が `-` `#` `1` になる位置で折り返さない、連続する空白、ブロック引用内の桁、長い単語、soft break の詰め直しと直後が HTML inline の soft break の保持、見出し・コード・リンク先で折り返さない）（7.1〜7.4、8.1〜8.5）
 - `markdown_hook_test.c`: 拡張種別への追加（ENTER / EXIT の 2 回、葉は 1 回）、標準種別の上書き、置き換え、解除、`kind == NULL`、利用者データ、子の省略の後に EXIT が呼ばれること、`render_default` への委譲（item と emphasis）、未登録の拡張ブロック・インラインの透過と区切り、フックのエラーで中止・巻き戻し、各コンテキスト操作、`push_prefix` の自動の戻し、積んでいない pop で `INVALID_STATE`、`\n` を含むプレフィックス、パーサなしの登録（10.1〜10.9、11.1〜11.9）
 - `markdown_render_test.c`: 追記（既存内容が改行で終わらなくても先頭に改行を足さない）、ブロックの起点の末尾の改行 1 つ、インラインの起点の改行なし、引数エラー、同一出力の再現、描画前後で木が不変（1.1〜1.9）、レンダラ生成・フック登録・描画の失敗注入の網羅パターン（各回で出力先・表が不変、後片付け後 `live == 0`）（12.2〜12.6）、深さ 10 万段のブロック引用・リスト・強調（13.1）、10 万個の隣接するリストと強調・10 万ノードの文書での決定的な計数による線形性（13.2、Performance 参照）
@@ -694,6 +709,7 @@ struct amark_markdown_context
   - 設定 4 組: 既定 / 別記法 A（`*`、`)`、`_`、`_`、`~`、`*`、Setext、SPACES、オートリンクなし）/ 別記法 B（`+`、`_` の区切り線）/ 折り返し（既定 + `wrap_width = 20`）
   - 各例: `amark_cmark_parse` → `amark_markdown_render` → `amark_cmark_parse` → 両方の木を `allow_raw_html = allow_dangerous_urls = true`（折り返しの組では `softbreak = AMARK_HTML_SOFTBREAK_SPACE`）で `amark_html_render` してバイト比較（9.1、9.2、14.1、14.2）。再パースした木を同じ設定で再びレンダリングし 1 回目とバイト比較（9.3、14.3）
   - 失敗は例の番号・節・入力・出力した Markdown・比較した 2 つの出力を表示し、件数が 1 以上ならテストを失敗させる（14.4）
+  - 乱択入力: 固定の種と線形合同法で作る強調の多い短い入力（`*` `_` 英字 句読点 空白 改行、リンク・コードを混ぜる組も）を、全例と同じ 4 組の設定で往復・冪等性を検査する。失敗は 0 件でなければならない（9.1、9.3、6.7）
   - 除外一覧: 例の番号と理由の静的な表（初期は空）。載った例だけを比較から外し、外した数を表示する（14.5）。除外を加えるときは本書の「表現できない木」に理由を記す
   - 全例の処理後、計測アロケータで `live == 0`
 - C++ 検査とヘッダ単独 include 検査（MarkdownIntegration）
