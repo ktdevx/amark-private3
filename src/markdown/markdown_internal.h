@@ -99,6 +99,7 @@ struct amark_markdown_context
     amark_md_frame_t *frames; /* 子を取りうる開いているノードのフレーム（深さ順） */
     size_t frame_count, frame_cap;
     const amark_node_t *root;
+    size_t node_prefix_depth; /* 現在のノードの ENTER 時のプレフィックスの段数（葉の pop_prefix の下限） */
     bool in_atx_heading; /* ATX 見出しの内容の中 */
     bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
 };
@@ -194,5 +195,36 @@ amark_error_t amark_md_writer_entity(amark_md_writer_t *w, uint32_t cp);
  * 以降を指す折り返し候補（break_at）は無効にする。強調の計画が使う
  */
 amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
+
+/*
+ * ---- Block（markdown_block.c）----
+ */
+
+/*
+ * ブロックの区切り（現在のノードの ENTER で呼ぶ）: 現在のノードが起点でなく前の兄弟があれば、tight な文脈
+ * （ノードが item で親の list が tight、またはノードの親が item でその親の list が tight）なら改行だけ、
+ * それ以外は空行を保留する。前の兄弟がなければ何もしない。失敗しない
+ */
+void amark_md_block_separate(amark_markdown_context_t *ctx);
+
+/* 現在の (ノード, イベント) の標準ブロック種別の組み込み出力 */
+amark_error_t amark_md_block_render(amark_markdown_context_t *ctx);
+
+/*
+ * ---- Inline（markdown_inline.c）----
+ */
+
+/* 現在の (ノード, イベント) の標準インライン種別の組み込み出力 */
+amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx);
+
+/*
+ * ---- Renderer（markdown_renderer.c）----
+ */
+
+/*
+ * 現在の (ノード, イベント) の組み込み出力。標準種別は Block / Inline の規則に振り分け、拡張種別は
+ * ブロックなら ENTER で区切りだけを行い、インラインなら何もしない（11.8）。render_default が使う
+ */
+amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx);
 
 #endif /* AMARK_MARKDOWN_MARKDOWN_INTERNAL_H */

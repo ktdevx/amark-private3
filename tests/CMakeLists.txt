@@ -279,3 +279,8 @@ amark_target_warnings(amark_cmark_pathological_test)
 # あることと、後片付けの後の生存ブロック数 0 を確かめる
 naos_add_executable(amark_cmark_error_test SOURCES cmark_error_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_cmark_error_test)
+
+# markdown-renderer
+# 描画の入口のテスト（引数、設定の検証、追記、区切り、起点の末尾、決定性、フックの登録、巻き戻し、資源）
+naos_add_executable(amark_markdown_render_test SOURCES markdown_render_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_render_test)
