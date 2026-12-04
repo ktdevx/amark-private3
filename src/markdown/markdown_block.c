@@ -339,6 +339,292 @@ static amark_error_t render_block_quote(amark_markdown_context_t *ctx)
     return amark_md_writer_push_prefix(&ctx->writer, amark_slice_from_cstr("> "));
 }
 
+/* 項目の継続行の字下げに使う空白（番号 9 桁、区切り文字、空白 1 つの幅まで） */
+static const char item_indent[] = "           ";
+
+/* node が種類 type のリストなら真（node が NULL なら偽） */
+static bool is_list_of_type(const amark_node_t *node, amark_node_list_type_t type)
+{
+    return (node != NULL) && (amark_node_get_type(node) == AMARK_NODE_LIST) && (amark_node_get_list_type(node) == type);
+}
+
+/*
+ * 直前の兄弟の同種のリストの記号が previous（なければ 0）のときのリストの記号（3.1、3.2、3.6、3.7）。箇条書きは
+ * [設定の記号, '-', '*', '+'] から previous と異なる最初のもの、番号付きは previous がなければ設定の区切り文字、
+ * あれば previous でない方
+ */
+static char next_list_mark(const amark_markdown_options_t *opts, amark_node_list_type_t type, char previous)
+{
+    static const char bullets[] = {'-', '*', '+'};
+    size_t i;
+
+    if (type == AMARK_NODE_LIST_ORDERED)
+    {
+        if (previous == 0)
+        {
+            return opts->ordered_delimiter;
+        }
+
+        return (previous == '.') ? ')' : '.';
+    }
+
+    if (opts->bullet_char != previous)
+    {
+        return opts->bullet_char;
+    }
+
+    for (i = 0; i < sizeof(bullets); ++i)
+    {
+        if (bullets[i] != previous)
+        {
+            break;
+        }
+    }
+
+    return bullets[i];
+}
+
+/*
+ * リストの記号を木から求める: 直前の兄弟の同種のリストの連なりの先頭までさかのぼり、先頭から同じ規則で順に
+ * 決める（連なりの長さに比例。起点、フックが出力したリスト、記録のない場合に使う）
+ */
+static char list_mark_from_tree(const amark_markdown_context_t *ctx, const amark_node_t *list)
+{
+    const amark_markdown_options_t *opts = &ctx->renderer->opts;
+    amark_node_list_type_t type = amark_node_get_list_type(list);
+    const amark_node_t *node = list;
+    size_t count = 0;
+    char mark;
+
+    while (is_list_of_type(amark_node_get_previous(node), type))
+    {
+        node = amark_node_get_previous(node);
+        ++count;
+    }
+
+    mark = next_list_mark(opts, type, 0);
+    while (count > 0)
+    {
+        mark = next_list_mark(opts, type, mark);
+        --count;
+    }
+
+    return mark;
+}
+
+/*
+ * リスト list の記号。直前の兄弟が同種のリストでなければ最初の記号。そうなら、list の親のフレーム parent
+ * （なければ NULL）に直前の兄弟の記号が記録されていればそれを使い、なければ木から求める。フックが出力した
+ * リストも項目が記号をフレームに記録するため、連なりの記号は記録から順に決まる（連なりの長さに比例しない）
+ */
+static char list_mark(const amark_markdown_context_t *ctx, const amark_md_frame_t *parent, const amark_node_t *list)
+{
+    amark_node_list_type_t type = amark_node_get_list_type(list);
+    const amark_node_t *previous = amark_node_get_previous(list);
+
+    if (!is_list_of_type(previous, type))
+    {
+        return next_list_mark(&ctx->renderer->opts, type, 0);
+    }
+
+    if ((parent != NULL) && (parent->last_child == previous) && (parent->last_child_mark != 0))
+    {
+        return next_list_mark(&ctx->renderer->opts, type, parent->last_child_mark);
+    }
+
+    return list_mark_from_tree(ctx, list);
+}
+
+/* 箇条書き記号 c の line_bullets のビット */
+static unsigned bullet_bit(char c)
+{
+    switch (c)
+    {
+    case '-':
+        return AMARK_MD_BULLET_DASH;
+
+    case '*':
+        return AMARK_MD_BULLET_STAR;
+
+    default:
+        return AMARK_MD_BULLET_PLUS;
+    }
+}
+
+/*
+ * 箇条書きの記号 mark が、同じ行のリスト記号と合わせて行全体を区切り線にしうるなら、行にない記号に替える。
+ * 保留の区切りがなく印だけの行にいて（親の項目の印の直後）、mark が同じ行にあり、最初の項目が子を持たない
+ * （記号だけで行が終わる）場合に、[設定の記号, '-', '*', '+'] から行にない最初の記号を選ぶ。行に 3 種類とも
+ * あれば記号が混ざるため区切り線にならず、mark のままにする
+ */
+static char avoid_thematic_break(const amark_markdown_context_t *ctx, const amark_node_t *list, char mark)
+{
+    static const char bullets[] = {'-', '*', '+'};
+    const amark_md_writer_t *w = &ctx->writer;
+    const amark_node_t *first = amark_node_get_first_child(list);
+    size_t i;
+
+    if ((w->pending != 0) || (w->line != AMARK_MD_LINE_MARKERS) || ((w->line_bullets & bullet_bit(mark)) == 0u) ||
+        (first == NULL) || (amark_node_get_first_child(first) != NULL))
+    {
+        return mark;
+    }
+
+    if ((w->line_bullets & bullet_bit(ctx->renderer->opts.bullet_char)) == 0u)
+    {
+        return ctx->renderer->opts.bullet_char;
+    }
+
+    for (i = 0; i < sizeof(bullets); ++i)
+    {
+        if ((w->line_bullets & bullet_bit(bullets[i])) == 0u)
+        {
+            return bullets[i];
+        }
+    }
+
+    return mark;
+}
+
+/*
+ * リスト（ENTER）: 区切り、記号を決めてフレームに記録し（後の兄弟のリストの記号の選択に使う）、番号を
+ * 開始番号から数え始める
+ */
+static void render_list(amark_markdown_context_t *ctx)
+{
+    amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
+    const amark_node_t *node = ctx->walk->node;
+
+    amark_md_block_separate(ctx);
+
+    frame->mark = list_mark(ctx, &ctx->frames[ctx->frame_count - 2], node);
+    if (amark_node_get_list_type(node) == AMARK_NODE_LIST_BULLET)
+    {
+        frame->mark = avoid_thematic_break(ctx, node, frame->mark);
+    }
+
+    /* 項目の番号: last_child は最後に番号を付けた項目、next_number はその次の番号 */
+    frame->next_number = amark_node_get_list_start(node);
+    frame->last_child = NULL;
+}
+
+/* 番号 number の次の番号（9 桁の上限 AMARK_NODE_LIST_START_MAX を超えるなら開始番号 start、3.2） */
+static uint32_t next_item_number(uint32_t number, uint32_t start)
+{
+    return (number >= AMARK_NODE_LIST_START_MAX) ? start : (number + 1);
+}
+
+/*
+ * 番号付きのリスト list の項目 item の番号。リストのフレーム lf（なければ NULL）に最後に番号を付けた項目が
+ * あればそこから、なければ最初の項目から前の兄弟の数を数えて求め（同じ兄弟を 2 度数えない）、lf に記録する
+ */
+static uint32_t item_number(amark_md_frame_t *lf, const amark_node_t *list, const amark_node_t *item)
+{
+    uint32_t start = amark_node_get_list_start(list);
+    uint32_t number = start;
+    const amark_node_t *node;
+    size_t steps = 0;
+
+    for (node = amark_node_get_previous(item); node != NULL; node = amark_node_get_previous(node))
+    {
+        if ((lf != NULL) && (node == lf->last_child))
+        {
+            number = lf->next_number;
+            break;
+        }
+
+        ++steps;
+    }
+
+    while (steps > 0)
+    {
+        number = next_item_number(number, start);
+        --steps;
+    }
+
+    if (lf != NULL)
+    {
+        lf->last_child = item;
+        lf->next_number = next_item_number(number, start);
+    }
+
+    return number;
+}
+
+/*
+ * 項目（ENTER、3.1〜3.3、3.8）: 区切り、印（箇条書きは `記号 + ' '`、番号付きは `番号 + 区切り文字 + ' '`）、
+ * 継続行のプレフィックス（印と同じ幅の空白）。リストのフレームが組み込みで初期化されていない（リストを
+ * フックが出力した、または項目が起点）なら記号を list_mark で（リストの親のフレームの記録、なければ木から）
+ * 求めてリストのフレームに記録する（フックが出力したリストの記号も後の兄弟の選択に使われる）。最初の子は区切りを行わない
+ * ため印の直後から書かれ、子のない項目は印だけ（末尾の空白は行末処理で除かれる）
+ */
+static amark_error_t render_item(amark_markdown_context_t *ctx)
+{
+    const amark_node_t *node = ctx->walk->node;
+    const amark_node_t *list = amark_node_get_parent(node);
+    amark_md_frame_t *lf = NULL;
+    char marker[16];
+    size_t len = 0;
+    char digits[10];
+    size_t ndigits = 0;
+    uint32_t number;
+    char mark = ctx->renderer->opts.bullet_char;
+    amark_error_t err;
+
+    amark_md_block_separate(ctx);
+
+    if ((ctx->frame_count >= 2) && (list != NULL) && (ctx->frames[ctx->frame_count - 2].node == list))
+    {
+        lf = &ctx->frames[ctx->frame_count - 2];
+    }
+
+    if ((list != NULL) && (amark_node_get_type(list) == AMARK_NODE_LIST))
+    {
+        if ((lf != NULL) && (lf->mark != 0))
+        {
+            mark = lf->mark;
+        }
+        else
+        {
+            mark = list_mark(ctx, ((lf != NULL) && (ctx->frame_count >= 3)) ? &ctx->frames[ctx->frame_count - 3] : NULL,
+                             list);
+            if (lf != NULL)
+            {
+                lf->mark = mark;
+                lf->next_number = amark_node_get_list_start(list);
+                lf->last_child = NULL;
+            }
+        }
+
+        if (amark_node_get_list_type(list) == AMARK_NODE_LIST_ORDERED)
+        {
+            number = item_number(lf, list, node);
+
+            do
+            {
+                digits[ndigits++] = (char)('0' + (number % 10u));
+                number /= 10u;
+            } while (number > 0);
+
+            while (ndigits > 0)
+            {
+                marker[len++] = digits[--ndigits];
+            }
+        }
+    }
+
+    marker[len++] = mark;
+    marker[len++] = ' ';
+
+    err = amark_md_writer_marker(&ctx->writer, marker, len);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    return amark_md_writer_push_prefix(&ctx->writer, amark_slice_make(item_indent, len));
+}
+
 amark_error_t amark_md_block_render(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -386,8 +672,19 @@ amark_error_t amark_md_block_render(amark_markdown_context_t *ctx)
         amark_md_block_separate(ctx);
         return render_block_quote(ctx);
 
+    case AMARK_NODE_LIST:
+        if (enter)
+        {
+            render_list(ctx);
+        }
+
+        return AMARK_OK;
+
+    case AMARK_NODE_ITEM:
+        return enter ? render_item(ctx) : AMARK_OK;
+
     default:
-        /* 他の標準ブロック種別（list / item）の記法は後続の規則で加える。区切りだけを行う */
+        /* 標準ブロック種別はすべて上で扱う（拡張種別は amark_md_standard_render が扱う）。区切りだけを行う */
         if (enter)
         {
             amark_md_block_separate(ctx);

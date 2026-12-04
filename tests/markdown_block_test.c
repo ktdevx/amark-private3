@@ -4,11 +4,12 @@
  */
 
 /*
- * Markdown の標準ブロック種別（リスト以外）の出力のテスト。見出し（ATX と Setext、形式の選択）、区切り線と
- * その文字、フェンスのコードブロック（info、フェンスの文字と長さ、末尾の改行の補い、内容の空白の保持）、
- * HTML block、ブロック引用（印、継続行のプレフィックス、空行の `>`、入れ子）について、手で組んだ木の出力が
- * 期待どおりで、出力を commonmark で再パースした木の HTML が元の木の HTML と一致することを確かめる。
- * tight なリストの中での選択（改行だけの区切りで段落の直後の見出し・区切り線）はリストの出力と合わせて確かめる。
+ * Markdown の標準ブロック種別の出力のテスト。見出し（ATX と Setext、形式の選択）、区切り線とその文字、フェンスの
+ * コードブロック（info、フェンスの文字と長さ、末尾の改行の補い、内容の空白の保持）、HTML block、ブロック引用
+ * （印、継続行のプレフィックス、空行の `>`、入れ子）、リストと項目（記号と番号、継続行の字下げ、空の項目、
+ * tight / loose、隣接するリストの記号の切り替え、最初の子を印と同じ行に置くこと、tight な項目の中での見出し・
+ * 区切り線の選択、部分木の起点）について、手で組んだ木の出力が期待どおりで、出力を commonmark で再パースした
+ * 木の HTML が元の木の HTML と一致することを確かめる。
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
@@ -23,7 +24,9 @@
 
 #include "support/test_tree.h"
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 /* root を生 HTML と危険な URL を許可した設定で HTML にして out に書く */
@@ -133,6 +136,58 @@ static amark_node_t *test_document(amark_node_t *child)
     NAOS_REQUIRE_NOT_NULL(doc);
 
     return doc;
+}
+
+/* 種類 type、tight、開始番号 start のリストを作って返す（子なし） */
+static amark_node_t *test_list(amark_node_list_type_t type, bool tight, uint32_t start)
+{
+    amark_node_t *list = test_tree_node(AMARK_NODE_LIST);
+
+    NAOS_REQUIRE_NOT_NULL(list);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_type(list, type));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, tight));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_start(list, start));
+
+    return list;
+}
+
+/* child（NULL なら子なし）を持つ項目を作って返す */
+static amark_node_t *test_item(amark_node_t *child)
+{
+    amark_node_t *item = test_tree_node(AMARK_NODE_ITEM);
+
+    NAOS_REQUIRE_NOT_NULL(item);
+    if (child != NULL)
+    {
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(item, child));
+    }
+
+    return item;
+}
+
+/* list の末尾に段落 text だけを持つ項目を加えて list を返す */
+static amark_node_t *test_add_item(amark_node_t *list, const char *text)
+{
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(list, test_item(test_paragraph(text))));
+
+    return list;
+}
+
+/* parent の末尾に child を加える */
+static void test_append(amark_node_t *parent, amark_node_t *child)
+{
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(parent, child));
+}
+
+/* text、soft break、text を持つ段落を作って返す */
+static amark_node_t *test_paragraph_lines(const char *first, const char *second)
+{
+    amark_node_t *paragraph = test_paragraph(first);
+
+    test_append(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK));
+    test_append(paragraph, test_tree_literal(AMARK_NODE_TEXT, second));
+
+    return paragraph;
 }
 
 /* child だけを持つ document を既定の設定で確かめて破棄する */
@@ -456,6 +511,407 @@ NAOS_TEST(subtree_roots)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(bullet_list_items)
+{
+    amark_node_t *list = test_add_item(test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "a"), "b");
+    amark_node_t *doc = test_document(list);
+    amark_markdown_options_t opts;
+
+    /* 記号と空白 1 つ、tight なら項目の間に空行を出さない（3.1、3.4） */
+    test_check(doc, "- a\n- b\n");
+
+    /* 設定の記号 */
+    amark_markdown_options_init(&opts);
+    opts.bullet_char = '*';
+    test_check_with(doc, &opts, "* a\n* b\n");
+    opts.bullet_char = '+';
+    test_check_with(doc, &opts, "+ a\n+ b\n");
+
+    /* loose なら項目の間に空行 1 つ（3.5） */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, false));
+    test_check(doc, "- a\n\n- b\n");
+    amark_node_destroy(doc);
+
+    /* 継続行は記号と空白の幅だけ字下げする（3.1） */
+    test_check_single(
+        test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(test_paragraph_lines("a", "b"))),
+        "- a\n  b\n");
+}
+
+NAOS_TEST(ordered_list_numbers)
+{
+    amark_node_t *doc;
+    amark_markdown_options_t opts;
+
+    /* 開始番号から 1 ずつ増やす。開始番号 0 も有効（3.2） */
+    doc = test_document(test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 0), "a"), "b"));
+    test_check(doc, "0. a\n1. b\n");
+    amark_markdown_options_init(&opts);
+    opts.ordered_delimiter = ')';
+    test_check_with(doc, &opts, "0) a\n1) b\n");
+    amark_node_destroy(doc);
+
+    /* 9 桁を超えるなら開始番号（3.2） */
+    test_check_single(test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 999999999u), "a"), "b"),
+                      "999999999. a\n999999999. b\n");
+    test_check_single(
+        test_add_item(test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, false, 999999998u), "a"), "b"),
+                      "c"),
+        "999999998. a\n\n999999999. b\n\n999999998. c\n");
+
+    /* 継続行は番号・区切り文字・空白の幅だけ字下げする */
+    test_check_single(
+        test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 999999999u), test_item(test_paragraph_lines("a", "b"))),
+        "999999999. a\n           b\n");
+}
+
+NAOS_TEST(ten_items_indent)
+{
+    amark_node_t *list = test_list(AMARK_NODE_LIST_ORDERED, true, 1);
+    int i;
+
+    /* 番号の桁数が変わると継続行の字下げの幅も変わる（3.2） */
+    for (i = 0; i < 10; ++i)
+    {
+        test_append(list, test_item(test_paragraph_lines("a", "b")));
+    }
+
+    test_check_single(list, "1. a\n   b\n2. a\n   b\n3. a\n   b\n4. a\n   b\n5. a\n   b\n6. a\n   b\n7. a\n   b\n"
+                            "8. a\n   b\n9. a\n   b\n10. a\n    b\n");
+}
+
+NAOS_TEST(adjacent_lists_alternate_marks)
+{
+    amark_node_t *doc = test_document(test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "a"));
+    amark_node_t *item;
+    amark_markdown_options_t opts;
+
+    /* 隣接する箇条書きのリストは直前と異なる記号（3.6） */
+    test_append(doc, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "b"));
+    test_append(doc, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "c"));
+    test_check(doc, "- a\n\n* b\n\n- c\n");
+    amark_markdown_options_init(&opts);
+    opts.bullet_char = '*';
+    test_check_with(doc, &opts, "* a\n\n- b\n\n* c\n");
+    opts.bullet_char = '+';
+    test_check_with(doc, &opts, "+ a\n\n- b\n\n+ c\n");
+
+    /* 間に別種のリストがあれば隣接ではない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_type(amark_node_get_first_child(doc), AMARK_NODE_LIST_ORDERED));
+    test_check(doc, "1. a\n\n- b\n\n* c\n");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_type(amark_node_get_next(amark_node_get_first_child(doc)),
+                                                           AMARK_NODE_LIST_ORDERED));
+    test_check(doc, "1. a\n\n1) b\n\n- c\n");
+    amark_node_destroy(doc);
+
+    /* 隣接する番号付きのリストは直前と異なる区切り文字（3.7） */
+    doc = test_document(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "a"));
+    test_append(doc, test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 3), "b"));
+    test_check(doc, "1. a\n\n3) b\n");
+    opts.ordered_delimiter = ')';
+    test_check_with(doc, &opts, "1) a\n\n3. b\n");
+    amark_node_destroy(doc);
+
+    /* 項目の中で隣接するリスト（tight なら改行だけの区切り） */
+    item = test_item(test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "a"));
+    test_append(item, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "b"));
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item), "- - a\n  * b\n");
+}
+
+NAOS_TEST(item_first_child_on_marker_line)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc;
+    amark_node_t *quote;
+
+    amark_markdown_options_init(&opts);
+
+    /* 最初の子がリスト・ブロック引用・見出し・コード・HTML・区切り線なら印と同じ行から書く（3.8） */
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1),
+                                    test_item(test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "a"))),
+                      "- - a\n");
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 1),
+                                    test_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 2), "a"))),
+                      "1. 2. a\n");
+
+    quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), test_paragraph("a"));
+    test_append(quote, test_paragraph("b"));
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(quote)),
+                      "- > a\n  >\n  > b\n");
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(test_heading_text(2, "h"))),
+                      "- ## h\n");
+    test_check_single(
+        test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 1), test_item(test_code_block("a\n\nb\n", "x"))),
+        "1. ```x\n   a\n\n   b\n   ```\n");
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1),
+                                    test_item(test_tree_literal(AMARK_NODE_HTML_BLOCK, "<div>\nx\n</div>\n"))),
+                      "- <div>\n  x\n  </div>\n");
+
+    /* 区切り線は同じ行のリスト記号と同じ文字なら `_`（2.9） */
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1),
+                                      test_item(test_tree_node(AMARK_NODE_THEMATIC_BREAK))));
+    test_check(doc, "- ___\n");
+    opts.bullet_char = '*';
+    opts.thematic_break_char = '*';
+    test_check_with(doc, &opts, "* ___\n");
+    opts.thematic_break_char = '-';
+    test_check_with(doc, &opts, "* ---\n");
+    opts.bullet_char = '+';
+    opts.thematic_break_char = '*';
+    test_check_with(doc, &opts, "+ ***\n");
+    amark_node_destroy(doc);
+
+    /* 入れ子の項目の行の記号も同じ行の記号として扱う */
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 1),
+                                    test_item(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1),
+                                                            test_item(test_tree_node(AMARK_NODE_THEMATIC_BREAK))))),
+                      "1. - ___\n");
+}
+
+NAOS_TEST(tight_item_selects_forms_after_paragraph)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *item = test_item(test_paragraph("a"));
+    amark_node_t *doc;
+
+    amark_markdown_options_init(&opts);
+    opts.heading_style = AMARK_MARKDOWN_HEADING_SETEXT;
+
+    /* tight な項目の中の子の間は改行だけ（3.4）。段落の直後の見出しは ATX（2.7） */
+    test_append(item, test_heading_text(2, "h"));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item));
+    test_check_with(doc, &opts, "- a\n  ## h\n");
+    amark_node_destroy(doc);
+
+    /* 段落の直後の区切り線の `-` は `_`（2.9）。`*` はそのまま */
+    item = test_item(test_paragraph("a"));
+    test_append(item, test_tree_node(AMARK_NODE_THEMATIC_BREAK));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item));
+    test_check(doc, "- a\n  ___\n");
+    opts.thematic_break_char = '*';
+    test_check_with(doc, &opts, "- a\n  ***\n");
+    amark_node_destroy(doc);
+
+    /* 段落の後のコードとリストも改行だけで区切る */
+    item = test_item(test_paragraph("a"));
+    test_append(item, test_code_block("c\n", ""));
+    test_append(item, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "b"));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item));
+    test_check(doc, "- a\n  ```\n  c\n  ```\n  - b\n");
+    amark_node_destroy(doc);
+
+    /* loose な項目の中では空行で区切るため Setext・`-` のまま */
+    item = test_item(test_paragraph("a"));
+    test_append(item, test_heading_text(2, "h"));
+    test_append(item, test_tree_node(AMARK_NODE_THEMATIC_BREAK));
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, false, 1), item));
+    opts.thematic_break_char = '-';
+    test_check_with(doc, &opts, "- a\n\n  h\n  ---\n\n  ---\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(empty_items)
+{
+    amark_node_t *list = test_list(AMARK_NODE_LIST_BULLET, true, 1);
+    amark_node_t *doc;
+
+    /* 子のない項目は記号だけの行（3.3）。後の兄弟は次の行から */
+    test_append(list, test_item(NULL));
+    test_append(list, test_item(test_paragraph("b")));
+    test_append(list, test_item(NULL));
+    doc = test_document(list);
+    test_check(doc, "-\n- b\n-\n");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, false));
+    test_check(doc, "-\n\n- b\n\n-\n");
+    amark_node_destroy(doc);
+
+    test_check_single(test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 7), test_item(NULL)), "7.\n");
+
+    /* 空の項目の後のブロックは空行の後 */
+    doc = test_document(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(NULL)));
+    test_append(doc, test_paragraph("p"));
+    test_check(doc, "-\n\np\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(nested_quotes_and_lists)
+{
+    amark_node_t *inner_item = test_item(test_paragraph_lines("a", "b"));
+    amark_node_t *inner_quote;
+    amark_node_t *outer_quote;
+    amark_node_t *node;
+    int i;
+
+    /* 引用と項目の入れ子では各行に外側から順にすべてのプレフィックスを付ける（3.9） */
+    test_append(inner_item, test_paragraph("c"));
+    inner_quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE),
+                                test_tree_add(test_list(AMARK_NODE_LIST_BULLET, false, 1), inner_item));
+    outer_quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE),
+                                test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 1), test_item(inner_quote)));
+    test_check_single(outer_quote, "> 1. > - a\n>    >   b\n>    >\n>    >   c\n");
+
+    /* 深い入れ子（引用 > リスト > 項目 を 6 段） */
+    node = test_paragraph_lines("x", "y");
+    for (i = 0; i < 6; ++i)
+    {
+        node = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE),
+                             test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), test_item(node)));
+    }
+
+    test_check_single(node, "> - > - > - > - > - > - x\n>   >   >   >   >   >   y\n");
+
+    /* 項目 > リスト > 項目 の入れ子の継続行 */
+    node = test_paragraph_lines("x", "y");
+    for (i = 0; i < 3; ++i)
+    {
+        node = test_tree_add(test_list(AMARK_NODE_LIST_ORDERED, true, 10), test_item(node));
+    }
+
+    test_check_single(node, "10. 10. 10. x\n            y\n");
+}
+
+NAOS_TEST(tight_and_loose_lists)
+{
+    amark_node_t *item = test_item(test_paragraph("a"));
+    amark_node_t *list;
+    amark_node_t *doc;
+
+    /* tight: 項目の間と項目の子の間に空行を出さない（3.4） */
+    test_append(item, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "b"));
+    list = test_add_item(test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item), "c");
+    doc = test_document(list);
+    test_check(doc, "- a\n  - b\n- c\n");
+
+    /* loose: 項目の間と項目の子の間に空行 1 つ（3.5）。入れ子の tight なリストはそのまま */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, false));
+    test_check(doc, "- a\n\n  - b\n\n- c\n");
+
+    /* loose な項目の中の段落の間も空行 */
+    test_append(item, test_paragraph("d"));
+    test_check(doc, "- a\n\n  - b\n\n  d\n\n- c\n");
+    amark_node_destroy(doc);
+
+    /* リストの後の段落は空行の後 */
+    doc = test_document(test_paragraph("p"));
+    test_append(doc, test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "a"), "b"));
+    test_append(doc, test_paragraph("q"));
+    test_check(doc, "p\n\n1. a\n2. b\n\nq\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(list_subtree_roots)
+{
+    amark_node_t *doc = test_document(test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "a"));
+    amark_node_t *list;
+    amark_node_t *item = test_item(test_paragraph("x"));
+    amark_node_t *ordered;
+
+    /* 起点の項目・リストは木の中と同じ規則で出力する（1.2）。tight は親のリストから決める */
+    test_append(item, test_add_item(test_list(AMARK_NODE_LIST_BULLET, true, 1), "y"));
+    list = test_tree_add(test_list(AMARK_NODE_LIST_BULLET, true, 1), item);
+    test_append(doc, list);
+    test_check_render_with(item, NULL, "* x\n  - y\n");
+    test_check_render_with(list, NULL, "* x\n  - y\n");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, false));
+    test_check_render_with(item, NULL, "* x\n\n  - y\n");
+
+    /* 番号付きの 3 番目の項目と、隣接する番号付きのリストの起点 */
+    ordered = test_add_item(test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 8), "a"), "b"), "c");
+    test_append(doc, test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "p"));
+    test_append(doc, ordered);
+    test_check_render_with(amark_node_get_last_child(ordered), NULL, "10) c\n");
+    test_check_render_with(ordered, NULL, "8) a\n9) b\n10) c\n");
+
+    amark_node_destroy(doc);
+
+    /* 9 桁を超える位置の起点の項目は開始番号 */
+    ordered = test_add_item(
+        test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 999999999u), "a"), "b"), "c");
+    test_check_render_with(amark_node_get_last_child(ordered), NULL, "999999999. c\n");
+    amark_node_destroy(ordered);
+}
+
+/*
+ * input を commonmark でパースした木を opts で描画して expected と一致し、再パースした HTML が元と一致し、
+ * 再パースした木の描画も expected と同じ（冪等）ことを確かめる
+ */
+static void test_check_parsed(const char *input, const amark_markdown_options_t *opts, const char *expected)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *again = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+    test_check_with(doc, opts, expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(expected, strlen(expected), NULL, &again));
+    test_check_render_with(again, opts, expected);
+    amark_node_destroy(again);
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(marker_only_line_is_not_thematic_break)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 最初の項目が空の箇条書きのリストが印だけの行で同じ行の記号と同じ記号を使うと、行全体が区切り線になる
+     * （`- - -`）。行にない記号に替える
+     */
+    test_check_parsed("* - -\n", NULL, "- - *\n");
+    test_check_parsed("- * -\n", NULL, "- - *\n");
+    test_check_parsed("1. * - -\n", NULL, "1. - - *\n");
+    test_check_parsed("> * - -\n", NULL, "> - - *\n");
+    test_check_parsed("- a\n  * - -\n", NULL, "- a\n  - - *\n");
+
+    amark_markdown_options_init(&opts);
+    opts.bullet_char = '*';
+    test_check_parsed("* - -\n", &opts, "* * -\n");
+    test_check_parsed("- * -\n", &opts, "* * -\n");
+    test_check_parsed("1. * - -\n", &opts, "1. * * -\n");
+    test_check_parsed("> * - -\n", &opts, "> * * -\n");
+    test_check_parsed("- a\n  * - -\n", &opts, "* a\n  * * -\n");
+
+    /* 項目に内容があれば区切り線にならないため替えない */
+    test_check_parsed("- - - a\n", NULL, "- - - a\n");
+
+    /* 替えた記号はフレームに記録し、後の兄弟のリストはそれと異なる記号を使う（木からの `*` では 1 つにつながる） */
+    test_check_parsed("- *\n  - b\n", NULL, "- *\n  - b\n");
+}
+
+/* 何も書かないフック */
+static amark_error_t test_silent_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                      amark_node_iter_event_t event, void *user_data)
+{
+    (void)ctx;
+    (void)node;
+    (void)event;
+    (void)user_data;
+
+    return AMARK_OK;
+}
+
+NAOS_TEST(items_of_hooked_lists)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "a"));
+    amark_buffer_t out;
+    const char *expected = "1. a1) b\n2) c\n";
+
+    /*
+     * リストをフックが出力したとき、項目の記号と番号は木から求める（隣接するリストの区切り文字を含む）。
+     * リストの前の区切りはフックが担うため、何も書かないフックでは 2 つ目のリストが前の行に続く
+     */
+    test_append(doc, test_add_item(test_add_item(test_list(AMARK_NODE_LIST_ORDERED, true, 1), "b"), "c"));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(
+                                      renderer, amark_node_kind_get_standard(AMARK_NODE_LIST), test_silent_hook, NULL));
+    amark_buffer_init(&out);
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, &out));
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), out.data, out.len);
+    amark_buffer_deinit(&out);
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -473,7 +929,19 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(blocks_are_separated_by_blank_lines),
     NAOS_ADD_TEST(block_quote_prefixes),
     NAOS_ADD_TEST(nested_block_quotes),
-    NAOS_ADD_TEST(subtree_roots)
+    NAOS_ADD_TEST(subtree_roots),
+    NAOS_ADD_TEST(bullet_list_items),
+    NAOS_ADD_TEST(ordered_list_numbers),
+    NAOS_ADD_TEST(ten_items_indent),
+    NAOS_ADD_TEST(adjacent_lists_alternate_marks),
+    NAOS_ADD_TEST(item_first_child_on_marker_line),
+    NAOS_ADD_TEST(tight_item_selects_forms_after_paragraph),
+    NAOS_ADD_TEST(empty_items),
+    NAOS_ADD_TEST(nested_quotes_and_lists),
+    NAOS_ADD_TEST(tight_and_loose_lists),
+    NAOS_ADD_TEST(list_subtree_roots),
+    NAOS_ADD_TEST(marker_only_line_is_not_thematic_break),
+    NAOS_ADD_TEST(items_of_hooked_lists)
 )
 
 NAOS_MAIN(
