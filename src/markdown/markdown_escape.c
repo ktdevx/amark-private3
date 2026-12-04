@@ -166,10 +166,15 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
         return MD_TEXT_PLAIN;
 
     case '&':
-        /* text の末尾の `&` は後に続く出力が参照を作りうるため、行末でなければ前置する（安全側） */
+        /*
+         * text の末尾の `&` は後に続く出力が参照を作りうるため、行末か、後の出力が参照を続けられない文字で始まる
+         * とき（AMARK_MD_ESCAPE_AMP_PLAIN）でなければ前置する。text の中の `&` と同じく、実際に後に書く文字だけで
+         * 決めるため、text が 1 つにつながった再パースの木でも同じ判定になる（9.3）
+         */
         if (last)
         {
-            return ((flags & AMARK_MD_ESCAPE_LINE_END) != 0) ? MD_TEXT_PLAIN : MD_TEXT_ESCAPE;
+            return ((flags & (AMARK_MD_ESCAPE_LINE_END | AMARK_MD_ESCAPE_AMP_PLAIN)) != 0) ? MD_TEXT_PLAIN
+                                                                                           : MD_TEXT_ESCAPE;
         }
 
         return amp_starts_reference(data, len, i) ? MD_TEXT_ESCAPE : MD_TEXT_PLAIN;

@@ -173,11 +173,53 @@ amark_md_neighbor_t amark_md_neighbor(const amark_markdown_context_t *ctx, const
     }
 }
 
+/* node がフックのない line break か */
+static bool plain_line_break(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    return (node != NULL) && (amark_node_get_type(node) == AMARK_NODE_LINE_BREAK) && !has_hook(ctx, node);
+}
+
+/*
+ * フックのない line break node から始まる line break の並びが、ブロックの内容の末尾まで続くか（書かない並び）。
+ * 状態を持たない走査で、並びの長さに比例する
+ */
+static bool break_run_reaches_end(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found = node;
+
+    do
+    {
+        found = find_output(ctx, amark_node_get_parent(found), amark_node_get_next(found), NULL, true, &end);
+    } while (plain_line_break(ctx, found));
+
+    return (found == NULL) && (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK);
+}
+
 bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
+    const amark_node_t *end = NULL;
+    const amark_node_t *next;
+
     /* 前後のどちらかが段落・見出し・強調の端、soft break、line break なら、改行は空行や開けない区切りを生む */
-    return ctx->in_atx_heading || (amark_md_neighbor(ctx, node, false) != AMARK_MD_NEIGHBOR_OTHER) ||
-           (amark_md_neighbor(ctx, node, true) != AMARK_MD_NEIGHBOR_OTHER);
+    if (ctx->in_atx_heading || (amark_md_neighbor(ctx, node, false) != AMARK_MD_NEIGHBOR_OTHER))
+    {
+        return true;
+    }
+
+    if (amark_md_neighbor(ctx, node, true) == AMARK_MD_NEIGHBOR_OTHER)
+    {
+        return false;
+    }
+
+    /*
+     * 後が行に書く line break（バックスラッシュの形式。前が soft break なら空白 2 つの形式にしない）なら、改行の
+     * 後の行は `\` だけの行になり、再パースで同じ soft break と line break に戻る（9.1、9.2）。`&#10;` で書く
+     * line break（強調の最後の子）や書かない末尾の並びの前は参照にする
+     */
+    next = find_output(ctx, amark_node_get_parent(node), amark_node_get_next(node), NULL, true, &end);
+    return !plain_line_break(ctx, next) || (amark_md_neighbor(ctx, next, true) == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE) ||
+           break_run_reaches_end(ctx, next);
 }
 
 /*
@@ -229,24 +271,19 @@ amark_md_line_break_form_t amark_md_line_break_form(const amark_markdown_context
     }
 
     /*
-     * 空白 2 つの形式は、行の内容がない位置（段落・見出しの先頭、line break の直後）では空行になり、強調の最初の
-     * 子では開きの直後が空白になって開けず、行が HTML のタグだけなら HTML block の開始になりうるため、
-     * バックスラッシュの形式で書く（再パースは元と同じ）
+     * 空白 2 つの形式は、行の内容がない位置（段落・見出しの先頭、soft break・line break の直後）では空行になり、
+     * 強調の最初の子では開きの直後が空白になって開けず、行が HTML のタグだけなら HTML block の開始になりうる
+     * ため、バックスラッシュの形式で書く（再パースは元と同じ）
      */
     before = amark_md_neighbor(ctx, node, false);
     if ((before == AMARK_MD_NEIGHBOR_BLOCK_EDGE) || (before == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE) ||
-        (before == AMARK_MD_NEIGHBOR_LINE_BREAK) || only_html_before(ctx, node))
+        (before == AMARK_MD_NEIGHBOR_LINE_BREAK) || (before == AMARK_MD_NEIGHBOR_SOFT_BREAK) ||
+        only_html_before(ctx, node))
     {
         return AMARK_MD_LINE_BREAK_FORM_BACKSLASH;
     }
 
     return AMARK_MD_LINE_BREAK_FORM_SPACES;
-}
-
-/* node がフックのない line break か */
-static bool plain_line_break(const amark_markdown_context_t *ctx, const amark_node_t *node)
-{
-    return (node != NULL) && (amark_node_get_type(node) == AMARK_NODE_LINE_BREAK) && !has_hook(ctx, node);
 }
 
 bool amark_md_line_break_trailing(amark_markdown_context_t *ctx, const amark_node_t *node)

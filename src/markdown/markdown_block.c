@@ -323,6 +323,12 @@ static amark_error_t render_code_block(amark_markdown_context_t *ctx)
     amark_error_t err;
 
     err = write_repeated(&ctx->writer, fence_char, fence);
+    if ((err == AMARK_OK) && (info.len > 0) && (info.data[0] == fence_char))
+    {
+        /* フェンスの文字で始まる info はフェンスの並びにつながるため、最初の文字を前置する（9.1） */
+        err = amark_md_writer_content(&ctx->writer, "\\", 1);
+    }
+
     if (err == AMARK_OK)
     {
         err = amark_md_escape_info(&ctx->writer, info);

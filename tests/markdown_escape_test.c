@@ -182,11 +182,85 @@ NAOS_TEST(ampersand_that_may_start_a_reference)
     test_check_text("a&", "a&\n");
     test_check_text("a&;", "a&;\n");
 
-    /* text の末尾の `&` は、後に text が続くなら参照を作りうるため前置する。段落の末尾ならそのまま */
+    /*
+     * text の末尾の `&` は、後に続く出力が英数字か `#` で始まりうるときだけ前置する（参照を作りうる）。空白など
+     * 参照を作れない文字で始まる text の前と段落の末尾ではそのまま（text が 1 つにつながっても同じ判定。9.3）
+     */
     test_check_texts("a&", "amp;", "a\\&amp;\n");
     test_check_texts("a&", "#35;", "a\\&#35;\n");
-    test_check_texts("a&", " b", "a\\& b\n");
+    test_check_texts("a&", " b", "a& b\n");
+    test_check_texts("a&", ";", "a&;\n");
     test_check_texts("a&", "", "a&\n");
+}
+
+NAOS_TEST(ampersand_before_break_reference)
+{
+    amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    amark_node_t *emphasis = test_tree_node(AMARK_NODE_EMPHASIS);
+
+    /*
+     * `&#10;` で書く soft break / line break の前の `&` は参照を作れないためそのまま書く。再パースでは `&` と改行が
+     * 1 つの text になり、その中の `&` もそのまま書かれるため、再描画が同じになる（9.3）
+     */
+    NAOS_REQUIRE_NOT_NULL(doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_TEXT, "a&")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_check_render(doc, "a&&#10;\n");
+    test_check_reparse("a&&#10;\n", "a&\n");
+    test_check_text("a&\n", "a&&#10;\n");
+
+    amark_node_destroy(doc);
+
+    /* 強調の最後の子の line break（`&#10;`）の前も同じ */
+    doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    paragraph = test_tree_node(AMARK_NODE_PARAGRAPH);
+    NAOS_REQUIRE_NOT_NULL(doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, paragraph));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, emphasis));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_literal(AMARK_NODE_TEXT, "b&")));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_render(doc, "*b&&#10;*\n");
+    amark_node_destroy(doc);
+}
+
+/* markdown を commonmark でパースして opts で描画し、出力が expected で、その再パースの描画も同じことを確かめる */
+static void test_check_idempotent(const char *markdown, const amark_markdown_options_t *opts, const char *expected)
+{
+    amark_node_t *doc = NULL;
+    amark_buffer_t first;
+    amark_buffer_t second;
+
+    amark_buffer_init(&first);
+    amark_buffer_init(&second);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(markdown, strlen(markdown), NULL, &doc));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_render(doc, opts, &first));
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), first.data, first.len);
+    amark_node_destroy(doc);
+
+    doc = NULL;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(first.data, first.len, NULL, &doc));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_render(doc, opts, &second));
+    NAOS_CHECK_MEM_EQ(first.data, first.len, second.data, second.len);
+    amark_node_destroy(doc);
+    amark_buffer_deinit(&first);
+    amark_buffer_deinit(&second);
+}
+
+NAOS_TEST(ampersand_split_and_joined_texts_are_idempotent)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * パーサは `&` と soft break の後の行を別の text にし、line break の前の soft break を残す。末尾の `&` の判定は
+     * 後に実際に書く文字（改行、`\` の行）で決まるため、text が 1 つにつながる 2 回目の描画でも変わらない（9.3）
+     */
+    test_check_idempotent("\n-&\n\\\n_<#", NULL, "\\-&\n\\\n\\_\\<#\n");
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 20;
+    test_check_idempotent("\n-&\n\\\n_<#", &opts, "\\-&\n\\\n\\_\\<#\n");
 }
 
 NAOS_TEST(line_start_block_characters)
@@ -605,6 +679,8 @@ NAOS_SUITE(markdown_escape,
     NAOS_ADD_TEST(underscore_inside_and_at_word_edges),
     NAOS_ADD_TEST(exclamation_before_bracket_and_link),
     NAOS_ADD_TEST(ampersand_that_may_start_a_reference),
+    NAOS_ADD_TEST(ampersand_before_break_reference),
+    NAOS_ADD_TEST(ampersand_split_and_joined_texts_are_idempotent),
     NAOS_ADD_TEST(line_start_block_characters),
     NAOS_ADD_TEST(number_followed_by_list_delimiter),
     NAOS_ADD_TEST(leading_and_trailing_blanks_become_references),

@@ -403,6 +403,12 @@ NAOS_TEST(code_block_fence_and_info)
     doc = test_document(test_code_block("a\n~~~\n", "x"));
     test_check_with(doc, &opts, "~~~~x\na\n~~~\n~~~~\n");
     amark_node_destroy(doc);
+
+    /* フェンスの文字で始まる info は最初の文字を前置してフェンスの並びにつなげない（9.1） */
+    doc = test_document(test_code_block("a\n", "~"));
+    test_check_with(doc, &opts, "~~~\\~\na\n~~~\n");
+    amark_node_destroy(doc);
+    test_check_single(test_code_block("a\n", "~`"), "~~~\\~`\na\n~~~\n");
 }
 
 NAOS_TEST(code_block_without_trailing_newline)

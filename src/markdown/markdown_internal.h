@@ -241,6 +241,8 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
 /* amark_md_escape_text の flags */
 #define AMARK_MD_ESCAPE_LINE_END 1u    /* text の後が行末（最後の空白・タブを参照にする） */
 #define AMARK_MD_ESCAPE_BEFORE_LINK 2u /* text の後に link が続く（末尾の `!` をエスケープする） */
+/* text の後の出力が参照を続けられない文字で始まる（末尾の `&` をそのまま書く） */
+#define AMARK_MD_ESCAPE_AMP_PLAIN 4u
 
 /*
  * text を文脈依存のエスケープ表（5.1〜5.5）に従って組み込みの text として書く。行の内容の先頭と数字の並びの

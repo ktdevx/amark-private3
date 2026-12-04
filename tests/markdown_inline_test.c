@@ -452,12 +452,17 @@ NAOS_TEST(approx_trailing_line_break)
 NAOS_TEST(approx_blank_line_soft_breaks)
 {
     amark_markdown_options_t opts;
+    amark_markdown_options_t wrap;
     amark_node_t *doc = NULL;
     amark_node_t *paragraph = test_make_paragraph(&doc);
     amark_node_t *heading;
+    amark_node_t *emphasis;
 
     amark_markdown_options_init(&opts);
     opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+    amark_markdown_options_init(&wrap);
+    wrap.wrap_width = 20;
+    wrap.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
 
     /* 連続する soft break は `&#10;`（再パースで内容が `\n` の text。HTML は同一） */
     test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
@@ -485,8 +490,40 @@ NAOS_TEST(approx_blank_line_soft_breaks)
     NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
     test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
     test_check_approx(doc, NULL, "a\\\n&#10;\\\nb\n", "<p>a<br />\n\n<br />\nb</p>\n");
-    test_check_approx(doc, &opts, "a  \n&#10;  \nb\n", "<p>a<br />\n\n<br />\nb</p>\n");
+    /* soft break の直後の line break は空白 2 つの設定でもバックスラッシュの形式（改行で書く soft break と同じ規則） */
+    test_check_approx(doc, &opts, "a  \n&#10;\\\nb\n", "<p>a<br />\n\n<br />\nb</p>\n");
     test_check_reparse(doc, "a\\\n&#10;\\\nb\n");
+    amark_node_destroy(doc);
+
+    /*
+     * 行に書く line break の直前の soft break は改行のまま書き、line break は次の行の `\` だけにする（パーサが
+     * 生成する形。再パースで同じ soft break と line break に戻る。折り返しでも同じ。8.3、9.1〜9.3）
+     */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a&");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_with(doc, NULL, "a&\n\\\nb\n");
+    test_check_with(doc, &opts, "a&\n\\\nb\n");
+    test_check_with(doc, &wrap, "a&\n\\\nb\n");
+    amark_node_destroy(doc);
+
+    /* line break を `&#10;` で書く強調の最後の子や、書かない末尾の line break の前の soft break は `&#10;` のまま */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    emphasis = test_add_node(paragraph, AMARK_NODE_EMPHASIS);
+    test_add_literal(emphasis, AMARK_NODE_TEXT, "b");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(emphasis, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_render_with(doc, &wrap, "a*b&#10;&#10;*\n");
+    amark_node_destroy(doc);
+
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_check_render_with(doc, &wrap, "a&#10;\n");
     amark_node_destroy(doc);
 
     /* 見出しの先頭・末尾の soft break と、soft break だけの見出し */

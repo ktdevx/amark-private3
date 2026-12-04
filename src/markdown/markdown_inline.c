@@ -77,12 +77,16 @@ static const amark_node_t *next_output(const amark_markdown_context_t *ctx, cons
 /*
  * text の後に続く出力の判定（エスケープの flags）。次に出力されるノード（next_output）がなく親がブロック（または
  * 起点に達した）なら行末。見つかったノードが行末処理で書く soft break / line break なら行末（`&#10;` で書くものは
- * 行末でない）、link なら link が続く
+ * 行末でないが、参照を続けられない `&` で始まる）、link なら link が続く。フックのない text は最初のバイトが
+ * ASCII 英数字・`#` でなければ参照を続けられない（text の中の `&` の判定と同じ）。フックの出力は分からないため、
+ * それ以外は末尾の `&` を前置する（安全側）
  */
 static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     const amark_node_t *next;
     amark_node_type_t type;
+    amark_slice_t literal;
+    unsigned char first;
     bool block_end;
 
     next = next_output(ctx, node, &block_end);
@@ -94,13 +98,29 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
     type = amark_node_get_type(next);
     if (type == AMARK_NODE_SOFT_BREAK)
     {
-        return amark_md_softbreak_entity(ctx, next) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+        return amark_md_softbreak_entity(ctx, next) ? AMARK_MD_ESCAPE_AMP_PLAIN : AMARK_MD_ESCAPE_LINE_END;
     }
 
     if (type == AMARK_NODE_LINE_BREAK)
     {
         /* 末尾で書かない line break の前も行末 */
-        return (amark_md_line_break_form(ctx, next) == AMARK_MD_LINE_BREAK_FORM_ENTITY) ? 0u : AMARK_MD_ESCAPE_LINE_END;
+        return (amark_md_line_break_form(ctx, next) == AMARK_MD_LINE_BREAK_FORM_ENTITY) ? AMARK_MD_ESCAPE_AMP_PLAIN
+                                                                                        : AMARK_MD_ESCAPE_LINE_END;
+    }
+
+    if ((type == AMARK_NODE_TEXT) &&
+        (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(next)) == NULL))
+    {
+        /* next_output は空の text を飛ばすため、literal は 1 バイト以上 */
+        literal = amark_node_get_literal(next);
+        first = (unsigned char)literal.data[0];
+        if (!(((first >= '0') && (first <= '9')) || ((first >= 'A') && (first <= 'Z')) ||
+              ((first >= 'a') && (first <= 'z')) || (first == '#')))
+        {
+            return AMARK_MD_ESCAPE_AMP_PLAIN;
+        }
+
+        return 0u;
     }
 
     return (type == AMARK_NODE_LINK) ? AMARK_MD_ESCAPE_BEFORE_LINK : 0u;
