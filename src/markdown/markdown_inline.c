@@ -15,6 +15,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 /* フックのない拡張インライン種別か（自身の記法を出さないため、後続の判定は 1 段上へ進める） */
 static bool is_transparent_inline(const amark_markdown_context_t *ctx, const amark_node_t *node)
@@ -88,6 +89,163 @@ static unsigned text_flags(const amark_markdown_context_t *ctx, const amark_node
     }
 }
 
+/* c を count 個、内容として書く */
+static amark_error_t write_repeated(amark_md_writer_t *w, char c, size_t count)
+{
+    char chunk[16];
+    size_t n;
+    amark_error_t err;
+
+    memset(chunk, c, sizeof(chunk));
+    while (count > 0)
+    {
+        n = (count < sizeof(chunk)) ? count : sizeof(chunk);
+        err = amark_md_writer_content(w, chunk, n);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        count -= n;
+    }
+
+    return AMARK_OK;
+}
+
+/*
+ * コードスパン（4.5、4.6）: 内容に現れない最短のバッククォートの並び、必要なら両側に空白 1 つ、内容、同じ並び。
+ * 内容はエスケープせず（5.11）、改行は空白として書く（パーサの正規化と同じ）
+ */
+static amark_error_t render_code(amark_md_writer_t *w, amark_slice_t literal)
+{
+    bool pad = false;
+    size_t ticks = amark_md_code_ticks(literal, &pad);
+    size_t start = 0;
+    size_t i;
+    amark_error_t err;
+
+    err = write_repeated(w, '`', ticks);
+    if ((err == AMARK_OK) && pad)
+    {
+        err = amark_md_writer_content(w, " ", 1);
+    }
+
+    for (i = 0; (err == AMARK_OK) && (i <= literal.len); ++i)
+    {
+        if ((i < literal.len) && (literal.data[i] != '\n'))
+        {
+            continue;
+        }
+
+        err = amark_md_writer_content(w, literal.data + start, i - start);
+        if ((err == AMARK_OK) && (i < literal.len))
+        {
+            err = amark_md_writer_content(w, " ", 1);
+        }
+
+        start = i + 1;
+    }
+
+    if ((err == AMARK_OK) && pad)
+    {
+        err = amark_md_writer_content(w, " ", 1);
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = write_repeated(w, '`', ticks);
+    }
+
+    return err;
+}
+
+/* line break（4.3、4.4）: 設定の形式の記法（`\` または空白 2 つ）と行末処理 */
+static amark_error_t render_line_break(amark_markdown_context_t *ctx)
+{
+    amark_error_t err;
+
+    if (ctx->renderer->opts.line_break == AMARK_MARKDOWN_LINE_BREAK_SPACES)
+    {
+        err = amark_md_writer_content(&ctx->writer, "  ", 2);
+    }
+    else
+    {
+        err = amark_md_writer_content(&ctx->writer, "\\", 1);
+    }
+
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    return amark_md_writer_newline(&ctx->writer);
+}
+
+/*
+ * link / image（4.8〜4.10）。ENTER: オートリンクの形の link なら `<` 内容 `>` を書いて子の省略を要求し、
+ * そうでなければ `[`（image は `![`）。EXIT: オートリンクの形なら何もせず、そうでなければ `](`、リンク先、
+ * title が空でなければ空白と title、`)`。強調のスコープのフレームはフレームを積むときに用意される
+ */
+static amark_error_t render_link(amark_markdown_context_t *ctx, const amark_node_t *node, bool image)
+{
+    amark_md_writer_t *w = &ctx->writer;
+    amark_slice_t inner;
+    amark_slice_t title;
+    amark_error_t err;
+    bool autolink = !image && amark_md_autolink_form(node, ctx->renderer->opts.use_autolinks, &inner);
+
+    if (ctx->walk->event == AMARK_NODE_ITER_ENTER)
+    {
+        if (!autolink)
+        {
+            return image ? amark_md_writer_content(w, "![", 2) : amark_md_writer_content(w, "[", 1);
+        }
+
+        /* 内容は空白・山括弧・制御文字を含まないため、生のまま囲む */
+        err = amark_md_writer_content(w, "<", 1);
+        if (err == AMARK_OK)
+        {
+            err = amark_md_writer_content(w, inner.data, inner.len);
+        }
+
+        if (err == AMARK_OK)
+        {
+            err = amark_md_writer_content(w, ">", 1);
+        }
+
+        amark_node_walk_skip_children(ctx->walk);
+        return err;
+    }
+
+    if (autolink)
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_md_writer_content(w, "](", 2);
+    if (err == AMARK_OK)
+    {
+        err = amark_md_escape_url(w, amark_node_get_url(node));
+    }
+
+    title = amark_node_get_title(node);
+    if ((err == AMARK_OK) && (title.len > 0))
+    {
+        err = amark_md_writer_content(w, " ", 1);
+        if (err == AMARK_OK)
+        {
+            err = amark_md_escape_title(w, title);
+        }
+    }
+
+    if (err == AMARK_OK)
+    {
+        err = amark_md_writer_content(w, ")", 1);
+    }
+
+    return err;
+}
+
 amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -115,8 +273,25 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 
         return amark_md_writer_newline(&ctx->writer);
 
+    case AMARK_NODE_LINE_BREAK:
+        return render_line_break(ctx);
+
+    case AMARK_NODE_CODE:
+        return render_code(&ctx->writer, amark_node_get_literal(node));
+
+    case AMARK_NODE_LINK:
+        return render_link(ctx, node, false);
+
+    case AMARK_NODE_IMAGE:
+        return render_link(ctx, node, true);
+
+    case AMARK_NODE_HTML_INLINE:
+        /* 内容を変換せずに書く。内容の改行の後には行頭プレフィックスが付く（4.11、5.11） */
+        literal = amark_node_get_literal(node);
+        return amark_md_writer_raw(&ctx->writer, literal.data, literal.len);
+
     default:
-        /* 他の標準インライン種別の記法は後続の規則で加える */
+        /* emphasis / strong の記法は強調の計画で加える */
         return AMARK_OK;
     }
 }

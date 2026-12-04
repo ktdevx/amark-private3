@@ -8,12 +8,14 @@
  * 端の `_`、`![` と link の前の `!`、`&amp` `&#` と `& `、行の内容の先頭の `# > - + = ~` と数字の並びの後の
  * `.` `)`、行頭と行末の空白・タブの参照、改行と制御文字の参照）について、手で組んだ木の出力が期待どおりで、
  * 出力を commonmark で再パースした段落の text（分割された text をつなげたもの）が元の text と同じになることを
- * 確かめる。リンク先・title・info・コードスパン・フェンス・オートリンクの出力はインラインの出力と合わせて
+ * 確かめる。リンク先（山括弧の形と囲まない形）・title・info・コードスパン（囲みの長さと空白の補い）・フェンスの
+ * 長さ・オートリンクの形になる条件とならない条件は、出力が期待どおりで、再パースした木の HTML が元と一致することを
  * 確かめる。
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
 #include <amark/error.h>
+#include <amark/html.h>
 #include <amark/markdown.h>
 #include <amark/node.h>
 #include <amark/node_kind.h>
@@ -23,6 +25,7 @@
 
 #include "support/test_tree.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -416,6 +419,186 @@ NAOS_TEST(inline_root_text)
     amark_node_destroy(text);
 }
 
+/* root を生 HTML と危険な URL を許可した設定で HTML にして out に書く */
+static void test_html(const amark_node_t *root, amark_buffer_t *out)
+{
+    amark_html_options_t opts;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = true;
+    opts.allow_dangerous_urls = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(root, &opts, out));
+}
+
+/* root を opts（NULL なら既定）で描画して expected と一致し、再パースした木の HTML が root の HTML と一致する */
+static void test_check_html_with(const amark_node_t *root, const amark_markdown_options_t *opts, const char *expected)
+{
+    amark_node_t *doc = NULL;
+    amark_buffer_t out;
+    amark_buffer_t original;
+    amark_buffer_t reparsed;
+
+    amark_buffer_init(&out);
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_render(root, opts, &out));
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), out.data, out.len);
+    amark_buffer_deinit(&out);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(expected, strlen(expected), NULL, &doc));
+    amark_buffer_init(&original);
+    amark_buffer_init(&reparsed);
+    test_html(root, &original);
+    test_html(doc, &reparsed);
+    NAOS_CHECK_MEM_EQ(original.data, original.len, reparsed.data, reparsed.len);
+    amark_buffer_deinit(&original);
+    amark_buffer_deinit(&reparsed);
+    amark_node_destroy(doc);
+}
+
+/* document > paragraph > inline の木で test_check_html_with を行い、木を破棄する */
+static void test_check_inline_with(amark_node_t *inline_node, const amark_markdown_options_t *opts,
+                                   const char *expected)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, inline_node));
+    test_check_html_with(doc, opts, expected);
+    amark_node_destroy(doc);
+}
+
+/* url と title を持ち、子に text "a" を持つ link */
+static amark_node_t *test_link_a(const char *url, const char *title)
+{
+    return test_tree_add(test_tree_link(AMARK_NODE_LINK, url, title), test_tree_literal(AMARK_NODE_TEXT, "a"));
+}
+
+/* 子の text が text の link（オートリンクの形の候補） */
+static amark_node_t *test_link_text(const char *url, const char *title, const char *text)
+{
+    return test_tree_add(test_tree_link(AMARK_NODE_LINK, url, title), test_tree_literal(AMARK_NODE_TEXT, text));
+}
+
+NAOS_TEST(link_destination)
+{
+    /* 空、または空白・制御文字を含むリンク先は山括弧で囲み、中の `<` `>` `\` を前置する（5.7） */
+    test_check_inline_with(test_link_a("", ""), NULL, "[a](<>)\n");
+    test_check_inline_with(test_link_a("a b", ""), NULL, "[a](<a b>)\n");
+    test_check_inline_with(test_link_a("<a b>", ""), NULL, "[a](<\\<a b\\>>)\n");
+    test_check_inline_with(test_link_a("a\\ b", ""), NULL, "[a](<a\\\\ b>)\n");
+    test_check_inline_with(test_link_a("a(b) c", ""), NULL, "[a](<a(b) c>)\n");
+    test_check_inline_with(test_link_a("a\nb", ""), NULL, "[a](<a&#10;b>)\n");
+
+    /* 囲まない形では括弧・`\`・山括弧と文字参照になりうる `&` を前置する（5.8） */
+    test_check_inline_with(test_link_a("/u", ""), NULL, "[a](/u)\n");
+    test_check_inline_with(test_link_a("a(b)", ""), NULL, "[a](a\\(b\\))\n");
+    test_check_inline_with(test_link_a("a)", ""), NULL, "[a](a\\))\n");
+    test_check_inline_with(test_link_a("a\\b", ""), NULL, "[a](a\\\\b)\n");
+    test_check_inline_with(test_link_a("a<b>", ""), NULL, "[a](a\\<b\\>)\n");
+    test_check_inline_with(test_link_a("a&amp;b", ""), NULL, "[a](a\\&amp;b)\n");
+    test_check_inline_with(test_link_a("a&b", ""), NULL, "[a](a\\&b)\n");
+    test_check_inline_with(test_link_a("a?x=1&y=2", ""), NULL, "[a](a?x=1\\&y=2)\n");
+}
+
+NAOS_TEST(link_title)
+{
+    /* title は `"` で囲み、`"` `\` を前置し、改行は参照にする（5.9） */
+    test_check_inline_with(test_link_a("/u", "t"), NULL, "[a](/u \"t\")\n");
+    test_check_inline_with(test_link_a("/u", "a\"b"), NULL, "[a](/u \"a\\\"b\")\n");
+    test_check_inline_with(test_link_a("/u", "a\\b"), NULL, "[a](/u \"a\\\\b\")\n");
+    test_check_inline_with(test_link_a("/u", "a\nb"), NULL, "[a](/u \"a&#10;b\")\n");
+    test_check_inline_with(test_link_a("/u", "a&amp;"), NULL, "[a](/u \"a\\&amp;\")\n");
+    test_check_inline_with(test_link_a("/u", "(a) 'b'"), NULL, "[a](/u \"(a) 'b'\")\n");
+    test_check_inline_with(test_link_a("", "t"), NULL, "[a](<> \"t\")\n");
+}
+
+/* literal と info を持つコードブロックだけの document で出力と再パースを確かめる */
+static void test_check_code_block(const char *literal, const char *info, const char *expected)
+{
+    amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *code = test_tree_literal(AMARK_NODE_CODE_BLOCK, literal);
+
+    NAOS_REQUIRE_NOT_NULL(doc);
+    NAOS_REQUIRE_NOT_NULL(code);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_info(code, amark_slice_from_cstr(info)));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, code));
+    test_check_html_with(doc, NULL, expected);
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(info_string_and_fence)
+{
+    /* info の `\` と文字参照になりうる `&` を前置し、先頭・末尾の空白は参照にする（5.10） */
+    test_check_code_block("x\n", "a\\b", "```a\\\\b\nx\n```\n");
+    test_check_code_block("x\n", "&ouml;", "```\\&ouml;\nx\n```\n");
+    test_check_code_block("x\n", " a ", "```&#32;a&#32;\nx\n```\n");
+    test_check_code_block("x\n", "a b", "```a b\nx\n```\n");
+
+    /* info がバッククォートを含めばチルダのフェンス（2.12） */
+    test_check_code_block("x\n", "a`b", "~~~a`b\nx\n~~~\n");
+
+    /* 内容のフェンス文字の最長の連続 + 1、最小 3（2.11） */
+    test_check_code_block("````\n", "", "`````\n````\n`````\n");
+    test_check_code_block("``\n", "", "```\n``\n```\n");
+}
+
+/* 内容が literal のコードスパンの出力と再パースを確かめる */
+static void test_check_code_span(const char *literal, const char *expected)
+{
+    test_check_inline_with(test_tree_literal(AMARK_NODE_CODE, literal), NULL, expected);
+}
+
+NAOS_TEST(code_span)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph;
+
+    /* 内容に現れない最短のバッククォートの並びで囲む（4.5）。内容はエスケープしない（5.11） */
+    test_check_code_span("a", "`a`\n");
+    test_check_code_span("a`b", "``a`b``\n");
+    test_check_code_span("a``b`c", "```a``b`c```\n");
+    test_check_code_span("*a* \\ <b>", "`*a* \\ <b>`\n");
+
+    /* バッククォートで始まるか終わる、または空白で始まり空白で終わり空白だけでないなら空白を補う（4.6） */
+    test_check_code_span("`a", "`` `a ``\n");
+    test_check_code_span("a`", "`` a` ``\n");
+    test_check_code_span(" a ", "`  a  `\n");
+    test_check_code_span(" a", "` a`\n");
+    test_check_code_span("  ", "`  `\n");
+
+    /* 内容の改行は空白として書く（再パースでも空白になる） */
+    paragraph = test_make_paragraph(&doc);
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_literal(AMARK_NODE_CODE, "a\nb")));
+    test_check_render(doc, "`a b`\n");
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(autolink_form)
+{
+    amark_markdown_options_t opts;
+
+    amark_markdown_options_init(&opts);
+
+    /* 子が url と同じ text 1 つで title が空なら `<` url `>`（4.10） */
+    test_check_inline_with(test_link_text("http://a.b/c", "", "http://a.b/c"), NULL, "<http://a.b/c>\n");
+    test_check_inline_with(test_link_text("MAILTO:a@b.c", "", "MAILTO:a@b.c"), NULL, "<MAILTO:a@b.c>\n");
+    test_check_inline_with(test_link_text("a+b.c-d:x*y", "", "a+b.c-d:x*y"), NULL, "<a+b.c-d:x*y>\n");
+
+    /* メールアドレスは url が `mailto:` + text */
+    test_check_inline_with(test_link_text("mailto:a.b@c.d", "", "a.b@c.d"), NULL, "<a.b@c.d>\n");
+
+    /* オートリンクにならない: 空白を含む URL、title あり、text と url の不一致、設定で無効 */
+    test_check_inline_with(test_link_text("http://a b", "", "http://a b"), NULL, "[http://a b](<http://a b>)\n");
+    test_check_inline_with(test_link_text("http://a.b", "t", "http://a.b"), NULL, "[http://a.b](http://a.b \"t\")\n");
+    test_check_inline_with(test_link_text("http://a.b", "", "x"), NULL, "[x](http://a.b)\n");
+    test_check_inline_with(test_link_text("mailto:a@b", "", "mailto:a@b"), NULL, "<mailto:a@b>\n");
+    test_check_inline_with(test_link_text("MAILTO:a@b.c", "", "a@b.c"), NULL, "[a@b.c](MAILTO:a@b.c)\n");
+    test_check_inline_with(test_link_text("a@b.c", "", "a@b.c"), NULL, "[a@b.c](a@b.c)\n");
+
+    opts.use_autolinks = false;
+    test_check_inline_with(test_link_text("http://a.b", "", "http://a.b"), &opts, "[http://a.b](http://a.b)\n");
+    test_check_inline_with(test_link_text("mailto:a@b.c", "", "a@b.c"), &opts, "[a@b.c](mailto:a@b.c)\n");
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_escape,
     NAOS_ADD_TEST(always_escaped_characters),
@@ -430,7 +613,12 @@ NAOS_SUITE(markdown_escape,
     NAOS_ADD_TEST(line_end_through_transparent_extension_inline),
     NAOS_ADD_TEST(following_output_through_transparent_and_empty_nodes),
     NAOS_ADD_TEST(many_empty_texts_are_skipped),
-    NAOS_ADD_TEST(inline_root_text)
+    NAOS_ADD_TEST(inline_root_text),
+    NAOS_ADD_TEST(link_destination),
+    NAOS_ADD_TEST(link_title),
+    NAOS_ADD_TEST(info_string_and_fence),
+    NAOS_ADD_TEST(code_span),
+    NAOS_ADD_TEST(autolink_form)
 )
 
 NAOS_MAIN(

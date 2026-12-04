@@ -293,3 +293,8 @@ amark_target_warnings(amark_markdown_escape_test)
 # ブロック引用のプレフィックスと空行の `>`、空白の保持と除去、commonmark で再パースした HTML の一致）
 naos_add_executable(amark_markdown_block_test SOURCES markdown_block_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_block_test)
+
+# 標準インライン種別（強調以外）の出力のテスト（soft break、line break の 2 形式、コードスパン、リンクと画像、
+# オートリンクの形と子の省略、HTML inline、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_inline_test SOURCES markdown_inline_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_inline_test)
