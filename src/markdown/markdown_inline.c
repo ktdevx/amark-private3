@@ -106,6 +106,15 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 
         return amark_md_escape_text(ctx, literal, text_flags(ctx, node));
 
+    case AMARK_NODE_SOFT_BREAK:
+        /* ATX 見出しの中では行を分けられないため数値文字参照にする（9.6）。それ以外は行末処理（4.2） */
+        if (ctx->in_atx_heading)
+        {
+            return amark_md_writer_entity(&ctx->writer, 0x0Au);
+        }
+
+        return amark_md_writer_newline(&ctx->writer);
+
     default:
         /* 他の標準インライン種別の記法は後続の規則で加える */
         return AMARK_OK;

@@ -288,3 +288,8 @@ amark_target_warnings(amark_markdown_render_test)
 # 文脈依存のエスケープのテスト（text のエスケープ表の各行の出力と、commonmark で再パースした text の一致）
 naos_add_executable(amark_markdown_escape_test SOURCES markdown_escape_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_escape_test)
+
+# 標準ブロック種別（リスト以外）の出力のテスト（見出しの形式の選択、区切り線の文字、フェンス、HTML block、
+# ブロック引用のプレフィックスと空行の `>`、空白の保持と除去、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_block_test SOURCES markdown_block_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_block_test)
