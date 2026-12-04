@@ -193,6 +193,21 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
     }
 }
 
+bool amark_md_escape_first_plain(const amark_markdown_context_t *ctx, amark_slice_t text)
+{
+    /*
+     * 区切りの直後は行の内容の先頭でも数字の並びの直後でもない。text の後の判定（flags）は 1 文字の text の空白・
+     * `&`・`!` にだけ効く。`&` と `!` は句読点のまま変わらず、行末の直前の空白は参照（句読点）になるが空白と
+     * 分類すると計画は内側の置換を選び同じ参照を書くため、0 で判定する
+     */
+    if ((text.len == 0) || (text.data == NULL))
+    {
+        return false;
+    }
+
+    return text_action(ctx, text.data, text.len, 0, 0u, false, false) == MD_TEXT_PLAIN;
+}
+
 amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags)
 {
     amark_md_writer_t *w = &ctx->writer;
@@ -204,6 +219,7 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
     size_t i = 0;
     bool at_start;
     bool after_digits;
+    bool escape_underscore = false;
     int action;
 
     if (text.len == 0)
@@ -243,12 +259,20 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
         i = consumed;
         at_start = false;
         after_digits = false;
+
+        /* 直後の単語内の `_` は参照の `;` の後で区切りとして働きうるため前置する */
+        escape_underscore = (i < text.len) && (text.data[i] == '_');
     }
 
     run = i;
     for (; i < text.len; ++i)
     {
         action = text_action(ctx, text.data, text.len, i, flags, at_start, after_digits);
+        if (escape_underscore)
+        {
+            action = MD_TEXT_ESCAPE;
+            escape_underscore = false;
+        }
 
         if (is_digit((unsigned char)text.data[i]) && (at_start || after_digits))
         {

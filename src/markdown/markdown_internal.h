@@ -90,6 +90,20 @@ typedef struct amark_md_writer
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
 } amark_md_writer_t;
 
+/*
+ * 最後に書いた強調の区切りの並び（外側の置換がその直後の文字を書き換えるときの再確認に使う）。end はその並びの
+ * 直後の出力の位置（なければ SIZE_MAX）、before は並びを書いたときの直前の文字の分類（置換後）、free は開きの
+ * とき同じ記号・同じ長さの開いている祖先がなかったか
+ */
+typedef struct amark_md_last_delim
+{
+    size_t end;
+    char symbol;
+    bool open;
+    bool free;
+    amark_md_class_t before;
+} amark_md_last_delim_t;
+
 /* 1 回の描画のコンテキスト（スタック上に置き、描画の間だけ有効） */
 struct amark_markdown_context
 {
@@ -100,8 +114,9 @@ struct amark_markdown_context
     size_t frame_count, frame_cap;
     const amark_node_t *root;
     size_t node_prefix_depth; /* 現在のノードの ENTER 時のプレフィックスの段数（葉の pop_prefix の下限） */
-    bool in_atx_heading; /* ATX 見出しの内容の中 */
-    bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
+    bool in_atx_heading;              /* ATX 見出しの内容の中 */
+    bool wrap_enabled;                /* 段落の中で、かつ wrap_width > 0 */
+    amark_md_last_delim_t last_delim; /* 最後に書いた強調の区切りの並び */
 };
 
 /*
@@ -207,7 +222,8 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
 /*
  * text を文脈依存のエスケープ表（5.1〜5.5）に従って組み込みの text として書く。行の内容の先頭と数字の並びの
  * 判定は Writer の状態から、ATX 見出しの中と折り返しの有効はコンテキストから得る。entity_next_text_char が
- * 立っていれば最初の文字を数値文字参照で書く。wrap_enabled なら折り返し候補の空白を break_space で書く
+ * 立っていれば最初の文字を数値文字参照で書き、その直後の `_` は常に前置する。wrap_enabled なら折り返し候補の
+ * 空白を break_space で書く
  */
 amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags);
 
@@ -243,6 +259,51 @@ size_t amark_md_fence_len(amark_slice_t literal, amark_slice_t info, char prefer
  * 返し、`<` と `>` の間に生で書く内容（URI は url、メールは text）を *inner に書く
  */
 bool amark_md_autolink_form(const amark_node_t *link, bool use_autolinks, amark_slice_t *inner);
+
+/*
+ * text の最初の文字が、区切り文字の直後でそのまま書かれるか（エスケープ・数値文字参照にならないか）を返す。
+ * 強調の計画が内容の最初の出力文字・次の出力文字の分類に使う。空の text は偽
+ */
+bool amark_md_escape_first_plain(const amark_markdown_context_t *ctx, amark_slice_t text);
+
+/*
+ * ---- Emphasis（markdown_emphasis.c）----
+ */
+
+/* 文字 c の分類（6.5）: Unicode の空白なら空白、Unicode の句読点（P と S）なら句読点、それ以外はその他 */
+amark_md_class_t amark_md_classify(uint32_t c);
+
+/* フックのない拡張インライン種別か（自身の記法を出さないため、先読みはその子へ下り、1 段上へ進む） */
+bool amark_md_transparent_inline(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
+/*
+ * soft break を `&#10;` で書くか: ATX 見出しの中、または強調の区切りの直内側（フックのない拡張インラインを
+ * 通して emphasis / strong の最初または最後の子）。soft break の出力と強調の先読みが同じ判定を使う
+ */
+bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
+/*
+ * node（emphasis / strong）の内容の最初の出力文字の分類。*replaceable に、その文字を数値文字参照に置き換え
+ * られるか（組み込みの text の文字で分類が空白かその他）を書く。*empty に、内容が何も出力しないかを書く
+ */
+amark_md_class_t amark_md_first_class(const amark_markdown_context_t *ctx, const amark_node_t *node, bool *replaceable,
+                                      bool *empty);
+
+/* node の後に出力される最初の文字の分類（閉じの区切りの後ろ側）。*replaceable は first_class と同じ */
+amark_md_class_t amark_md_next_class(const amark_markdown_context_t *ctx, const amark_node_t *node, bool *replaceable);
+
+/*
+ * 開きの計画（emphasis / strong の ENTER。現在のフレームはそのノードのフレーム）: 記号と置換を選び、置換を
+ * 実行して区切りを書き、フレームの mark とスコープの開いている数を更新する。内容が何も出力しなければ何も書かず
+ * mark を 0 のままにする（6.1〜6.5）
+ */
+amark_error_t amark_md_plan_open(amark_markdown_context_t *ctx);
+
+/*
+ * 閉じの計画（EXIT）: フレームの mark の記号のまま置換を選んで区切りを書き、開いている数を戻す。mark が 0 なら
+ * 何もしない
+ */
+amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx);
 
 /*
  * ---- Block（markdown_block.c）----

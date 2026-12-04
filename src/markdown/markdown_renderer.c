@@ -333,6 +333,8 @@ static amark_error_t markdown_renderer_run(const amark_markdown_renderer_t *rend
     ctx.node_prefix_depth = 0;
     ctx.in_atx_heading = false;
     ctx.wrap_enabled = false;
+    memset(&ctx.last_delim, 0, sizeof(ctx.last_delim));
+    ctx.last_delim.end = SIZE_MAX;
 
     err = push_frame(&ctx, NULL);
     if (err == AMARK_OK)

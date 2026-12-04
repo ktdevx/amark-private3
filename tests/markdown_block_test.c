@@ -312,7 +312,7 @@ NAOS_TEST(heading_with_soft_break_is_setext)
                       test_tree_node(AMARK_NODE_SOFT_BREAK))));
     NAOS_REQUIRE_NOT_NULL(test_tree_add(amark_node_get_first_child(amark_node_get_first_child(doc)),
                                         test_tree_literal(AMARK_NODE_TEXT, "b")));
-    test_check_render_with(doc, NULL, "a\nb\n===\n");
+    test_check_render_with(doc, NULL, "*a\nb*\n===\n");
     amark_node_destroy(doc);
 }
 

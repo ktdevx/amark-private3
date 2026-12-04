@@ -298,3 +298,8 @@ amark_target_warnings(amark_markdown_block_test)
 # オートリンクの形と子の省略、HTML inline、commonmark で再パースした HTML の一致）
 naos_add_executable(amark_markdown_inline_test SOURCES markdown_inline_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_inline_test)
+
+# 強調の区切り文字の計画のテスト（単語内、日本語の文、非 ASCII の句読点の隣の置換、入れ子と隣接の区切り、両用の開き、
+# 内容の先頭・末尾の空白、リンクの中の強調、優先記号の設定、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_emphasis_test SOURCES markdown_emphasis_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_emphasis_test)
