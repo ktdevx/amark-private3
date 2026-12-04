@@ -315,3 +315,10 @@ amark_target_warnings(amark_markdown_options_test)
 # 中止と巻き戻し、コンテキストの各操作、プレフィックスの自動の戻しと不正な操作、パーサなしの登録）
 naos_add_executable(amark_markdown_hook_test SOURCES markdown_hook_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_hook_test)
+
+# 往復テストと冪等性テスト（CommonMark 仕様 0.31.2 の全 652 例。設定 4 組: 既定、別記法 A、別記法 B、折り返し幅 20。
+# 各組で、元の木と出力を再パースした木の HTML（生 HTML と危険な URL を許可。折り返しでは soft break を空白）の
+# バイト比較と、再パースした木の再描画の同一性を確かめる。除外一覧（初期は空）、失敗の報告、処理後の生存ブロック数 0）
+naos_add_executable(amark_markdown_roundtrip_test SOURCES markdown_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_roundtrip_test)
+target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
