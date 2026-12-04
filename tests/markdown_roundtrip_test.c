@@ -15,6 +15,8 @@
  * （14.4）。除外一覧（test_exclusions）に載った例だけを比較から外し、外した数を報告する（14.5。目標は 0 件。
  * 載せるときは設計文書の「表現できない木の近似規則」に理由を記す）。往復のためのコードはこのファイルだけに置く
  * （14.6）。各テストの後片付けで、計測アロケータの生存ブロック数が 0 であることを確かめる。
+ * 加えて、固定の種と線形合同法で作る乱択入力（強調の多い短い入力と、リンク・コード・ブロック構文を混ぜた入力）を
+ * 同じ 4 組の設定で往復と冪等性にかけ、失敗が 0 件であることを確かめる（9.1〜9.3、6.7）。
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
@@ -31,6 +33,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -156,6 +159,24 @@ typedef struct test_buffers
     amark_buffer_t reparsed; /* 再パースした木の HTML */
 } test_buffers_t;
 
+/* 作業用のバッファを初期化する */
+static void test_buffers_init(test_buffers_t *bufs)
+{
+    amark_buffer_init(&bufs->markdown);
+    amark_buffer_init(&bufs->again);
+    amark_buffer_init(&bufs->original);
+    amark_buffer_init(&bufs->reparsed);
+}
+
+/* 作業用のバッファを解放する */
+static void test_buffers_deinit(test_buffers_t *bufs)
+{
+    amark_buffer_deinit(&bufs->markdown);
+    amark_buffer_deinit(&bufs->again);
+    amark_buffer_deinit(&bufs->original);
+    amark_buffer_deinit(&bufs->reparsed);
+}
+
 /*
  * 1 つの例を往復させ、check の比較が一致したかを *matched に書く。一致しなければ詳細を報告する。解析・描画の
  * 失敗はエラーを返す
@@ -242,10 +263,7 @@ static amark_error_t test_run_batch(const char *set_name, const amark_markdown_o
     amark_error_t err = AMARK_OK;
 
     memset(result, 0, sizeof(*result));
-    amark_buffer_init(&bufs.markdown);
-    amark_buffer_init(&bufs.again);
-    amark_buffer_init(&bufs.original);
-    amark_buffer_init(&bufs.reparsed);
+    test_buffers_init(&bufs);
 
     for (i = 0; (err == AMARK_OK) && (i < count); i++)
     {
@@ -268,10 +286,7 @@ static amark_error_t test_run_batch(const char *set_name, const amark_markdown_o
         }
     }
 
-    amark_buffer_deinit(&bufs.markdown);
-    amark_buffer_deinit(&bufs.again);
-    amark_buffer_deinit(&bufs.original);
-    amark_buffer_deinit(&bufs.reparsed);
+    test_buffers_deinit(&bufs);
 
     printf("[%s] %s: %lu checked, %lu failed, %lu excluded\n", set_name,
            (check == TEST_CHECK_ROUNDTRIP) ? "round trip" : "idempotency", (unsigned long)result->checked,
@@ -316,6 +331,177 @@ static void test_options_wrap(amark_markdown_options_t *opts)
 {
     amark_markdown_options_init(opts);
     opts->wrap_width = 20;
+}
+
+/* ---- 乱択入力（9.1〜9.3、6.7） ---- */
+
+/* 配列 a の要素数 */
+#define TEST_COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
+
+/* 乱択入力の 1 つの入力に並べる字句の最大数 */
+#define TEST_RANDOM_MAX_TOKENS 16u
+
+/* 乱択入力の字句の最大バイト数 */
+#define TEST_RANDOM_MAX_TOKEN_LEN 8u
+
+/* 乱択入力の 1 つの入力のバイト数（字句の最大バイト数 × 最大数 + 終端） */
+#define TEST_RANDOM_INPUT_SIZE ((TEST_RANDOM_MAX_TOKEN_LEN * TEST_RANDOM_MAX_TOKENS) + 1u)
+
+/* 乱択入力の字句の集合と生成の条件 */
+typedef struct test_random_alphabet
+{
+    const char *name;          /* 報告に出す名前 */
+    const char *const *tokens; /* 字句（それぞれ 1〜TEST_RANDOM_MAX_TOKEN_LEN バイト） */
+    size_t token_count;        /* tokens の数 */
+    size_t max_tokens;         /* 1 つの入力に並べる字句の最大数（1〜TEST_RANDOM_MAX_TOKENS） */
+    size_t count;              /* 生成する入力の数 */
+    uint32_t seed;             /* 線形合同法の種 */
+} test_random_alphabet_t;
+
+/* 強調の多い短い入力: 区切り文字の連なりと、左右の判定を変える英字・句読点・空白・改行 */
+static const char *const test_random_emphasis_tokens[] = {
+    "*", "_", "**", "__", "***", "___", "a", "b", "(", ")", ".", "!", " ", "\n",
+};
+
+/* リンク・画像・コード・エスケープ・実体参照・line break を強調に混ぜた入力（区切り文字は重複させて多めに選ぶ） */
+static const char *const test_random_inline_tokens[] = {
+    "*", "*",    "_",  "_", "**",  "__", "***",   "a",     "b",  " ",   ".",    "(",    "!",  "[",
+    "]", "](u)", "![", "`", "`c`", "&",  "&#32;", "&amp;", "\\", "\\*", "\\\n", "  \n", "\n",
+};
+
+/*
+ * ブロック構文（リスト・ブロック引用・見出し・setext の下線・区切り線・字下げ・フェンス）をインラインの記法に混ぜた
+ * 入力。生 HTML の字句（`<b>` `</b>` `<!-- -->` など）はここに含めない。リスト・ブロック引用・字下げした行と生 HTML
+ * を組み合わせると、強調とは関係のない既知の往復の不備に当たるため（項目・ブロック引用の終わりの閉じていない HTML
+ * ブロックと空行、項目の空の最初の行の後の字下げした HTML ブロック、字下げした継続行の先頭で HTML ブロックを始める
+ * HTML inline、前のコンテナの段落が開いたままの位置で項目を始める生 HTML など）。生 HTML は下の「生 HTML を混ぜた
+ * 入力」でブロック構文を除いて検査する
+ */
+static const char *const test_random_block_tokens[] = {
+    "*",  "_",    "**", "a",  "b",   " ",   "[",  "](u)", "![",    "`",     "&",    "&#32;", "\\",
+    "\n", "\n\n", "- ", "* ", "1. ", "2) ", "> ", "# ",   "\n===", "\n---", "    ", "  ",    "```",
+};
+
+/*
+ * 生 HTML の inline（タグ・コメント）を強調とリンク・コードに混ぜた入力（区切り文字は重複させて多めに選ぶ。ブロック
+ * 構文は含めない。上の注記を参照）
+ */
+static const char *const test_random_html_tokens[] = {
+    "*",    "*",  "_", "_",     "**",   "__",   "***", "a",   "b",    " ",        ".",    "(",     "[",
+    "](u)", "![", "`", "&#32;", "\\\n", "  \n", "\n",  "<b>", "</b>", "<!-- -->", "<em>", "</em>",
+};
+
+/* 乱択入力の字句の集合（種は固定で、実行ごとに同じ入力を作る） */
+static const test_random_alphabet_t test_random_alphabets[] = {
+    {"emphasis", test_random_emphasis_tokens, TEST_COUNT_OF(test_random_emphasis_tokens), 10u, 10000u, 20261201u},
+    {"inline", test_random_inline_tokens, TEST_COUNT_OF(test_random_inline_tokens), 12u, 5000u, 20261202u},
+    {"block", test_random_block_tokens, TEST_COUNT_OF(test_random_block_tokens), 16u, 5000u, 20261203u},
+    {"html", test_random_html_tokens, TEST_COUNT_OF(test_random_html_tokens), 12u, 3000u, 20261204u},
+};
+
+/* 線形合同法（係数は Numerical Recipes のもの）で次の値を作り、周期の短い下位ビットを捨てて返す */
+static uint32_t test_random_next(uint32_t *state)
+{
+    *state = (*state * 1664525u) + 1013904223u;
+
+    return *state >> 8;
+}
+
+/* alphabet の字句を 1〜max_tokens 個並べた入力を out（TEST_RANDOM_INPUT_SIZE バイト）に作り、長さを返す */
+static size_t test_random_input(const test_random_alphabet_t *alphabet, uint32_t *state, char *out)
+{
+    size_t tokens = 1u + (size_t)(test_random_next(state) % alphabet->max_tokens);
+    size_t len = 0;
+    size_t i;
+
+    for (i = 0; i < tokens; i++)
+    {
+        const char *token = alphabet->tokens[test_random_next(state) % alphabet->token_count];
+        size_t token_len = strlen(token);
+
+        memcpy(out + len, token, token_len);
+        len += token_len;
+    }
+    out[len] = '\0';
+
+    return len;
+}
+
+/* alphabet の字句の数・長さと最大数が入力の大きさ（TEST_RANDOM_INPUT_SIZE）に収まるか */
+static bool test_random_alphabet_valid(const test_random_alphabet_t *alphabet)
+{
+    size_t i;
+
+    if ((alphabet->token_count == 0) || (alphabet->max_tokens == 0) || (alphabet->max_tokens > TEST_RANDOM_MAX_TOKENS))
+    {
+        return false;
+    }
+
+    for (i = 0; i < alphabet->token_count; i++)
+    {
+        size_t len = strlen(alphabet->tokens[i]);
+
+        if ((len == 0) || (len > TEST_RANDOM_MAX_TOKEN_LEN))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
+ * alphabet から作った入力を opts で check の比較にかけ、結果を *result に書く。失敗した入力は番号（何番目の入力か）・
+ * 字句の集合の名前・入力・出力した Markdown・比較した 2 つの出力を報告する（14.4）。解析・描画の失敗はエラーを返す
+ */
+static amark_error_t test_run_random(const char *set_name, const amark_markdown_options_t *opts, test_check_t check,
+                                     const test_random_alphabet_t *alphabet, test_batch_result_t *result)
+{
+    char input[TEST_RANDOM_INPUT_SIZE];
+    char section[64];
+    test_spec_examples_item_t item;
+    test_buffers_t bufs;
+    uint32_t state = alphabet->seed;
+    size_t i;
+    amark_error_t err = AMARK_OK;
+
+    memset(result, 0, sizeof(*result));
+    if (!test_random_alphabet_valid(alphabet))
+    {
+        printf("[%s] random %s: invalid alphabet\n", set_name, alphabet->name);
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    memset(&item, 0, sizeof(item));
+    (void)snprintf(section, sizeof(section), "random %s, seed %lu", alphabet->name, (unsigned long)alphabet->seed);
+    item.section = section;
+    item.markdown = input;
+    test_buffers_init(&bufs);
+
+    for (i = 0; (err == AMARK_OK) && (i < alphabet->count); i++)
+    {
+        bool matched = false;
+
+        item.number = (int)(i + 1u);
+        item.markdown_len = test_random_input(alphabet, &state, input);
+        err = test_run_example(set_name, opts, check, NULL, &item, &bufs, &matched);
+        if (err == AMARK_OK)
+        {
+            result->checked++;
+            if (!matched)
+            {
+                result->failed++;
+            }
+        }
+    }
+
+    test_buffers_deinit(&bufs);
+
+    printf("[%s] random %s %s: %lu checked, %lu failed\n", set_name, alphabet->name,
+           (check == TEST_CHECK_ROUNDTRIP) ? "round trip" : "idempotency", (unsigned long)result->checked,
+           (unsigned long)result->failed);
+
+    return err;
 }
 
 /* ---- Naos のテスト ---- */
@@ -442,6 +628,95 @@ NAOS_TEST(idempotent_wrap_20)
     test_check_all("wrap_20", &opts, TEST_CHECK_IDEMPOTENT);
 }
 
+/* 全ての字句の集合の乱択入力を opts で check の比較にかけ、失敗が 0 件で全入力が比べられたことを確かめる */
+static void test_check_random(const char *set_name, const amark_markdown_options_t *opts, test_check_t check)
+{
+    size_t i;
+
+    for (i = 0; i < TEST_COUNT_OF(test_random_alphabets); i++)
+    {
+        const test_random_alphabet_t *alphabet = &test_random_alphabets[i];
+        test_batch_result_t result;
+
+        NAOS_CHECK_INT_EQ(AMARK_OK, test_run_random(set_name, opts, check, alphabet, &result));
+        NAOS_CHECK_UINT_EQ(alphabet->count, result.checked);
+        NAOS_CHECK_UINT_EQ(0u, result.failed);
+    }
+    NAOS_NOTE("failed inputs are reported above");
+}
+
+/* 要件 9.1、6.7: 既定の設定での乱択入力の往復 */
+NAOS_TEST(random_roundtrip_default)
+{
+    amark_markdown_options_t opts;
+
+    test_options_default(&opts);
+    test_check_random("default", &opts, TEST_CHECK_ROUNDTRIP);
+}
+
+/* 要件 9.3、6.7: 既定の設定での乱択入力の冪等性 */
+NAOS_TEST(random_idempotent_default)
+{
+    amark_markdown_options_t opts;
+
+    test_options_default(&opts);
+    test_check_random("default", &opts, TEST_CHECK_IDEMPOTENT);
+}
+
+/* 要件 9.1、6.7: 別記法 A での乱択入力の往復 */
+NAOS_TEST(random_roundtrip_notation_a)
+{
+    amark_markdown_options_t opts;
+
+    test_options_notation_a(&opts);
+    test_check_random("notation_a", &opts, TEST_CHECK_ROUNDTRIP);
+}
+
+/* 要件 9.3、6.7: 別記法 A での乱択入力の冪等性 */
+NAOS_TEST(random_idempotent_notation_a)
+{
+    amark_markdown_options_t opts;
+
+    test_options_notation_a(&opts);
+    test_check_random("notation_a", &opts, TEST_CHECK_IDEMPOTENT);
+}
+
+/* 要件 9.1、6.7: 別記法 B での乱択入力の往復 */
+NAOS_TEST(random_roundtrip_notation_b)
+{
+    amark_markdown_options_t opts;
+
+    test_options_notation_b(&opts);
+    test_check_random("notation_b", &opts, TEST_CHECK_ROUNDTRIP);
+}
+
+/* 要件 9.3、6.7: 別記法 B での乱択入力の冪等性 */
+NAOS_TEST(random_idempotent_notation_b)
+{
+    amark_markdown_options_t opts;
+
+    test_options_notation_b(&opts);
+    test_check_random("notation_b", &opts, TEST_CHECK_IDEMPOTENT);
+}
+
+/* 要件 9.2、6.7: 折り返し幅 20 での乱択入力の往復（soft break を空白として HTML を比べる） */
+NAOS_TEST(random_roundtrip_wrap_20)
+{
+    amark_markdown_options_t opts;
+
+    test_options_wrap(&opts);
+    test_check_random("wrap_20", &opts, TEST_CHECK_ROUNDTRIP);
+}
+
+/* 要件 9.3、6.7: 折り返し幅 20 での乱択入力の冪等性 */
+NAOS_TEST(random_idempotent_wrap_20)
+{
+    amark_markdown_options_t opts;
+
+    test_options_wrap(&opts);
+    test_check_random("wrap_20", &opts, TEST_CHECK_IDEMPOTENT);
+}
+
 /* ---- 報告と除外の仕組みの自己検査（14.4、14.5） ---- */
 
 /* 自己検査で壊す例の番号（例 1 は字下げのコードブロックで、空の Markdown から再パースすると HTML が変わる） */
@@ -502,6 +777,14 @@ NAOS_SUITE(roundtrip,
     NAOS_ADD_TEST(idempotent_notation_b),
     NAOS_ADD_TEST(roundtrip_wrap_20),
     NAOS_ADD_TEST(idempotent_wrap_20),
+    NAOS_ADD_TEST(random_roundtrip_default),
+    NAOS_ADD_TEST(random_idempotent_default),
+    NAOS_ADD_TEST(random_roundtrip_notation_a),
+    NAOS_ADD_TEST(random_idempotent_notation_a),
+    NAOS_ADD_TEST(random_roundtrip_notation_b),
+    NAOS_ADD_TEST(random_idempotent_notation_b),
+    NAOS_ADD_TEST(random_roundtrip_wrap_20),
+    NAOS_ADD_TEST(random_idempotent_wrap_20),
     NAOS_ADD_TEST(self_check_reports_failures),
     NAOS_ADD_TEST(self_check_exclusions)
 )
