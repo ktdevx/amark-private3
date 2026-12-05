@@ -558,8 +558,8 @@ struct amark_markdown_context
 **末尾の段落と末尾の HTML block**（9.1）: 前の兄弟から、list・item・block quote の最後の子を順に下った先のブロックを「前の兄弟の末尾」という（下った先が葉になるまで。子のない item・list・block quote ならそれ自身）。前の兄弟の最後の行はこの末尾のブロックの行であり、改行だけで続けた次の行は、末尾が paragraph なら遅延継続行として段落に取り込まれうる。以下の規則で「前の兄弟が paragraph」と書く判定は、前の兄弟の末尾が paragraph であることをいう（前の兄弟自身が paragraph の場合を含む）。ただし区切り線の文字の判定は、遅延継続行が Setext の下線にならないため、前の兄弟自身だけを見る
 
 **区切りの例外**（9.1）: 上の区切りに次の 2 つの例外を設ける。どちらも元の木で前の兄弟との間に空行がなかったことが、パーサの生成した木の形から決まる場合である
-- **閉じていない HTML block で終わるリストの後**: 前の兄弟が list で、list・item の最後の子を順に下った先（block quote は通らない）が、終了条件を内容に含まない型 1〜5 の HTML block（下記）であれば `ensure(1)`。空行を書くと、その空行が項目の継続として HTML block の内容に取り込まれるため
-- **段落を開いたまま始まる型 7 の HTML タグ**: 前の兄弟の末尾が paragraph で、ノードが list または block quote で、そこから list・item・block quote の最初の子を順に下った先が paragraph で、その最初の行（最初の soft break / line break より前の子）がフックのない HTML inline 1 つと空白だけで、HTML block の開始条件 7 を満たすなら `ensure(1)`。CommonMark の参照実装では、前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になり、空行で区切ると HTML block になるため。前の兄弟とノードがどちらも block quote の場合は除く（改行だけでは 1 つの引用につながる。パーサの生成した木には現れない）
+- **閉じていない HTML block で終わるリスト・項目の後**: 前の兄弟が list または item で、list・item の最後の子を順に下った先（block quote は通らない）が、終了条件を内容に含まない型 1〜5 の HTML block（下記）であれば `ensure(1)`。空行を書くと、その空行が項目の継続として HTML block の内容に取り込まれるため
+- **段落を開いたまま始まる型 7 の HTML タグ**: 前の兄弟の末尾が paragraph で、ノードが list または block quote で、そこから list・item・block quote の最初の子を順に下った先が paragraph で、その最初の行（最初の soft break / line break より前の子）がフックのない HTML inline 1 つと空白だけで、HTML block の開始条件 7 を満たすなら `ensure(1)`。CommonMark の参照実装では、前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になり、空行で区切ると HTML block になるため。ただし前の兄弟自身が paragraph で、ノードが段落を中断できない list（開始番号が 1 でない番号付きリスト）の場合は除く（改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）。前の兄弟とノードがどちらも block quote の場合は除く（改行だけでは 1 つの引用につながる。パーサの生成した木には現れない）
 
 組み込み出力の規則（ENTER / EXIT。葉は ENTER のみ）:
 
@@ -609,6 +609,7 @@ struct amark_markdown_context
 | image | `![` | link と同じ（4.9） |
 | HTML inline | 内容を生で書く（4.11） | — |
 
+- **型 7 のタグだけの最初の行**（9.1、9.3）: ブロックの「区切りの例外」で改行だけの区切りを選んだ list / block quote の最初の段落について、その最初の行を終える soft break は `wrap_enabled` でも折り返し候補の空白にせず行末処理で書く（空白にすると 2 回目の描画で最初の行がタグだけでなくなり、区切りが変わる）
 - **行頭の HTML inline**（9.1）: 行末処理で書いた soft break・line break の直後（次の行の最初の出力）がフックのない HTML inline で、その内容が HTML block の開始条件 1〜6 を満たしうる（開始条件の名前の直後で内容が終わる場合も満たすとみなす）なら、その行のプレフィックスの後に空白 4 つを書いてから HTML inline を書く。段落の継続行の字下げは再パースで除かれ、4 つ以上の字下げは HTML block を始めない（型 1〜6 は段落を中断するため、字下げしないと段落が分かれる）。段落と Setext 見出しの内容に適用する
 - 行頭で安全な次の出力: 次の兄弟が text で最初の文字が `- + = # > ~` と数字でない、または次の兄弟が emphasis / strong / code / link（オートリンクの形を除く）/ image。それ以外（HTML inline、オートリンク、フックを持つ種別、拡張）は安全でない（8.4）
 - link / image の ENTER で強調のスコープのフレームとし、スコープの強調を事前に計画する（MarkdownEmphasis の「区切りの検証と生 HTML への切り替え」）。paragraph / heading も同じ

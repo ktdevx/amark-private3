@@ -461,14 +461,16 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
          * ATX 見出しの中では行を分けられず、空行を生む位置（前後が段落・見出しの内容の端、soft break、line break）
          * では段落が分かれ、強調の区切りの直内側では区切りが行頭・行末に接して開き・閉じにならないため数値文字
          * 参照にする（9.6）。それ以外は行末処理（4.2）。段落の折り返しでは次の出力が行頭で安全で、前の出力が空白・
-         * タブで終わる text でなければ折り返し候補の空白にする（8.3、9.3）
+         * タブで終わる text でなく、型 7 の HTML タグだけの段落の最初の行の終わりでなければ折り返し候補の空白にする
+         * （8.3、9.3）
          */
         if (amark_md_softbreak_entity(ctx, node))
         {
             return amark_md_writer_entity(&ctx->writer, 0x0Au);
         }
 
-        if (ctx->wrap_enabled && next_line_start_safe(ctx, node) && !previous_text_ends_blank(ctx, node))
+        if (ctx->wrap_enabled && next_line_start_safe(ctx, node) && !previous_text_ends_blank(ctx, node) &&
+            !amark_md_softbreak_ends_tag_line(ctx, node))
         {
             return amark_md_writer_break_space(&ctx->writer);
         }

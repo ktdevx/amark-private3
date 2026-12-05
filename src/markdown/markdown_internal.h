@@ -440,10 +440,28 @@ amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx);
 /*
  * ブロックの区切り（現在のノードの ENTER で呼ぶ）: 現在のノードが起点でなく前の兄弟があれば、tight な文脈
  * （ノードが item で親の list が tight、またはノードの親が item でその親の list が tight）なら改行だけ、
- * それ以外は空行を保留する。ただし tight な文脈でも段落の直後の段落は空行（近似規則、9.6）。前の兄弟がなければ
- * 何もしない。失敗しない
+ * それ以外は空行を保留する。ただし tight な文脈でも段落の直後の段落は空行（近似規則、9.6）。区切りの例外
+ * （閉じていない HTML block で終わるリストの後、段落を開いたまま始まる型 7 の HTML タグ。9.1）は改行だけ。
+ * 前の兄弟がなければ何もしない。失敗しない
  */
 void amark_md_block_separate(amark_markdown_context_t *ctx);
+
+/*
+ * HTML block の型: content の最初の行（行頭の空白 3 つまでを除く）が満たす CommonMark 0.31.2 の開始条件 1〜7 の
+ * うち最小のものを返し、どれも満たさなければ 0。content の末尾は行末とみなす（HTML inline の内容にも使える）
+ */
+int amark_md_html_block_type(amark_slice_t content);
+
+/* 閉じていない HTML block: 型が 1〜5 で、内容のどの行も終了条件を含まないなら真 */
+bool amark_md_html_block_unclosed(amark_slice_t content);
+
+/*
+ * soft break node が段落の最初の行の終わりで、その行がフックのない HTML inline 1 つと空白だけの text（タグの前は
+ * 空の text だけ）で、HTML inline の内容が HTML block の開始条件 7 を満たすなら真。折り返しでもこの soft break は
+ * 改行で書く（区切りの例外は最初の行がタグだけかで決めるため、出力の最初の行を木と揃える。9.3）。前の兄弟を
+ * 前の改行か段落の先頭まで調べる
+ */
+bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /* 現在の (ノード, イベント) の標準ブロック種別の組み込み出力 */
 amark_error_t amark_md_block_render(amark_markdown_context_t *ctx);

@@ -8,8 +8,9 @@
  * コードブロック（info、フェンスの文字と長さ、末尾の改行の補い、内容の空白の保持）、HTML block、ブロック引用
  * （印、継続行のプレフィックス、空行の `>`、入れ子）、リストと項目（記号と番号、継続行の字下げ、空の項目、
  * tight / loose、隣接するリストの記号の切り替え、最初の子を印と同じ行に置くこと、tight な項目の中での見出し・
- * 区切り線の選択、部分木の起点）について、手で組んだ木の出力が期待どおりで、出力を commonmark で再パースした
- * 木の HTML が元の木の HTML と一致することを確かめる。
+ * 区切り線の選択、部分木の起点）、前の兄弟の末尾の段落と区切りの例外（閉じていない HTML block で終わるリスト、
+ * 段落を開いたまま始まる型 7 の HTML タグ）について、手で組んだ木の出力が期待どおりで、出力を commonmark で
+ * 再パースした木の HTML が元の木の HTML と一致することを確かめる。
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
@@ -1086,6 +1087,170 @@ NAOS_TEST(heading_with_break_starting_with_html_is_setext)
     test_check_parsed("<span>a  \nb\n---\n", &opts, "<span>a  \nb\n---\n");
 }
 
+/* 設定の組（往復テストと同じ 4 組: 既定 / 別記法 A / 別記法 B / 折り返し幅 20）を opts に書く */
+static void test_option_set(size_t index, amark_markdown_options_t *opts)
+{
+    amark_markdown_options_init(opts);
+    if (index == 1u)
+    {
+        opts->bullet_char = '*';
+        opts->ordered_delimiter = ')';
+        opts->emphasis_char = '_';
+        opts->strong_char = '_';
+        opts->fence_char = '~';
+        opts->thematic_break_char = '*';
+        opts->heading_style = AMARK_MARKDOWN_HEADING_SETEXT;
+        opts->line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+        opts->use_autolinks = false;
+    }
+    else if (index == 2u)
+    {
+        opts->bullet_char = '+';
+        opts->thematic_break_char = '_';
+    }
+    else if (index == 3u)
+    {
+        opts->wrap_width = 20;
+    }
+}
+
+/* root を HTML にして out に書く（space_breaks なら soft break を空白として出す） */
+static void test_html_breaks(const amark_node_t *root, bool space_breaks, amark_buffer_t *out)
+{
+    amark_html_options_t opts;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = true;
+    opts.allow_dangerous_urls = true;
+    if (space_breaks)
+    {
+        opts.softbreak = AMARK_HTML_SOFTBREAK_SPACE;
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(root, &opts, out));
+}
+
+/*
+ * input を commonmark でパースし、4 組の設定のそれぞれで描画して、再パースした木の HTML が元と一致し（9.1）、
+ * 再パースした木を再び描画した Markdown が 1 回目と一致する（9.3）ことを確かめる
+ */
+static void test_check_sets(const char *input)
+{
+    size_t index;
+
+    for (index = 0; index < 4u; ++index)
+    {
+        amark_markdown_options_t opts;
+        amark_node_t *doc = NULL;
+        amark_node_t *again = NULL;
+        amark_buffer_t first;
+        amark_buffer_t second;
+        amark_buffer_t expected;
+        amark_buffer_t actual;
+
+        test_option_set(index, &opts);
+        amark_buffer_init(&first);
+        amark_buffer_init(&second);
+        amark_buffer_init(&expected);
+        amark_buffer_init(&actual);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(doc, &opts, &first));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse((first.len > 0) ? first.data : "", first.len, NULL, &again));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(again, &opts, &second));
+        test_html_breaks(doc, index == 3u, &expected);
+        test_html_breaks(again, index == 3u, &actual);
+        NAOS_CHECK_MEM_EQ(expected.data, expected.len, actual.data, actual.len);
+        NAOS_CHECK_MEM_EQ(first.data, first.len, second.data, second.len);
+        amark_buffer_deinit(&first);
+        amark_buffer_deinit(&second);
+        amark_buffer_deinit(&expected);
+        amark_buffer_deinit(&actual);
+        amark_node_destroy(again);
+        amark_node_destroy(doc);
+    }
+}
+
+NAOS_TEST(heading_after_trailing_paragraph)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 前の兄弟の末尾（list・item・block quote の最後の子を下った先）が段落なら、改行だけで続けた見出しは Setext に
+     * しない（下線の前の行が遅延継続行として段落に取り込まれる。9.1）
+     */
+    test_option_set(1u, &opts);
+    test_check_parsed("- 2) a\n    # b\n", &opts, "* 2) a\n  # b\n");
+    test_check_parsed("- > a\n  # b\n", &opts, "* > a\n  # b\n");
+    test_check_sets("- 2) a\n    # b\n");
+    test_check_sets("- > a\n  # b\n");
+
+    /* 区切り線の文字は前の兄弟自身だけを見る（遅延継続行は Setext の下線にならない） */
+    test_check_parsed("- - a\n  ---\n", NULL, "- - a\n  ---\n");
+    test_check_sets("- - a\n  ---\n");
+}
+
+NAOS_TEST(list_ending_in_unclosed_html_block)
+{
+    /*
+     * list・item の最後の子を下った先が閉じていない型 1〜5 の HTML block なら、リストの後は改行だけで区切る
+     * （空行は項目の継続として HTML block の内容に取り込まれる。9.1）
+     */
+    test_check_parsed("- <!--\n>\n", NULL, "- <!--\n>\n");
+    test_check_parsed("1. <!--\n[\n", NULL, "1. <!--\n\\[\n");
+    test_check_parsed("- - <!--\n[\n", NULL, "- - <!--\n\\[\n");
+    test_check_parsed("- <script>\n[\n", NULL, "- <script>\n\\[\n");
+    test_check_parsed("- <?x\n[\n", NULL, "- <?x\n\\[\n");
+    test_check_parsed("- <!X\n[\n", NULL, "- <!X\n\\[\n");
+    test_check_parsed("- <![CDATA[\n[\n", NULL, "- <![CDATA[\n\\[\n");
+    test_check_sets("- <!--\n>\n");
+    test_check_sets("1. <!--\n[\n");
+    test_check_sets("- - <!--\n[\n");
+
+    /* 閉じた HTML block、型 6・7、block quote の中の HTML block の後は空行で区切る */
+    test_check_parsed("- <!-- -->\n[\n", NULL, "- <!-- -->\n\n\\[\n");
+    test_check_parsed("- <script></SCRIPT>\n[\n", NULL, "- <script></SCRIPT>\n\n\\[\n");
+    test_check_parsed("- <div>\n[\n", NULL, "- <div>\n\n\\[\n");
+    test_check_parsed("- > <!--\n[\n", NULL, "- > <!--\n\n\\[\n");
+    test_check_sets("- <!-- -->\n[\n");
+    test_check_sets("- > <!--\n[\n");
+}
+
+NAOS_TEST(type7_tag_after_open_paragraph)
+{
+    amark_node_t *doc;
+    amark_node_t *quote;
+    amark_node_t *paragraph;
+
+    /*
+     * 前の兄弟の末尾が段落で、list / block quote の最初の段落の最初の行が型 7 の HTML タグだけなら改行だけで区切る
+     * （前の段落を開いたまま始まった行の型 7 のタグは段落になり、空行で区切ると HTML block になる。9.1）
+     */
+    test_check_parsed("1. b\n* <b>\n", NULL, "1. b\n- <b>\n");
+    test_check_parsed("> x\n- <b>\n", NULL, "> x\n- <b>\n");
+    test_check_parsed("- x\n> <b>\n", NULL, "- x\n> <b>\n");
+    test_check_parsed("> x\n- - <b>\n", NULL, "> x\n- - <b>\n");
+    test_check_parsed("> x\n- <b>\n  c\n", NULL, "> x\n- <b>\n  c\n");
+    test_check_parsed("1. b\n* </b >\n", NULL, "1. b\n- </b >\n");
+    test_check_parsed("1. b\n* <b>\n\n  c\n", NULL, "1. b\n- <b>\n\n  c\n");
+    test_check_sets("1. b\n* <b>\n");
+    test_check_sets("> x\n- <b>\n");
+    test_check_sets("- x\n> <b>\n");
+    test_check_sets("> x\n- - <b>\n");
+    test_check_sets("> x\n- <b>\n  c\n");
+    test_check_sets("1. b\n* <b>\n\n  c\n");
+
+    /* 最初の行がタグだけでなければ空行で区切る */
+    test_check_parsed("> x\n- <b> y\n", NULL, "> x\n\n- <b> y\n");
+
+    /* 前の兄弟とノードがどちらも block quote なら空行で区切る（改行だけでは 1 つの引用につながる） */
+    paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
+    quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), paragraph);
+    doc = test_document(test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), test_paragraph("x")));
+    test_append(doc, quote);
+    test_check_render_with(doc, NULL, "> x\n\n> <b>\n");
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -1124,7 +1289,10 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(approx_blank_code_line_in_item),
     NAOS_ADD_TEST(heading_with_multiline_html_is_setext),
     NAOS_ADD_TEST(setext_option_heading_starting_with_html),
-    NAOS_ADD_TEST(heading_with_break_starting_with_html_is_setext)
+    NAOS_ADD_TEST(heading_with_break_starting_with_html_is_setext),
+    NAOS_ADD_TEST(heading_after_trailing_paragraph),
+    NAOS_ADD_TEST(list_ending_in_unclosed_html_block),
+    NAOS_ADD_TEST(type7_tag_after_open_paragraph)
 )
 
 NAOS_MAIN(

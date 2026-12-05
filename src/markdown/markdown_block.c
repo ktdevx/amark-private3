@@ -48,6 +48,628 @@ static bool in_tight_context(const amark_node_t *node)
     return false;
 }
 
+/* node の種別に登録されたフックがあるか */
+static bool has_hook(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    return amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(node)) != NULL;
+}
+
+/*
+ * ---- HTML block の型（CommonMark 0.31.2 の 4.6 の開始条件・終了条件）----
+ * タグ名・属性名は ASCII だけで、大文字小文字を区別しない照合は ASCII の範囲で行う。開始条件は内容の最初の行
+ * だけを見るため、タグの空白はスペースとタブだけで、行の終わり（内容の末尾を含む）を行末とみなす
+ */
+
+/* 型 1 のタグ名（開始条件と終了条件の両方に使う） */
+static const char *const html_type1_names[] = {"pre", "script", "style", "textarea"};
+
+/* 型 6 のタグ名（0.31.2 の一覧。小文字） */
+static const char *const html_type6_names[] = {
+    "address",  "article",    "aside",  "base",    "basefont", "blockquote", "body",     "caption",  "center",
+    "col",      "colgroup",   "dd",     "details", "dialog",   "dir",        "div",      "dl",       "dt",
+    "fieldset", "figcaption", "figure", "footer",  "form",     "frame",      "frameset", "h1",       "h2",
+    "h3",       "h4",         "h5",     "h6",      "head",     "header",     "hr",       "html",     "iframe",
+    "legend",   "li",         "link",   "main",    "menu",     "menuitem",   "nav",      "noframes", "ol",
+    "optgroup", "option",     "p",      "param",   "search",   "section",    "summary",  "table",    "tbody",
+    "td",       "tfoot",      "th",     "thead",   "title",    "tr",         "track",    "ul"};
+
+/* 表 names の要素数 */
+#define HTML_NAME_COUNT(names) (sizeof(names) / sizeof((names)[0]))
+
+/* ASCII の英字なら真 */
+static bool html_is_alpha(char c)
+{
+    return ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'));
+}
+
+/* ASCII の英数字なら真 */
+static bool html_is_alnum(char c)
+{
+    return html_is_alpha(c) || ((c >= '0') && (c <= '9'));
+}
+
+/* スペースかタブなら真 */
+static bool html_is_space_or_tab(char c)
+{
+    return (c == ' ') || (c == '\t');
+}
+
+/* line の位置 at が c なら真（範囲外なら偽） */
+static bool html_char_is(amark_slice_t line, size_t at, char c)
+{
+    return (at < line.len) && (line.data[at] == c);
+}
+
+/* line の位置 at からスペースとタブを読み飛ばした位置 */
+static size_t html_skip_spaces(amark_slice_t line, size_t at)
+{
+    while ((at < line.len) && html_is_space_or_tab(line.data[at]))
+    {
+        at++;
+    }
+
+    return at;
+}
+
+/* line の位置 at から英数字が続く範囲の直後の位置 */
+static size_t html_scan_alnum(amark_slice_t line, size_t at)
+{
+    while ((at < line.len) && html_is_alnum(line.data[at]))
+    {
+        at++;
+    }
+
+    return at;
+}
+
+/* line の [at, end) が表 names（count 個、小文字）のどれかと大文字小文字を区別せずに一致すれば真 */
+static bool html_name_in(amark_slice_t line, size_t at, size_t end, const char *const *names, size_t count)
+{
+    size_t i;
+
+    for (i = 0; i < count; i++)
+    {
+        size_t len = strlen(names[i]);
+        size_t k;
+
+        if (len != (end - at))
+        {
+            continue;
+        }
+
+        for (k = 0; k < len; k++)
+        {
+            char c = line.data[at + k];
+
+            if ((c >= 'A') && (c <= 'Z'))
+            {
+                c = (char)(c - 'A' + 'a');
+            }
+
+            if (c != names[i][k])
+            {
+                break;
+            }
+        }
+
+        if (k == len)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* 位置 at からのタグ名（ASCII の英字 + 英数字と `-`）の直後の位置。タグ名でなければ at */
+static size_t html_scan_tag_name(amark_slice_t line, size_t at)
+{
+    size_t i = at;
+
+    if ((i >= line.len) || !html_is_alpha(line.data[i]))
+    {
+        return at;
+    }
+
+    i++;
+    while ((i < line.len) && (html_is_alnum(line.data[i]) || (line.data[i] == '-')))
+    {
+        i++;
+    }
+
+    return i;
+}
+
+/* 位置 at からの属性名（ASCII の英字、`_`、`:` + 英数字と `_.:-`）の直後の位置。属性名でなければ at */
+static size_t html_scan_attribute_name(amark_slice_t line, size_t at)
+{
+    size_t i = at;
+
+    if ((i >= line.len) || (!html_is_alpha(line.data[i]) && (line.data[i] != '_') && (line.data[i] != ':')))
+    {
+        return at;
+    }
+
+    i++;
+    while ((i < line.len) && (html_is_alnum(line.data[i]) || (line.data[i] == '_') || (line.data[i] == '.') ||
+                              (line.data[i] == ':') || (line.data[i] == '-')))
+    {
+        i++;
+    }
+
+    return i;
+}
+
+/* 位置 at からの属性の値（引用なし、'...'、"..."）の直後の位置。値でなければ at */
+static size_t html_scan_attribute_value(amark_slice_t line, size_t at)
+{
+    size_t i = at;
+    char c;
+
+    if (i >= line.len)
+    {
+        return at;
+    }
+
+    c = line.data[i];
+    if ((c == '\'') || (c == '"'))
+    {
+        const char *close = memchr(line.data + i + 1u, c, line.len - i - 1u);
+
+        return (close == NULL) ? at : ((size_t)(close - line.data) + 1u);
+    }
+
+    while (i < line.len)
+    {
+        c = line.data[i];
+        if (html_is_space_or_tab(c) || (c == '"') || (c == '\'') || (c == '=') || (c == '<') || (c == '>') ||
+            (c == '`'))
+        {
+            break;
+        }
+
+        i++;
+    }
+
+    return i;
+}
+
+/* line（'<' で始まる）の開きタグの直後の位置を返す（なければ 0）。*name_end にタグ名の直後の位置を書く */
+static size_t html_scan_open_tag(amark_slice_t line, size_t *name_end)
+{
+    size_t pos = html_scan_tag_name(line, 1u);
+
+    if (pos == 1u)
+    {
+        return 0;
+    }
+
+    *name_end = pos;
+
+    /* 属性: 空でない空白、属性名、省略できる値の指定 */
+    for (;;)
+    {
+        size_t space_end = html_skip_spaces(line, pos);
+        size_t attr_end;
+        size_t eq;
+
+        if (space_end == pos)
+        {
+            break;
+        }
+
+        attr_end = html_scan_attribute_name(line, space_end);
+        if (attr_end == space_end)
+        {
+            break;
+        }
+
+        pos = attr_end;
+        eq = html_skip_spaces(line, attr_end);
+        if (html_char_is(line, eq, '='))
+        {
+            size_t value = html_skip_spaces(line, eq + 1u);
+            size_t value_end = html_scan_attribute_value(line, value);
+
+            if (value_end == value)
+            {
+                return 0;
+            }
+
+            pos = value_end;
+        }
+    }
+
+    pos = html_skip_spaces(line, pos);
+    if (html_char_is(line, pos, '/'))
+    {
+        pos++;
+    }
+
+    return html_char_is(line, pos, '>') ? (pos + 1u) : 0;
+}
+
+/* line（`</` で始まる）の閉じタグの直後の位置を返す（なければ 0） */
+static size_t html_scan_closing_tag(amark_slice_t line)
+{
+    size_t pos = html_scan_tag_name(line, 2u);
+
+    if (pos == 2u)
+    {
+        return 0;
+    }
+
+    pos = html_skip_spaces(line, pos);
+    return html_char_is(line, pos, '>') ? (pos + 1u) : 0;
+}
+
+/* 型 1 の開始条件（`<` + 型 1 の名前 + スペース、タブ、`>`、行末） */
+static bool html_starts_type1(amark_slice_t line)
+{
+    size_t end = html_scan_alnum(line, 1u);
+
+    return html_name_in(line, 1u, end, html_type1_names, HTML_NAME_COUNT(html_type1_names)) &&
+           ((end >= line.len) || html_is_space_or_tab(line.data[end]) || (line.data[end] == '>'));
+}
+
+/* 型 6 の開始条件（`<` か `</` + 型 6 の名前 + スペース、タブ、行末、`>`、`/>`） */
+static bool html_starts_type6(amark_slice_t line)
+{
+    size_t at = html_char_is(line, 1u, '/') ? 2u : 1u;
+    size_t end = html_scan_alnum(line, at);
+
+    return html_name_in(line, at, end, html_type6_names, HTML_NAME_COUNT(html_type6_names)) &&
+           ((end >= line.len) || html_is_space_or_tab(line.data[end]) || (line.data[end] == '>') ||
+            (html_char_is(line, end, '/') && html_char_is(line, end + 1u, '>')));
+}
+
+/* 型 7 の開始条件（完全な開きタグ（型 1 の名前を除く）か閉じタグ + スペースとタブだけで行末） */
+static bool html_starts_type7(amark_slice_t line)
+{
+    size_t end;
+
+    if (html_char_is(line, 1u, '/'))
+    {
+        end = html_scan_closing_tag(line);
+    }
+    else
+    {
+        size_t name_end = 0;
+
+        end = html_scan_open_tag(line, &name_end);
+        if ((end != 0) && html_name_in(line, 1u, name_end, html_type1_names, HTML_NAME_COUNT(html_type1_names)))
+        {
+            return false;
+        }
+    }
+
+    return (end != 0) && (html_skip_spaces(line, end) >= line.len);
+}
+
+/* data が needle を含めば真 */
+static bool html_contains(amark_slice_t data, const char *needle)
+{
+    size_t len = strlen(needle);
+    size_t i;
+
+    for (i = 0; (i + len) <= data.len; i++)
+    {
+        if (memcmp(data.data + i, needle, len) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* data が型 1 の終了条件（`</` + 型 1 の名前 + `>`、大文字小文字を区別しない）を含めば真 */
+static bool html_contains_type1_end(amark_slice_t data)
+{
+    size_t i;
+
+    for (i = 0; (i + 1u) < data.len; i++)
+    {
+        size_t end;
+
+        if ((data.data[i] != '<') || (data.data[i + 1u] != '/'))
+        {
+            continue;
+        }
+
+        end = html_scan_alnum(data, i + 2u);
+        if (html_char_is(data, end, '>') &&
+            html_name_in(data, i + 2u, end, html_type1_names, HTML_NAME_COUNT(html_type1_names)))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+int amark_md_html_block_type(amark_slice_t content)
+{
+    amark_slice_t line = content;
+    const char *eol;
+    size_t indent = 0;
+
+    /* 最初の行（LF・CR の手前まで）の、行頭の空白 3 つまでを除いた残り */
+    while ((indent < 3u) && (indent < line.len) && (line.data[indent] == ' '))
+    {
+        indent++;
+    }
+
+    line.data += indent;
+    line.len -= indent;
+    eol = memchr(line.data, '\n', line.len);
+    if (eol != NULL)
+    {
+        line.len = (size_t)(eol - line.data);
+    }
+
+    eol = memchr(line.data, '\r', line.len);
+    if (eol != NULL)
+    {
+        line.len = (size_t)(eol - line.data);
+    }
+
+    if ((line.len < 2u) || (line.data[0] != '<'))
+    {
+        return 0;
+    }
+
+    if (html_starts_type1(line))
+    {
+        return 1;
+    }
+
+    if ((line.len >= 4u) && (memcmp(line.data, "<!--", 4u) == 0))
+    {
+        return 2;
+    }
+
+    if (line.data[1] == '?')
+    {
+        return 3;
+    }
+
+    if ((line.data[1] == '!') && (line.len > 2u) && html_is_alpha(line.data[2]))
+    {
+        return 4;
+    }
+
+    if ((line.len >= 9u) && (memcmp(line.data, "<![CDATA[", 9u) == 0))
+    {
+        return 5;
+    }
+
+    if (html_starts_type6(line))
+    {
+        return 6;
+    }
+
+    return html_starts_type7(line) ? 7 : 0;
+}
+
+bool amark_md_html_block_unclosed(amark_slice_t content)
+{
+    /* 終了条件の並びは行末を含まないため、内容全体に含まれることとどれかの行に含まれることは同じ */
+    switch (amark_md_html_block_type(content))
+    {
+    case 1:
+        return !html_contains_type1_end(content);
+    case 2:
+        return !html_contains(content, "-->");
+    case 3:
+        return !html_contains(content, "?>");
+    case 4:
+        return !html_contains(content, ">");
+    case 5:
+        return !html_contains(content, "]]>");
+    default:
+        return false;
+    }
+}
+
+/*
+ * node から list・item（through_quotes なら block quote も）の最後の子を順に下った先のブロック（子がなければ
+ * そのノード自身）。前の兄弟に対して使うと「前の兄弟の末尾」になる（9.1）。下る段数は木の深さまでで、1 つの
+ * ノードを末尾として下るのは、そのノードを最後の子の連なりに持つ前の兄弟 1 つだけなので全体で線形
+ */
+static const amark_node_t *trailing_block(const amark_node_t *node, bool through_quotes)
+{
+    for (;;)
+    {
+        amark_node_type_t type = amark_node_get_type(node);
+        const amark_node_t *last;
+
+        if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) &&
+            (!through_quotes || (type != AMARK_NODE_BLOCK_QUOTE)))
+        {
+            return node;
+        }
+
+        last = amark_node_get_last_child(node);
+        if (last == NULL)
+        {
+            return node;
+        }
+
+        node = last;
+    }
+}
+
+/* node の前の兄弟の末尾が paragraph か（前の兄弟がなければ偽） */
+static bool previous_ends_with_paragraph(const amark_node_t *node)
+{
+    const amark_node_t *previous = amark_node_get_previous(node);
+
+    return (previous != NULL) && (amark_node_get_type(trailing_block(previous, true)) == AMARK_NODE_PARAGRAPH);
+}
+
+/* text が空か、スペースとタブだけなら真 */
+static bool is_blank_text(amark_slice_t text)
+{
+    size_t i;
+
+    for (i = 0; i < text.len; i++)
+    {
+        if (!html_is_space_or_tab(text.data[i]))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
+ * 段落の最初の行の子 child の分類（type7_tag_line が使う）: 空白だけの text、HTML inline、soft break / line break、
+ * それ以外（フックを持つノードを含む）
+ */
+typedef enum
+{
+    LINE_CHILD_BLANK,
+    LINE_CHILD_TAG,
+    LINE_CHILD_BREAK,
+    LINE_CHILD_OTHER
+} line_child_t;
+
+static line_child_t classify_line_child(const amark_markdown_context_t *ctx, const amark_node_t *child)
+{
+    amark_node_type_t type = amark_node_get_type(child);
+
+    if ((type == AMARK_NODE_SOFT_BREAK) || (type == AMARK_NODE_LINE_BREAK))
+    {
+        return LINE_CHILD_BREAK;
+    }
+
+    if (has_hook(ctx, child))
+    {
+        return LINE_CHILD_OTHER;
+    }
+
+    if ((type == AMARK_NODE_TEXT) && is_blank_text(amark_node_get_literal(child)))
+    {
+        return LINE_CHILD_BLANK;
+    }
+
+    return (type == AMARK_NODE_HTML_INLINE) ? LINE_CHILD_TAG : LINE_CHILD_OTHER;
+}
+
+/*
+ * 段落の最初の行が型 7 の HTML タグだけか: child から forward なら次の兄弟へ、そうでなければ前の兄弟へ、
+ * soft break / line break か端に着くまでの子が、フックのない HTML inline 1 つと空白だけの text（タグの前は空の
+ * text だけ）で、HTML inline の内容が HTML block の開始条件 7 を満たす（1〜6 は満たさない）なら真。違反を見つけた
+ * 時点で止める
+ */
+static bool type7_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *child, bool forward)
+{
+    const amark_node_t *tag = NULL;
+
+    for (; child != NULL; child = forward ? amark_node_get_next(child) : amark_node_get_previous(child))
+    {
+        line_child_t kind = classify_line_child(ctx, child);
+
+        if (kind == LINE_CHILD_BREAK)
+        {
+            if (!forward)
+            {
+                /* 前に改行があれば最初の行ではない */
+                return false;
+            }
+
+            break;
+        }
+
+        if (kind == LINE_CHILD_BLANK)
+        {
+            /* 空でない空白はタグの後だけ（行頭の空白は文字参照で書かれ、行がタグだけでなくなる） */
+            if ((amark_node_get_literal(child).len > 0) && ((tag != NULL) != forward))
+            {
+                return false;
+            }
+
+            continue;
+        }
+
+        if ((kind != LINE_CHILD_TAG) || (tag != NULL))
+        {
+            return false;
+        }
+
+        tag = child;
+    }
+
+    return (tag != NULL) && (amark_md_html_block_type(amark_node_get_literal(tag)) == 7);
+}
+
+/*
+ * node（list または block quote）から list・item・block quote の最初の子を順に下った先が paragraph で、その
+ * 最初の行（最初の soft break / line break より前の子）が型 7 の HTML タグだけなら真
+ */
+static bool starts_with_type7_tag(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    amark_node_type_t type = amark_node_get_type(node);
+
+    while ((type == AMARK_NODE_LIST) || (type == AMARK_NODE_ITEM) || (type == AMARK_NODE_BLOCK_QUOTE))
+    {
+        node = amark_node_get_first_child(node);
+        if (node == NULL)
+        {
+            return false;
+        }
+
+        type = amark_node_get_type(node);
+    }
+
+    return (type == AMARK_NODE_PARAGRAPH) && type7_tag_line(ctx, amark_node_get_first_child(node), true);
+}
+
+bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *parent = amark_node_get_parent(node);
+
+    return (parent != NULL) && (amark_node_get_type(parent) == AMARK_NODE_PARAGRAPH) &&
+           type7_tag_line(ctx, amark_node_get_previous(node), false);
+}
+
+/*
+ * 区切りの例外（9.1）: 前の兄弟 previous と現在のノード node の間を改行だけで区切る必要があれば真。
+ * (1) previous が list で、list・item の最後の子を下った先が閉じていない HTML block（空行は項目の継続として
+ * HTML block の内容に取り込まれる）。(2) previous の末尾が paragraph で、node が list または block quote で、
+ * 最初の段落の最初の行が型 7 の HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは段落になる）。
+ * ただし previous と node がどちらも block quote の場合は除く
+ */
+static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_node_t *node, const amark_node_t *previous)
+{
+    amark_node_type_t type = amark_node_get_type(node);
+
+    if (amark_node_get_type(previous) == AMARK_NODE_LIST)
+    {
+        const amark_node_t *last = trailing_block(previous, false);
+
+        if ((amark_node_get_type(last) == AMARK_NODE_HTML_BLOCK) &&
+            amark_md_html_block_unclosed(amark_node_get_literal(last)))
+        {
+            return true;
+        }
+    }
+
+    if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_BLOCK_QUOTE))
+    {
+        return false;
+    }
+
+    if ((type == AMARK_NODE_BLOCK_QUOTE) && (amark_node_get_type(previous) == AMARK_NODE_BLOCK_QUOTE))
+    {
+        return false;
+    }
+
+    return previous_ends_with_paragraph(node) && starts_with_type7_tag(ctx, node);
+}
+
 void amark_md_block_separate(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -63,8 +685,9 @@ void amark_md_block_separate(amark_markdown_context_t *ctx)
      * tight な項目の中で隣接する段落は改行だけでは 1 つの段落に結合するため空行で区切る（再パースで loose な
      * リストになる。近似規則、9.6）
      */
-    if (in_tight_context(node) && !((amark_node_get_type(node) == AMARK_NODE_PARAGRAPH) &&
-                                    (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH)))
+    if ((in_tight_context(node) && !((amark_node_get_type(node) == AMARK_NODE_PARAGRAPH) &&
+                                     (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH))) ||
+        needs_line_only(ctx, node, previous))
     {
         amark_md_writer_separate(&ctx->writer, 1);
         return;
@@ -73,18 +696,21 @@ void amark_md_block_separate(amark_markdown_context_t *ctx)
     amark_md_writer_separate(&ctx->writer, 2);
 }
 
-/* 「改行だけの区切り」で前の兄弟が paragraph か（Setext の下線・区切り線が段落と結合する位置） */
-static bool follows_paragraph_tightly(const amark_node_t *node)
+/*
+ * 「改行だけの区切り」で前の兄弟が paragraph か（Setext の下線が段落と結合する位置）。trailing なら前の兄弟の
+ * 末尾を見る（見出しの形式の選択。遅延継続行の下線も段落と結合する）。偽なら前の兄弟自身だけを見る（区切り線の
+ * 文字。遅延継続行は Setext の下線にならない）
+ */
+static bool follows_paragraph_tightly(const amark_node_t *node, bool trailing)
 {
     const amark_node_t *previous = amark_node_get_previous(node);
 
-    return (previous != NULL) && (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH) && in_tight_context(node);
-}
+    if ((previous == NULL) || !in_tight_context(node))
+    {
+        return false;
+    }
 
-/* node の種別に登録されたフックがあるか */
-static bool has_hook(const amark_markdown_context_t *ctx, const amark_node_t *node)
-{
-    return amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(node)) != NULL;
+    return trailing ? previous_ends_with_paragraph(node) : (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH);
 }
 
 /*
@@ -203,7 +829,7 @@ static char heading_underline(const amark_markdown_context_t *ctx, const amark_n
     bool html_first;
 
     *by_option = false;
-    if ((level > 2) || follows_paragraph_tightly(heading))
+    if ((level > 2) || follows_paragraph_tightly(heading, true))
     {
         return 0;
     }
@@ -388,7 +1014,8 @@ static amark_error_t render_thematic_break(amark_markdown_context_t *ctx)
     char c = ctx->renderer->opts.thematic_break_char;
     unsigned same_line = (w->pending == 0) ? w->line_bullets : 0u;
 
-    if (((c == '-') && (((same_line & AMARK_MD_BULLET_DASH) != 0u) || follows_paragraph_tightly(ctx->walk->node))) ||
+    if (((c == '-') &&
+         (((same_line & AMARK_MD_BULLET_DASH) != 0u) || follows_paragraph_tightly(ctx->walk->node, false))) ||
         ((c == '*') && ((same_line & AMARK_MD_BULLET_STAR) != 0u)))
     {
         c = '_';
