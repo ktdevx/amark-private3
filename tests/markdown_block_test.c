@@ -1709,6 +1709,111 @@ NAOS_TEST(list_with_empty_first_line_after_paragraph)
     test_check_sets("- > a\n  >\n  -\n- c");
 }
 
+NAOS_TEST(adjacent_block_quotes_separated_by_definition)
+{
+    /*
+     * 定義で区切る (2): 改行だけで区切る隣接した block quote の間に `[x]: #` の行を書く（改行だけでは 1 つの引用に
+     * つながり、空行は tight な文脈を loose にする）。前の引用の末尾の段落は空の引用行で閉じる（定義の行が遅延継続
+     * 行にならない）。9.1
+     */
+    test_check_parsed("- >\n  [r]:u\n  >\n", NULL, "- >\n  [x]: #\n  >\n");
+    test_check_parsed("- > a\n  >\n  [r]: u\n  > b\n", NULL, "- > a\n  >\n  [x]: #\n  > b\n");
+    test_check_parsed("- > > a\n  > >\n  [r]: u\n  > b\n", NULL, "- > > a\n  > >\n  [x]: #\n  > b\n");
+    test_check_sets("- >\n  [r]:u\n  >");
+    test_check_sets("* >\n  [r]:u\n  >");
+    test_check_sets("- ><!--\n  [r]:u\n  >");
+    test_check_sets("2) >1.\n   [r]:u\n   >");
+    test_check_sets("- > 1.\n   [r]: u\n  > 2.");
+    test_check_sets("1. >> # h\n    [r]: u\n      >\n  > <!-- c -->");
+    test_check_sets(" 2) <!-- c -->\n- > ---\n   [r]: u\n  >===");
+    test_check_sets("- >- ---\n  [r]: u\n  > - <a>b\n# h\n    </x>");
+    test_check_sets("- > a\n  >\n  [r]: u\n  > b");
+    test_check_sets("- > > a\n  > >\n  [r]: u\n  > b");
+
+    /* 空行で区切る引用には書かない */
+    test_check_parsed("> a\n\n> b\n", NULL, "> a\n\n> b\n");
+}
+
+NAOS_TEST(definition_and_blank_line_before_type7_html_block)
+{
+    /*
+     * 定義で区切る (1) の連なりの最後の項目の最初の子が型 7 の HTML block なら、定義の行の後に空行を書いて段落を
+     * 閉じる（定義は取り除かれ、空行は項目の直接の子の間の空行にならない）。9.1
+     */
+    test_check_parsed("* a\n     * [r]: u\n\n         <a>\n", NULL, "- a\n  - [x]: #\n\n      <a>\n");
+    test_check_parsed("- a\n  - -\n       <a>\n     -\n      <b>\n", NULL,
+                      "- a\n  - [x]: #\n     - [x]: #\n\n        <a>\n     -\n      <b>\n");
+    test_check_parsed("- a\n  - 1.\n         <a>\n     2.\n       <b>\n", NULL,
+                      "- a\n  - [x]: #\n     1. [x]: #\n\n          <a>\n     2.\n       <b>\n");
+    test_check_sets("* a\n     * [r]: u\n\n         <a>");
+    test_check_sets("- a\n  - -\n       <a>\n     -\n      <b>");
+    test_check_sets("- a\n  - 1.\n         <a>\n     2.\n       <b>");
+    test_check_sets("- a\n  * [r]:u\n\n     <a>");
+    test_check_sets("- **\n  1. [r]:u\n\n      <a>");
+    test_check_sets("- a\n  - -   x\n      -\n       <b>");
+}
+
+NAOS_TEST(trailing_item_with_definition_is_open_paragraph)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 印の後に定義を書く子のない項目で終わる前の兄弟は、末尾が段落の前の兄弟として扱う: 見出しは ATX、list・item の
+     * 最初の型 7 の HTML block は印の後で改行し、引用の中なら空の引用行で閉じる（定義の行の段落の遅延継続や
+     * Setext の下線にしない）。9.1
+     */
+    test_check_parsed("* a\n    1.   [r]: u\n*\n  -   <a>\n", NULL, "- a\n  1. [x]: #\n- *\n    <a>\n");
+    test_option_set(1u, &opts);
+    test_check_parsed("- <a>b\n  - [r]: u\n  # h\n", &opts, "* <a>b\n  * [x]: #\n  # h\n");
+    test_check_parsed("- > - a\n  >   - [r]: u\n  >\n  b\n", NULL, "- > - a\n  >   - [x]: #\n  >\n  b\n");
+    test_check_sets("* a\n    1.   [r]: u\n*\n  -   <a>");
+    test_check_sets("- <a>b\n  - [r]: u\n  # h");
+    test_check_sets("* \\\n  + [x]:#\n  # h");
+    test_check_sets("-\n  ->\n  + [x]:#\n  # h");
+    test_check_sets("- > - a\n  >   - [r]: u\n  >\n  b");
+}
+
+NAOS_TEST(heading_with_break_after_quote_paragraph_is_setext)
+{
+    /*
+     * 前の兄弟の末尾の段落が block quote の中なら、改行を含むレベル 1・2 の見出しは Setext で書き、空の引用行で
+     * 段落を閉じる（ATX の `&#10;` は折り返しの設定で soft break と異なる HTML になる）。9.1
+     */
+    test_check_parsed("1. >b\n   >\n   =\n.\n   =\n", NULL, "1. > b\n   >\n   \\=\n   .\n   ===\n");
+    test_check_sets("1. >b\n   >\n   =\n.\n   =");
+    test_check_sets("- >)\n  >\n  .\n;\n  =");
+    test_check_sets("2.\n   >b\n   >\n   ;\na\n   -");
+    test_check_sets("*\n  >\\\n  >\n  .\n->\n  =");
+}
+
+NAOS_TEST(unclosed_html_block_in_nested_item_closed_by_definition)
+{
+    /*
+     * 定義で閉じる: 前の兄弟の中の項目の閉じていない HTML block の後を空行で区切るなら（loose なリストの項目の間・
+     * 項目の子の間）、その項目のリストの後に `[x]: #` の行を書いて HTML block を閉じる（空行が HTML block の内容に
+     * 取り込まれず、loose が保たれる）。HTML block が前の兄弟自身の子なら、これまでどおり改行だけで区切る。9.1
+     */
+    test_check_parsed("* 0. <!--\n  [x]:#\n\n  .\n", NULL, "- 0. <!--\n  [x]: #\n\n  .\n");
+    test_check_parsed("1. 0. <!--\n   [r]:u\n\n1. c\n", NULL, "1. 0. <!--\n   [x]: #\n\n2. c\n");
+    test_check_parsed("- - <!--\n[\n", NULL, "- - <!--\n\\[\n");
+    test_check_sets("* 0. <!--\n  [x]:#\n\n  .");
+    test_check_sets("1. 0. <!--\n   [r]:u\n\n1. c");
+}
+
+NAOS_TEST(empty_last_item_of_first_child_list_widened_by_definition)
+{
+    /*
+     * 定義で広げる: 項目の最初の子のリストの最後の項目に子がなく、次の兄弟が先頭に空白を持つ型 1〜6 の HTML block
+     * なら、リストを字下げせず（親の項目の最初の行を空にしない）、最後の項目の印の後に定義を書いて印の幅を広げる。
+     * 9.1
+     */
+    test_check_parsed("1) )\n      * 2.  [x]:#\n           <!--\n", NULL, "1. )\n   - 2.  [x]: #\n        <!--\n");
+    test_check_parsed(">  1) a\n>        1) 3)  [r]:u\n>              <?\n", NULL,
+                      "> 1. a\n>    1. 3.  [x]: #\n>          <?\n");
+    test_check_sets("1) )\n      * 2.  [x]:#\n           <!--");
+    test_check_sets(">  1) a\n>        1) 3)  [r]:u\n>              <?");
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -1760,7 +1865,13 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(paragraph_after_unreferenced_definition),
     NAOS_ADD_TEST(close_trailing_paragraph_in_block_quote),
     NAOS_ADD_TEST(type7_html_block_after_open_paragraph_breaks_after_marker),
-    NAOS_ADD_TEST(list_with_empty_first_line_after_paragraph)
+    NAOS_ADD_TEST(list_with_empty_first_line_after_paragraph),
+    NAOS_ADD_TEST(adjacent_block_quotes_separated_by_definition),
+    NAOS_ADD_TEST(definition_and_blank_line_before_type7_html_block),
+    NAOS_ADD_TEST(trailing_item_with_definition_is_open_paragraph),
+    NAOS_ADD_TEST(heading_with_break_after_quote_paragraph_is_setext),
+    NAOS_ADD_TEST(unclosed_html_block_in_nested_item_closed_by_definition),
+    NAOS_ADD_TEST(empty_last_item_of_first_child_list_widened_by_definition)
 )
 
 NAOS_MAIN(

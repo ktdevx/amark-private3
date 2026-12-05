@@ -342,7 +342,7 @@ static void test_options_wrap(amark_markdown_options_t *opts)
 #define TEST_RANDOM_MAX_TOKENS 16u
 
 /* 乱択入力の字句の最大バイト数 */
-#define TEST_RANDOM_MAX_TOKEN_LEN 10u
+#define TEST_RANDOM_MAX_TOKEN_LEN 16u
 
 /* 乱択入力の 1 つの入力のバイト数（字句の最大バイト数 × 最大数 + 終端） */
 #define TEST_RANDOM_INPUT_SIZE ((TEST_RANDOM_MAX_TOKEN_LEN * TEST_RANDOM_MAX_TOKENS) + 1u)
@@ -402,6 +402,23 @@ static const char *const test_random_block_html_tokens[] = {
     "*",         "_",   "`",     "[",      "](u)",  "\\\n",   "  \n",  "&",     " ",
 };
 
+/*
+ * 構文の境目を混ぜた入力: 行の単位の字句（項目・引用・段落の行と、項目の内容の列に合わせた継続行）で、参照定義の
+ * 行（取り除かれた後に隣接する引用・最初の行が空の項目が残る）、リンクの中のオートリンク、引用の空行、空行で
+ * 始まる項目、空の項目の後の字下げした HTML（型 7 と型 1〜6）を作る（定義・引用の行は重複させて多めに選ぶ。
+ * 字句の数は 2 の累乗にしない。線形合同法の下位ビットの短い周期で字句の並びが偏らないため）。先頭の空白にタブを
+ * 含む HTML block は近似規則の対象のため、タブは含めない
+ */
+static const char *const test_random_block_boundary_tokens[] = {
+    "- a\n",          "1. a\n",      "- >\n",       "- >\n",        "> a\n",          "-\n",
+    "1.\n",           "*\n",         "\n",          "\n",           "  [r]:u\n",      "  [r]:u\n",
+    "[r]: u\n",       "  - [r]:u\n", "  - [r]:u\n", "  1. [r]:u\n", "  - [r]: u\n\n", "  >\n",
+    "  >\n",          ">\n",         "  > b\n",     "  -\n",        "  1.\n",         "     -\n",
+    "  - -\n",        "  - 1.\n",    "  <a>\n",     "     <a>\n",   "      <a>\n",    "       <a>\n",
+    "         <a>\n", "   <!--\n",   "   <?\n",     "  -   <a>\n",  "[<ab:c>](u)\n",  "[*a* <ab:c>](u)",
+    "*a*\n",          "_b_ ",        "<a>b\n",      "  # h\n",      "---\n",
+};
+
 /* 乱択入力の字句の集合（種は固定で、実行ごとに同じ入力を作る） */
 static const test_random_alphabet_t test_random_alphabets[] = {
     {"emphasis", test_random_emphasis_tokens, TEST_COUNT_OF(test_random_emphasis_tokens), 10u, 10000u, 20261201u},
@@ -409,6 +426,8 @@ static const test_random_alphabet_t test_random_alphabets[] = {
     {"block", test_random_block_tokens, TEST_COUNT_OF(test_random_block_tokens), 16u, 5000u, 20261203u},
     {"html", test_random_html_tokens, TEST_COUNT_OF(test_random_html_tokens), 12u, 3000u, 20261204u},
     {"block html", test_random_block_html_tokens, TEST_COUNT_OF(test_random_block_html_tokens), 16u, 5000u, 20261205u},
+    {"block boundary", test_random_block_boundary_tokens, TEST_COUNT_OF(test_random_block_boundary_tokens), 8u, 5000u,
+     20261206u},
 };
 
 /* 線形合同法（係数は Numerical Recipes のもの）で次の値を作り、周期の短い下位ビットを捨てて返す */

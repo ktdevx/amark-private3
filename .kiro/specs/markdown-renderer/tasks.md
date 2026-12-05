@@ -194,7 +194,7 @@
   - _Boundary: MarkdownBlock, MarkdownInline, MarkdownInternal_
   - _Depends: 8.2_
 
-- [ ] 8.4 構文の境目を混ぜた乱択入力で正しさを確認する
+- [x] 8.4 構文の境目を混ぜた乱択入力で正しさを確認する
   - 最初の子のリストの最後の項目の最初の行が空で、その最初の項目が先頭に空白を持つ型 7 の HTML block で始まり、段落に改行だけで続く形（`- a\n  - -\n       <a>\n     -\n      <b>\n`、`- a\n  - 1.\n         <a>\n     2.\n       <b>\n`。字下げが必須で定義を書けない）と、段落に改行だけで続くリストの最初の項目が先頭に空白を持つ型 7 の HTML block で始まる形（`* a\n     * [r]: u\n\n         <a>\n`。定義を書けず、最初の行が空になる）を再現する方法を設計し、実装する
   - 往復テストの乱択入力に、参照定義の行、リンクの中のオートリンク、引用の空行、空行で始まる項目、空の項目の後の字下げした HTML を混ぜた字母を固定の種で加える（タブは含めない）
   - 独立に書いたファザーで、強調・インライン・ブロック・生 HTML を混ぜた数百万件の入力を 4 組の設定で検査し、近似規則の表の形（タブで始まる HTML block）以外の失敗が 0 件であることを確かめる
@@ -244,3 +244,4 @@
 - 8.1: `[x]: #` は `write_definition_line`（paragraph と Setext の heading の ENTER）が書き、フレームの `after_definition` で最初の行の字下げ（`html_inline_at_line_start`）を決める。`opens_after_paragraph` を `amark_md_html_inline_after_open_paragraph` と共有し、定義の規則と段落を開いたまま書く規則が同時に働かない。区切りの例外 (2) は list・block quote だけ（7.3 の注記の「item（loose）」を置き換える。loose な項目は定義の形で書く）。リンクの中のオートリンクはフレームの `in_link`（`in_link_scope`）で決める
 - 8.2: 引用の段落を閉じる空の `>` 行は block quote の EXIT で `close_quote_paragraph` が書く（開始番号が 1 でない番号付きリストは参照実装でリストが始まるため対象外）。型 7 の HTML block の印の後の改行は `html_breaks_after_marker`（前の兄弟自身が paragraph の場合は対象外。改行すると空の項目が Setext の下線になる）
 - 8.3: 字下げの連なりは `indent_step` / `indent_chain_holds`（ループ）/ `list_indent`、描画中は `entered_list_indent` の近道（親リストの連なりの下降先で hop がない場合だけ）。最初の子のリストを常に字下げする規則は段落の後の空の最初の行を生み、定義を書けない形で往復が壊れたため廃止（デバッグ 1 回目）。連なりはリスト・最後の項目・次の兄弟にフックがあれば止める（子を省くフックの部分木をたどり t·h・h² の仕事になったため。デバッグ 2 回目）。定義で区切る (1) は `writes_definition_marker` / `definition_fits`（ループ）/ `follows_definition_marker`。前の兄弟が paragraph そのものの場合だけ書く。字下げが必須で定義を書けない形は 8.4 へ
+- 8.4: 定義で区切る (2) は `separates_quotes_by_definition`（`render_block_quote`）。末尾の定義の項目は `ends_with_open_paragraph`。型 7 の前の空行は `definition_fits(…, blank_line)` と `render_item`（定義の段落が loose の判定より前に取り除かれる本パーサの挙動に依る）。定義で閉じるは `closes_html_by_definition` / `close_unclosed_html_block`（list の EXIT）。定義で広げるは `widens_with_definition`。往復テストに「block boundary」（種 20261206）を追加。独立ファズ約 2170 万件で近似以外の失敗 0。項目の最初の子のリストが深く連なり各段に型 1〜6 の先頭空白 HTML がある形は出力 1 バイトあたり約 19 ns（HEAD 0.8 ns）で線形だが定数倍が大きい（連なりの再探索。メモ化は未実施）
