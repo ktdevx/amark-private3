@@ -342,7 +342,7 @@ static void test_options_wrap(amark_markdown_options_t *opts)
 #define TEST_RANDOM_MAX_TOKENS 16u
 
 /* 乱択入力の字句の最大バイト数 */
-#define TEST_RANDOM_MAX_TOKEN_LEN 8u
+#define TEST_RANDOM_MAX_TOKEN_LEN 10u
 
 /* 乱択入力の 1 つの入力のバイト数（字句の最大バイト数 × 最大数 + 終端） */
 #define TEST_RANDOM_INPUT_SIZE ((TEST_RANDOM_MAX_TOKEN_LEN * TEST_RANDOM_MAX_TOKENS) + 1u)
@@ -371,11 +371,8 @@ static const char *const test_random_inline_tokens[] = {
 
 /*
  * ブロック構文（リスト・ブロック引用・見出し・setext の下線・区切り線・字下げ・フェンス）をインラインの記法に混ぜた
- * 入力。生 HTML の字句（`<b>` `</b>` `<!-- -->` など）はここに含めない。リスト・ブロック引用・字下げした行と生 HTML
- * を組み合わせると、強調とは関係のない既知の往復の不備に当たるため（項目・ブロック引用の終わりの閉じていない HTML
- * ブロックと空行、項目の空の最初の行の後の字下げした HTML ブロック、字下げした継続行の先頭で HTML ブロックを始める
- * HTML inline、前のコンテナの段落が開いたままの位置で項目を始める生 HTML など）。生 HTML は下の「生 HTML を混ぜた
- * 入力」でブロック構文を除いて検査する
+ * 入力。生 HTML の字句はここに含めず、下の「ブロック構文に HTML block を混ぜた入力」で検査する（この字母の入力と種
+ * を変えないため）
  */
 static const char *const test_random_block_tokens[] = {
     "*",  "_",    "**", "a",  "b",   " ",   "[",  "](u)", "![",    "`",     "&",    "&#32;", "\\",
@@ -384,11 +381,25 @@ static const char *const test_random_block_tokens[] = {
 
 /*
  * 生 HTML の inline（タグ・コメント）を強調とリンク・コードに混ぜた入力（区切り文字は重複させて多めに選ぶ。ブロック
- * 構文は含めない。上の注記を参照）
+ * 構文は含めない）
  */
 static const char *const test_random_html_tokens[] = {
     "*",    "*",  "_", "_",     "**",   "__",   "***", "a",   "b",    " ",        ".",    "(",     "[",
     "](u)", "![", "`", "&#32;", "\\\n", "  \n", "\n",  "<b>", "</b>", "<!-- -->", "<em>", "</em>",
+};
+
+/*
+ * ブロック構文（リスト・ブロック引用・見出し・setext の下線・区切り線・字下げ・フェンス・空行）に、HTML block の
+ * 開始条件 1〜7 の開始と終了の断片（`<pre>` `</pre>`、`<!--` `-->`、`<?x` `?>`、`<!a` `>`、`<![CDATA[` `]]>`、
+ * `<div>` `</div>`、`<b>` `</b>`）と行をまたぐタグ、インラインの記法を混ぜた入力（改行は重複させて多めに選ぶ）。
+ * 閉じていない HTML block、リスト・ブロック引用の中や後の HTML block、段落を開いたまま始まる項目・引用の行頭の
+ * タグを作る。先頭の空白にタブを含む HTML block は近似規則の対象のため、タブは含めない
+ */
+static const char *const test_random_block_html_tokens[] = {
+    "- ",        "* ",  "1. ",   "2) ",    "> ",    "# ",     "\n===", "\n---", "    ",  "  ",     "```",
+    "\n",        "\n",  "\n\n",  "<!--",   "-->",   "<?x",    "?>",    "<?x?>", "<!a",   "<!a\n>", ">",
+    "<![CDATA[", "]]>", "<pre>", "</pre>", "<div>", "</div>", "<b>",   "</b>",  "<b\n>", "a",      "b",
+    "*",         "_",   "`",     "[",      "](u)",  "\\\n",   "  \n",  "&",     " ",
 };
 
 /* 乱択入力の字句の集合（種は固定で、実行ごとに同じ入力を作る） */
@@ -397,6 +408,7 @@ static const test_random_alphabet_t test_random_alphabets[] = {
     {"inline", test_random_inline_tokens, TEST_COUNT_OF(test_random_inline_tokens), 12u, 5000u, 20261202u},
     {"block", test_random_block_tokens, TEST_COUNT_OF(test_random_block_tokens), 16u, 5000u, 20261203u},
     {"html", test_random_html_tokens, TEST_COUNT_OF(test_random_html_tokens), 12u, 3000u, 20261204u},
+    {"block html", test_random_block_html_tokens, TEST_COUNT_OF(test_random_block_html_tokens), 16u, 5000u, 20261205u},
 };
 
 /* 線形合同法（係数は Numerical Recipes のもの）で次の値を作り、周期の短い下位ビットを捨てて返す */

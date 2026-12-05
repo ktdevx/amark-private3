@@ -464,10 +464,10 @@ bool amark_md_html_block_unclosed(amark_slice_t content);
 bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /*
- * 段落を開いたまま始まるブロックの最初の行（9.1、MarkdownInline の「行頭の HTML inline」）: node が paragraph の
- * 最初の子のフックのない HTML inline で、内容が HTML block の開始条件 1〜6 を満たしうるとき、その段落から list・item・
- * block quote の最初の子の連なりを上った先のブロックが、末尾が paragraph の前の兄弟と改行だけで区切られる（tight な
- * 文脈、または区切りの例外）なら真。HTML inline の前に空白 4 つを書く
+ * 段落を開いたまま始まるブロックの最初の行（9.1、MarkdownInline の「行頭の HTML inline」）: node が paragraph（または
+ * Setext で書く heading）の最初の子のフックのない HTML inline で、内容が HTML block の開始条件 1〜6 を満たしうるとき、
+ * そのブロックから list・item・block quote の最初の子の連なりを上った先のブロックが、末尾が paragraph の前の兄弟と
+ * 改行だけで区切られる（tight な文脈、または区切りの例外）なら真。HTML inline の前に空白 4 つを書く
  */
 bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node);
 

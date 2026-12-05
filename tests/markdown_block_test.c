@@ -1245,6 +1245,30 @@ NAOS_TEST(type7_tag_after_open_paragraph)
     /* 最初の行がタグだけでなければ空行で区切る */
     test_check_parsed("> x\n- <b> y\n", NULL, "> x\n\n- <b> y\n");
 
+    /*
+     * 最初の行が line break で終わるなら空行で区切る（HTML inline だけの行の後の line break はバックスラッシュ形式で
+     * 書かれ、その行はタグだけにならない。改行だけで区切ると loose なリストが tight として再パースされる）
+     */
+    test_check_parsed("- a\n\n- <b>\\\nb\n", NULL, "- a\n\n- <b>\\\n  b\n");
+    test_check_parsed("- a\n\n- </b>\\\nb\n", NULL, "- a\n\n- </b>\\\n  b\n");
+    test_check_sets("- a\n\n- <b>\\\nb");
+    test_check_sets("- a\n\n- </b>\\\nb");
+    test_check_sets("2)  ]]>*\n\n2) </b>   \\\n<b\n>    ]]>");
+
+    /* タグの後の空白だけの text は行末で `&#32;` に書かれ、行がタグだけにならないため空行で区切る */
+    test_check_parsed("1. &<b>\n\n1. <b>&#32;\n\n", NULL, "1. \\&<b>\n\n2. <b>&#32;\n");
+    test_check_sets("1. &<b>\n\n1. <b>&#32;\n\n");
+
+    /*
+     * 下った先が Setext で書く見出しでも段落と同じく扱う（型 7 のタグだけの最初の行は改行だけで区切り、開始条件
+     * 1〜6 を満たしうる最初の HTML inline は字下げする）
+     */
+    test_check_parsed("- a\n> <b>\n> c\n> ---\n", NULL, "- a\n> <b>\n> c\n> ---\n");
+    test_check_parsed("- a\n>     <div>\n> c\n> ---\n", NULL, "- a\n>     <div>\n> c\n> ---\n");
+    test_check_sets("- a\n> <b>\n> c\n> ---");
+    test_check_sets("- a\n>     <div>\n> c\n> ---");
+    test_check_sets("1. <b\n>     <!-->\n===\n<b\n>- \n&[");
+
     /* 前の兄弟とノードがどちらも block quote なら空行で区切る（改行だけでは 1 つの引用につながる） */
     paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
     quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), paragraph);

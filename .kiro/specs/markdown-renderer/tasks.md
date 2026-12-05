@@ -130,7 +130,7 @@
   - 完了状態: 乱択入力を含む往復テストが失敗 0 件で成功し、静的・動的の両構成で全テストが成功する
   - _Requirements: 9.1, 9.2, 9.3, 6.7, 14.1, 14.3_
 
-- [ ] 7. ブロックの境目と HTML block の再パースの正しさの是正
+- [x] 7. ブロックの境目と HTML block の再パースの正しさの是正
 - [x] 7.1 前の兄弟の末尾の段落と区切りの例外を実装する
   - 「前の兄弟が paragraph」の判定を、list・item・block quote の最後の子を下った先（前の兄弟の末尾）で行う（見出しの形式の選択など。区切り線の文字は前の兄弟自身だけを見る）
   - 前の兄弟が閉じていない型 1〜5 の HTML block で終わるリスト（list・item だけを下る）なら、空行でなく改行だけで区切る
@@ -159,7 +159,7 @@
   - _Boundary: MarkdownInline, MarkdownBlock_
   - _Depends: 7.1_
 
-- [ ] 7.4 HTML block を混ぜた乱択入力で正しさを確認する
+- [x] 7.4 HTML block を混ぜた乱択入力で正しさを確認する
   - 往復テストの乱択入力に、ブロック構文と HTML block（型 1〜7 の開始・終了の断片）を混ぜた字母を固定の種で加え（タブは近似規則の対象のため字母に含めない）、4 組の設定で往復と冪等性の失敗が 0 件であることを確かめる
   - 実行時間は往復テスト全体で数秒以内に収める
   - 乱択入力で見つかった区切りの例外 (a) の誤り（最初の行が line break で終わる段落、`- a\n\n- <b>\\\nb`）を直し、ブロックのテストに回帰ケースを加える
@@ -202,3 +202,4 @@
 - 7.1: 7.1 の後に新たに失敗する入力 `- <!--\n  \n]` は、閉じていない HTML block の内容の末尾の空行の欠落（7.2 の対象）。HEAD では空行の区切りで偶然再現していた
 - 7.2: 閉じていない HTML block の末尾の空行は、内容の最後の `\n` を残して書く（行頭で終わるため Writer の変更は不要）。印の後の改行は `breaks_after_marker`、最後の項目の幅の拡張は `widened_marker_width`（markdown_block.c）。印だけになる行は空の項目と同じ区切り線の回避を使う。差分ファズで新しい失敗は 0 件
 - 7.3: 行頭の HTML inline の字下げは `html_inline_at_line_start`、改行を含む HTML inline は `render_html_inline`（markdown_inline.c）、段落を開いたまま始まるブロックの最初の段落は `amark_md_html_inline_after_open_paragraph`（markdown_block.c）。区切りの例外 (2) は list・item（loose）・block quote に開始条件 7 と 1〜6 の両方で適用する。残るファズの失敗は先頭の空白にタブを含む HTML block（近似規則）だけ
+- 7.4: 乱択入力に「block html」（種 20261205、5000 件、タブなし）を加えた。7.1 の前 128 件 → 7.1 後 58 → 7.2 後 6 → 7.3 後 0 件。大きなファズで見つかった区切りの例外 (a) の誤り（line break で終わる最初の行、空白だけの text、Setext で書く見出し）を直した（`type7_tag_line`、`setext_heading`、`first_paragraph`）。ファズはタブの近似を除き 0 件
