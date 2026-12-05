@@ -1269,12 +1269,15 @@ NAOS_TEST(type7_tag_after_open_paragraph)
     test_check_sets("- a\n>     <div>\n> c\n> ---");
     test_check_sets("1. <b\n>     <!-->\n===\n<b\n>- \n&[");
 
-    /* 前の兄弟とノードがどちらも block quote なら空行で区切る（改行だけでは 1 つの引用につながる） */
+    /*
+     * 前の兄弟とノードがどちらも block quote なら空行で区切り（改行だけでは 1 つの引用につながる）、参照されない
+     * 定義の行の後にタグを書く
+     */
     paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
     quote = test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), paragraph);
     doc = test_document(test_tree_add(test_tree_node(AMARK_NODE_BLOCK_QUOTE), test_paragraph("x")));
     test_append(doc, quote);
-    test_check_render_with(doc, NULL, "> x\n\n> <b>\n");
+    test_check_with(doc, NULL, "> x\n\n> [x]: #\n> <b>\n");
     amark_node_destroy(doc);
 }
 
@@ -1376,14 +1379,14 @@ NAOS_TEST(separator_exceptions_after_items)
 
     /*
      * 前の兄弟自身が段落で、ノードが開始番号 1 でない番号付きリストなら、型 7 のタグだけの最初の行でも空行で区切る
-     * （改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）
+     * （改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）。最初の行は参照されない定義の行の後に書く
      */
     paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
     list = test_list(AMARK_NODE_LIST_ORDERED, true, 3);
     test_append(list, test_item(paragraph));
     doc = test_document(test_paragraph("a"));
     test_append(doc, list);
-    test_check_render_with(doc, NULL, "a\n\n3. <b>\n");
+    test_check_with(doc, NULL, "a\n\n3. [x]: #\n   <b>\n");
     amark_node_destroy(doc);
 }
 
@@ -1411,28 +1414,78 @@ NAOS_TEST(block_html_inline_after_open_paragraph)
     test_check_sets("1. a\n2.     <div>\n   b\n");
 
     /*
-     * loose なリストの項目でも、前の項目の末尾が段落で、最初の段落が開始条件 1〜6 を満たしうる HTML inline で始まるか
-     * 最初の行が型 7 のタグだけなら改行だけで区切る（空行で区切るとコードブロック・HTML block になる。9.1）
+     * loose なリストの項目は区切りの例外の対象でない（改行だけで区切ると再パースで tight なリストになりうる）。前の
+     * 項目の末尾が段落でも空行で区切り、最初の段落は参照されない定義の行の後に書く（開始条件 1〜6 なら字下げする。9.1）
      */
-    test_check_parsed("- a\n\n  b\n-      <!-->\n", NULL, "- a\n\n  b\n-     <!-->\n");
-    test_check_parsed("- a\n-     <div>\n\n- c\n", NULL, "- a\n-     <div>\n\n- c\n");
-    test_check_parsed("- a\n\n  b\n- <b>\n", NULL, "- a\n\n  b\n- <b>\n");
-    test_check_parsed("- a\n- <b>\n\n- c\n", NULL, "- a\n- <b>\n\n- c\n");
-    test_check_parsed("- a\n\n  b\n- > <b>\n", NULL, "- a\n\n  b\n- > <b>\n");
+    test_check_parsed("- a\n\n  b\n-      <!-->\n", NULL, "- a\n\n  b\n\n- [x]: #\n      <!-->\n");
+    test_check_parsed("- a\n-     <div>\n\n- c\n", NULL, "- a\n\n- [x]: #\n      <div>\n\n- c\n");
+    test_check_parsed("- a\n\n  b\n- <b>\n", NULL, "- a\n\n  b\n\n- [x]: #\n  <b>\n");
+    test_check_parsed("- a\n- <b>\n\n- c\n", NULL, "- a\n\n- [x]: #\n  <b>\n\n- c\n");
+    test_check_parsed("- a\n\n  b\n- > <b>\n", NULL, "- a\n\n  b\n\n- > [x]: #\n  > <b>\n");
+    test_check_parsed("- a\n\n- [r]: u\n  <a>\n", NULL, "- a\n\n- [x]: #\n  <a>\n");
+    test_check_parsed("- a\n\n- [r]: u\n      <div>\n", NULL, "- a\n\n- [x]: #\n      <div>\n");
     test_check_sets("- a\n\n  b\n-      <!-->");
     test_check_sets("- a\n-     <div>\n\n- c");
     test_check_sets("- a\n\n  b\n- <b>");
     test_check_sets("- a\n- <b>\n\n- c");
     test_check_sets("- a\n\n  b\n- > <b>");
+    test_check_sets("- a\n\n- [r]: u\n  <a>");
+    test_check_sets("- a\n\n- [r]: u\n      <div>");
+    test_check_sets("1. a\n\n2. [r]: u\n   <a>\n   b\n   ===");
 
-    /* 前の兄弟の末尾が段落でなければ字下げしない（字下げはコードブロックになる。パーサの生成した木には現れない） */
+    /*
+     * 前の兄弟の末尾が段落でなければ段落を開いたまま書く規則は当てはまらず（項目の印の直後の字下げはコードブロックに
+     * なる。パーサの生成した木には現れない）、参照されない定義の行の後に字下げして書く
+     */
     paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<div>"));
     list = test_list(AMARK_NODE_LIST_BULLET, true, 1);
     test_append(list, test_item(test_heading_text(1, "h")));
     test_append(list, test_item(paragraph));
     doc = test_document(list);
-    test_check_render_with(doc, NULL, "- # h\n- <div>\n");
+    test_check_with(doc, NULL, "- # h\n- [x]: #\n      <div>\n");
     amark_node_destroy(doc);
+}
+
+NAOS_TEST(paragraph_after_unreferenced_definition)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+
+    /*
+     * 最初の行が行頭で HTML block を始める形の段落・Setext で書く見出しで、前の段落を開いたまま書く規則が当てはまら
+     * ないものは、最初の行の前に参照されない定義 `[x]: #` の行を書き、開始条件 1〜6 なら最初の行を空白 4 つで字下げ
+     * する（定義は段落の行として読まれてから除かれるため、最初の行は段落の継続になる。9.1）
+     */
+    test_check_parsed("[r]: u\n<a>\n", NULL, "[x]: #\n<a>\n");
+    test_check_parsed("[r]: /u\n    <div>x\n", NULL, "[x]: #\n    <div>x\n");
+    test_check_parsed("- [r]: /u\n      <div>\n", NULL, "- [x]: #\n      <div>\n");
+    test_check_parsed("> [r]: /u\n>     <pre>\n", NULL, "> [x]: #\n>     <pre>\n");
+    test_check_parsed("[r]: u\n<a>\nb\n", NULL, "[x]: #\n<a>\nb\n");
+    test_check_parsed("[r]: u\n<a>\nb\n===\n", NULL, "[x]: #\n<a>\nb\n===\n");
+    test_check_parsed("[r]: u\n    <div>\nb\n---\n", NULL, "[x]: #\n    <div>\nb\n---\n");
+    test_check_parsed("- # h\n  [r]: u\n  <a>\n", NULL, "- # h\n  [x]: #\n  <a>\n");
+    test_check_parsed("> a\n\n> [r]: u\n> <a>\n", NULL, "> a\n\n> [x]: #\n> <a>\n");
+    test_check_sets("[r]: u\n<a>");
+    test_check_sets("[r]: /u\n    <div>x");
+    test_check_sets("- [r]: /u\n      <div>");
+    test_check_sets("> [r]: /u\n>     <pre>");
+    test_check_sets("[r]: u\n<a>\nb\n===");
+    test_check_sets("[r]: u\n<a>\nb");
+    test_check_sets("[r]: u\n    <div>\nb\n---");
+    test_check_sets("- # h\n  [r]: u\n  <a>");
+    test_check_sets("1. a\n\n   [r]: u\n   <a>\n   b c d e f g h i j k l m n o p q r s t\n");
+
+    /* 折り返しでも定義の行は次の行と結合せず、型 7 のタグだけの最初の行の終わりは改行のまま */
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 20;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse("[r]: u\n<a>\nbbbb cccc dddd eeee ffff\n", 36, NULL, &doc));
+    test_check_render_with(doc, &opts, "[x]: #\n<a>\nbbbb cccc dddd eeee\nffff\n");
+    amark_node_destroy(doc);
+
+    /* 前の段落を開いたまま書く規則が当てはまる場合は定義を書かない */
+    test_check_parsed("- a\n- <b>\n", NULL, "- a\n- <b>\n");
+    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n-     <div>\n");
+    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n- >     <pre> x\n");
 }
 
 /* clang-format off */
@@ -1481,7 +1534,8 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(html_block_with_leading_space_after_marker),
     NAOS_ADD_TEST(html_block_with_leading_space_after_list),
     NAOS_ADD_TEST(separator_exceptions_after_items),
-    NAOS_ADD_TEST(block_html_inline_after_open_paragraph)
+    NAOS_ADD_TEST(block_html_inline_after_open_paragraph),
+    NAOS_ADD_TEST(paragraph_after_unreferenced_definition)
 )
 
 NAOS_MAIN(

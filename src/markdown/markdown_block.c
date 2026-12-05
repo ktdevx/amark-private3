@@ -711,12 +711,12 @@ bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const
  * 区切りの例外（9.1）: 前の兄弟 previous と現在のノード node の間を改行だけで区切る必要があれば真。
  * (1) previous が list または item で、list・item の最後の子を下った先が閉じていない HTML block（空行は項目の
  * 継続として HTML block の内容に取り込まれる）。(2) 段落を開いたまま始まる HTML タグ: previous の末尾が
- * paragraph で、node が list・item（loose なリストの項目）・block quote で、最初の段落（または Setext で書く
- * 見出し）の最初の行が型 7 の HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは段落になる）、または
- * その最初の子が開始条件 1〜6 を満たしうる HTML inline（MarkdownInline が前に空白 4 つを書く。前の段落を開いた
- * まま始まった行の字下げはコードブロックにならず段落になり、空行で区切るとコードブロックになる）。ただし
- * previous と node がどちらも block quote の場合と、previous 自身が paragraph で node が開始番号 1 でない
- * 番号付きリストの場合は除く
+ * paragraph で、node が list・block quote で、最初の段落（または Setext で書く見出し）の最初の行が型 7 の HTML
+ * タグだけ（前の段落を開いたまま始まった行の型 7 のタグは段落になる）、またはその最初の子が開始条件 1〜6 を
+ * 満たしうる HTML inline（MarkdownInline が前に空白 4 つを書く。前の段落を開いたまま始まった行の字下げはコード
+ * ブロックにならず段落になり、空行で区切るとコードブロックになる）。ただし previous と node がどちらも block quote
+ * の場合と、previous 自身が paragraph で node が開始番号 1 でない番号付きリストの場合は除く。item（loose な
+ * リストの項目）は (2) の対象でない
  */
 static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_node_t *node, const amark_node_t *previous)
 {
@@ -734,8 +734,11 @@ static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_nod
         }
     }
 
-    /* item は loose なリストの中で意味を持つ（tight なリストの項目は改行だけで区切る） */
-    if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) && (type != AMARK_NODE_BLOCK_QUOTE))
+    /*
+     * item は対象にしない: tight なリストの項目は元から改行だけで区切り、loose なリストの項目を改行だけで区切ると
+     * 再パースで tight なリストになりうる（その最初の段落は参照されない定義の行の後に書く）
+     */
+    if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_BLOCK_QUOTE))
     {
         return false;
     }
@@ -782,28 +785,17 @@ void amark_md_block_separate(amark_markdown_context_t *ctx)
     amark_md_writer_separate(&ctx->writer, separates_by_line(ctx, node, previous) ? 1 : 2);
 }
 
-bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
+/*
+ * 段落を開いたまま始まるブロックの最初の段落か（9.1）: block（paragraph または Setext で書く heading）から、最初の子
+ * である間 list・item・block quote の親へ上り、前の兄弟を持つ最初のブロックが、末尾が paragraph の前の兄弟と改行
+ * だけで区切られる（tight な文脈、または区切りの例外）なら真。block 自身が前の兄弟を持つ場合と、起点（区切りを
+ * 書かない）・それ以外の親に着いた場合は偽。上る段数は最初の子の連なりの長さまでで、1 つのノードを上るのはそれを
+ * 最初の子の連なりに持つ段落・見出し 1 つだけなので全体で線形
+ */
+static bool opens_after_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *block)
 {
-    const amark_node_t *start = amark_node_get_parent(node);
-    const amark_node_t *block = start;
+    const amark_node_t *start = block;
 
-    if ((block == NULL) || (amark_node_get_first_child(block) != node) || !block_start_html_inline(ctx, node))
-    {
-        return false;
-    }
-
-    if ((amark_node_get_type(block) != AMARK_NODE_PARAGRAPH) &&
-        ((amark_node_get_type(block) != AMARK_NODE_HEADING) || !setext_heading(ctx, block)))
-    {
-        return false;
-    }
-
-    /*
-     * 段落（または Setext で書く見出し）から、最初の子である間 list・item・block quote の親へ上り、前の兄弟を持つ
-     * 最初のブロックで区切りを調べる。段落・見出し自身が前の兄弟を持つ場合と、起点（区切りを書かない）・それ以外の
-     * 親に着いた場合は偽。上る段数は最初の子の連なりの長さまでで、1 つのノードを上るのはそれを最初の子の連なりに
-     * 持つ段落・見出し 1 つだけなので全体で線形
-     */
     for (;;)
     {
         const amark_node_t *previous;
@@ -833,6 +825,54 @@ bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *c
             return false;
         }
     }
+}
+
+bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *block = amark_node_get_parent(node);
+
+    if ((block == NULL) || (amark_node_get_first_child(block) != node) || !block_start_html_inline(ctx, node))
+    {
+        return false;
+    }
+
+    if ((amark_node_get_type(block) != AMARK_NODE_PARAGRAPH) &&
+        ((amark_node_get_type(block) != AMARK_NODE_HEADING) || !setext_heading(ctx, block)))
+    {
+        return false;
+    }
+
+    return opens_after_paragraph(ctx, block);
+}
+
+/*
+ * 参照されない定義で始める段落（9.1）: block（paragraph または Setext で書く heading）の最初の行が、行頭に書くと
+ * HTML block を始める形（型 7 のタグだけの最初の行、または開始条件 1〜6 を満たしうる最初の子の HTML inline）で、
+ * 前の段落を開いたまま書く規則（区切りの例外、段落を開いたまま始まるブロックの最初の行）が当てはまらないなら、
+ * 最初の行の前に参照されないリンク参照定義の行 `[x]: #` を書いて改行し、フレームに記録する（MarkdownInline が
+ * 開始条件 1〜6 の HTML inline の前に空白 4 つを書く）。定義は段落の行として読まれてから除かれるため、型 7 の
+ * タグは段落を中断できず、字下げした行も段落の継続になる。text の `[` は常にエスケープされ、参照形式のリンクは
+ * 書かないため、この定義はどこからも参照されない
+ */
+static amark_error_t write_definition_line(amark_markdown_context_t *ctx, const amark_node_t *block)
+{
+    const amark_node_t *first = amark_node_get_first_child(block);
+    amark_error_t err;
+
+    if ((!type7_tag_line(ctx, first, true) && !block_start_html_inline(ctx, first)) ||
+        opens_after_paragraph(ctx, block))
+    {
+        return AMARK_OK;
+    }
+
+    err = amark_md_writer_content(&ctx->writer, "[x]: #", 6);
+    if (err != AMARK_OK)
+    {
+        return err;
+    }
+
+    ctx->frames[ctx->frame_count - 1].after_definition = true;
+    return amark_md_writer_newline(&ctx->writer);
 }
 
 /*
@@ -1131,7 +1171,7 @@ static amark_error_t render_heading(amark_markdown_context_t *ctx, bool enter)
 
     if (frame->mark != 0)
     {
-        return AMARK_OK;
+        return write_definition_line(ctx, node);
     }
 
     /* ATX: `#` をレベルの数と空白 1 つ（内容が空なら行末処理で空白が除かれる、2.4） */
@@ -1614,17 +1654,15 @@ amark_error_t amark_md_block_render(amark_markdown_context_t *ctx)
         return AMARK_OK;
 
     case AMARK_NODE_PARAGRAPH:
-        if (enter)
-        {
-            amark_md_block_separate(ctx);
-            ctx->wrap_enabled = ctx->renderer->opts.wrap_width > 0;
-        }
-        else
+        if (!enter)
         {
             ctx->wrap_enabled = false;
+            return AMARK_OK;
         }
 
-        return AMARK_OK;
+        amark_md_block_separate(ctx);
+        ctx->wrap_enabled = ctx->renderer->opts.wrap_width > 0;
+        return write_definition_line(ctx, node);
 
     case AMARK_NODE_HEADING:
         return render_heading(ctx, enter);

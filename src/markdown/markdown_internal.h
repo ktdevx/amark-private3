@@ -55,6 +55,8 @@ typedef struct amark_md_frame
         in_image; /* link / image のスコープのフレームだけ: 画像の説明の中（自身が image か外側のスコープが説明の中） */
     bool
         emphasis_flat; /* in_image のスコープのフレームだけ: 説明の強調をすべて内容だけで書く（区切りの境界にしない） */
+    bool in_link; /* 組み込みで書く link / image のフレームだけ: 祖先に link がある（ENTER で決める） */
+    bool after_definition; /* paragraph / heading のフレームだけ: 最初の行の前に参照されない定義の行を書いた */
     char mark; /* 自分の記号: リストの箇条書き記号・区切り文字、見出しの形式。未決定は 0 */
     uint32_t next_number;           /* 番号付きリスト: 次の項目の番号 */
     const amark_node_t *last_child; /* 最後に終えたリストの子と、その記号 */

@@ -197,6 +197,19 @@ static bool previous_text_ends_blank(const amark_markdown_context_t *ctx, const 
 }
 
 /*
+ * frames[index] を含む最も内側の強調のスコープ（block / link / image のフレーム）が link か、祖先に link を持つ
+ * link / image なら真。祖先に link がありオートリンクの構文を満たす link は、オートリンクの使用が無効でも
+ * オートリンクの形で書く（`[…](…)` で書くとリンクの中のリンクになり外側が壊れる。7.2、9.1）。スコープの連なりを
+ * 上らず、組み込みの link / image が ENTER で記録した in_link を使うため定数時間
+ */
+static bool in_link_scope(const amark_markdown_context_t *ctx, size_t index)
+{
+    const amark_md_frame_t *scope = &ctx->frames[ctx->frames[index].scope];
+
+    return ((scope->node != NULL) && (amark_node_get_type(scope->node) == AMARK_NODE_LINK)) || scope->in_link;
+}
+
+/*
  * soft break の次の出力が行頭で安全か（8.3、8.4）: 次に出力されるノードが text で最初の文字が `- + = # > ~`・数字・
  * 空白・タブでない（行の内容の途中で書いたエスケープのまま行頭に来ても、ブロックの構文を始めず、行頭の空白として
  * 除かれない）、または emphasis / strong / code / オートリンクの形でない link / image。それ以外（HTML inline、
@@ -239,7 +252,9 @@ static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amar
         return true;
 
     case AMARK_NODE_LINK:
-        return !amark_md_autolink_form(next, ctx->renderer->opts.use_autolinks, &inner);
+        /* next は soft break と同じスコープの中にある（スコープの端を越えない） */
+        return !amark_md_autolink_form(
+            next, ctx->renderer->opts.use_autolinks || in_link_scope(ctx, ctx->frame_count - 1u), &inner);
 
     default:
         return false;
@@ -368,10 +383,19 @@ static amark_error_t render_line_break(amark_markdown_context_t *ctx, const amar
 static amark_error_t render_link(amark_markdown_context_t *ctx, const amark_node_t *node, bool image)
 {
     amark_md_writer_t *w = &ctx->writer;
+    amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     amark_slice_t inner;
     amark_slice_t title;
     amark_error_t err;
-    bool autolink = !image && amark_md_autolink_form(node, ctx->renderer->opts.use_autolinks, &inner);
+    bool autolink;
+
+    /* 自身のフレームは ENTER で積まれ EXIT の後に降ろされる。祖先に link があるかは ENTER で決めて EXIT でも使う */
+    if (ctx->walk->event == AMARK_NODE_ITER_ENTER)
+    {
+        frame->in_link = in_link_scope(ctx, ctx->frame_count - 2u);
+    }
+
+    autolink = !image && amark_md_autolink_form(node, ctx->renderer->opts.use_autolinks || frame->in_link, &inner);
 
     if (ctx->walk->event == AMARK_NODE_ITER_ENTER)
     {
@@ -441,11 +465,13 @@ static amark_error_t render_literal_as_text(amark_markdown_context_t *ctx, const
 /*
  * 行頭の HTML inline（9.1）: node（フックのない HTML inline）が、行末処理で書いた soft break・line break の直後
  * （次の行の最初の出力）で内容が HTML block の開始条件 1〜6 を満たしうるか、段落を開いたまま始まるブロックの最初の
- * 段落の最初の子（amark_md_html_inline_after_open_paragraph）なら真。行末処理の後は行に何も書いていない（`&#10;`
- * で書く改行や折り返し候補の空白の後は行の途中）。前の出力の探索は何も出力しないノードを飛ばす
+ * 段落の最初の子（amark_md_html_inline_after_open_paragraph）か、参照されない定義の行の後の段落・見出しの最初の子
+ * （MarkdownBlock がフレームに記録する）なら真。行末処理の後は行に何も書いていない（`&#10;` で書く改行や折り返し
+ * 候補の空白の後は行の途中）。前の出力の探索は何も出力しないノードを飛ばす
  */
 static bool html_inline_at_line_start(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
+    const amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
     int type;
 
     if (node == ctx->root)
@@ -453,17 +479,26 @@ static bool html_inline_at_line_start(const amark_markdown_context_t *ctx, const
         return false;
     }
 
+    type = amark_md_html_block_type(amark_node_get_literal(node));
+    if ((type < 1) || (type > 6))
+    {
+        return false;
+    }
+
+    /* 参照されない定義の行の後の、段落（または Setext で書く見出し）の最初の子 */
+    if (frame->after_definition && (frame->node == amark_node_get_parent(node)) &&
+        (amark_node_get_first_child(frame->node) == node))
+    {
+        return true;
+    }
+
     if (ctx->writer.line == AMARK_MD_LINE_START)
     {
-        type = amark_md_html_block_type(amark_node_get_literal(node));
-        if ((type >= 1) && (type <= 6))
-        {
-            amark_md_neighbor_t previous = amark_md_neighbor(ctx, node, false);
+        amark_md_neighbor_t previous = amark_md_neighbor(ctx, node, false);
 
-            if ((previous == AMARK_MD_NEIGHBOR_SOFT_BREAK) || (previous == AMARK_MD_NEIGHBOR_LINE_BREAK))
-            {
-                return true;
-            }
+        if ((previous == AMARK_MD_NEIGHBOR_SOFT_BREAK) || (previous == AMARK_MD_NEIGHBOR_LINE_BREAK))
+        {
+            return true;
         }
     }
 

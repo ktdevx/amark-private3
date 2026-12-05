@@ -168,7 +168,7 @@
   - _Depends: 7.2, 7.3_
 
 - [ ] 8. 残る構文の境目の再パースの正しさの是正
-- [ ] 8.1 参照されない定義で始める段落とリンクの中のオートリンクを実装する
+- [x] 8.1 参照されない定義で始める段落とリンクの中のオートリンクを実装する
   - 最初の行が行頭で HTML block を始める形の paragraph・Setext の heading で、前の段落を開いたまま書く規則が当てはまらないものは、最初の行の前に `[x]: #` の行を書き、開始条件 1〜6 の場合は最初の行を空白 4 つで字下げする
   - 祖先に link がありオートリンクの構文を満たす link は、オートリンクの使用が無効でもオートリンクの形で書く
   - 型 7 のタグだけの最初の行を終える soft break を折り返しで空白にしない規則は、そのような最初の行を持つすべての paragraph に適用する（設計の文言を実装に合わせた）
@@ -237,3 +237,4 @@
 - 7.3: 行頭の HTML inline の字下げは `html_inline_at_line_start`、改行を含む HTML inline は `render_html_inline`（markdown_inline.c）、段落を開いたまま始まるブロックの最初の段落は `amark_md_html_inline_after_open_paragraph`（markdown_block.c）。区切りの例外 (2) は list・item（loose）・block quote に開始条件 7 と 1〜6 の両方で適用する。残るファズの失敗は先頭の空白にタブを含む HTML block（近似規則）だけ
 - 7.4: 乱択入力に「block html」（種 20261205、5000 件、タブなし）を加えた。7.1 の前 128 件 → 7.1 後 58 → 7.2 後 6 → 7.3 後 0 件。大きなファズで見つかった区切りの例外 (a) の誤り（line break で終わる最初の行、空白だけの text、Setext で書く見出し）を直した（`type7_tag_line`、`setext_heading`、`first_paragraph`）。ファズはタブの近似を除き 0 件
 - 最終検証（7 の後）: NO-GO。全 983 テスト成功、要件の全節がタスクに対応。独立のファズ（1,000 万入力・8,000 万描画）で、7.3・7.4 の注記の字母の外にある既存の不備（38e043f でも失敗）が 5 種類残る: C1 参照定義を除いた後の段落の先頭の HTML inline（`[r]: u\n<a>`）、C2 notation_a で link の中の autolink（`[<http://x.y>](b)`）、C3 tight な項目で段落で終わる引用の後の段落（`- > a\n  >\n  b`）、C4 空行で始まる項目の型 7 の HTML block（`- a\n-\n  <b>`）、C6 最後の項目が空のリストの後の先頭に空白を持つ HTML block（`-\n    -\n    <a>`）。7.3・7.4 の「残るファズの失敗はタブの近似だけ」はそれぞれの字母の範囲での結果。設計の変更が要るため人の判断を待つ
+- 8.1: `[x]: #` は `write_definition_line`（paragraph と Setext の heading の ENTER）が書き、フレームの `after_definition` で最初の行の字下げ（`html_inline_at_line_start`）を決める。`opens_after_paragraph` を `amark_md_html_inline_after_open_paragraph` と共有し、定義の規則と段落を開いたまま書く規則が同時に働かない。区切りの例外 (2) は list・block quote だけ（7.3 の注記の「item（loose）」を置き換える。loose な項目は定義の形で書く）。リンクの中のオートリンクはフレームの `in_link`（`in_link_scope`）で決める

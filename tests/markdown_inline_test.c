@@ -831,6 +831,54 @@ NAOS_TEST(html_inline_with_newline)
     test_check_sets("a <span\nclass=x>\n===\n");
 }
 
+NAOS_TEST(autolink_in_link)
+{
+    amark_markdown_options_t opts;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph;
+    amark_node_t *outer;
+    amark_node_t *image;
+    size_t i;
+    static const char *const inputs[][2] = {
+        {"[<http://x.y>](b)", "[<http://x.y>](b)\n"},
+        {"[a <b@c.d>](b)", "[a <b@c.d>](b)\n"},
+        {"[![<http://x.y>](i)](b)", "[![<http://x.y>](i)](b)\n"},
+    };
+
+    /*
+     * 祖先に link がありオートリンクの構文を満たす link は、オートリンクの使用が無効でもオートリンクの形で書く
+     * （`[…](…)` で書くとリンクの中のリンクになり外側が壊れる。7.2、9.1）
+     */
+    amark_markdown_options_init(&opts);
+    opts.use_autolinks = false;
+    for (i = 0; i < (sizeof(inputs) / sizeof(inputs[0])); ++i)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(inputs[i][0], strlen(inputs[i][0]), NULL, &doc));
+        test_check_with(doc, &opts, inputs[i][1]);
+        amark_node_destroy(doc);
+        test_check_sets(inputs[i][0]);
+    }
+
+    /* 祖先に link がなければ設定どおり、title を持つ link はオートリンクの形で書けないためそのまま書く */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse("<http://x.y>", 12, NULL, &doc));
+    test_check_with(doc, &opts, "[http://x.y](http://x.y)\n");
+    amark_node_destroy(doc);
+
+    paragraph = test_make_paragraph(&doc);
+    outer = test_add_link(paragraph, AMARK_NODE_LINK, "/u", "", "a ");
+    (void)test_add_link(outer, AMARK_NODE_LINK, "http://x.y", "t", "http://x.y");
+    test_check_render_with(doc, &opts, "[a [http://x.y](http://x.y \"t\")](/u)\n");
+    amark_node_destroy(doc);
+
+    /* 画像の中の link も、画像の祖先に link があればオートリンクの形で書く（手組みの木） */
+    paragraph = test_make_paragraph(&doc);
+    outer = test_add_link(paragraph, AMARK_NODE_LINK, "/u", "", NULL);
+    image = test_add_link(outer, AMARK_NODE_IMAGE, "/i", "", "a ");
+    (void)test_add_link(image, AMARK_NODE_LINK, "http://x.y", "", "http://x.y");
+    test_check_with(doc, &opts, "[![a <http://x.y>](/i)](/u)\n");
+    amark_node_destroy(doc);
+}
+
 NAOS_TEST(inline_roots)
 {
     amark_node_t *link = test_tree_link(AMARK_NODE_LINK, "/u", "t");
@@ -870,6 +918,7 @@ NAOS_SUITE(markdown_inline,
     NAOS_ADD_TEST(line_break_after_html_only_line),
     NAOS_ADD_TEST(html_inline_at_line_start),
     NAOS_ADD_TEST(html_inline_with_newline),
+    NAOS_ADD_TEST(autolink_in_link),
     NAOS_ADD_TEST(inline_roots)
 )
 
