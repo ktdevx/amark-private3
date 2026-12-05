@@ -632,10 +632,10 @@ static bool type7_tag_line(const amark_markdown_context_t *ctx, const amark_node
 }
 
 /*
- * node（list または block quote）から list・item・block quote の最初の子を順に下った先が paragraph で、その
- * 最初の行（最初の soft break / line break より前の子）が型 7 の HTML タグだけなら真
+ * node（list・item・block quote）から list・item・block quote の最初の子を順に下った先が paragraph ならそれを
+ * 返し、そうでなければ NULL
  */
-static bool starts_with_type7_tag(const amark_markdown_context_t *ctx, const amark_node_t *node)
+static const amark_node_t *first_paragraph(const amark_node_t *node)
 {
     amark_node_type_t type = amark_node_get_type(node);
 
@@ -644,13 +644,52 @@ static bool starts_with_type7_tag(const amark_markdown_context_t *ctx, const ama
         node = amark_node_get_first_child(node);
         if (node == NULL)
         {
-            return false;
+            return NULL;
         }
 
         type = amark_node_get_type(node);
     }
 
-    return (type == AMARK_NODE_PARAGRAPH) && type7_tag_line(ctx, amark_node_get_first_child(node), true);
+    return (type == AMARK_NODE_PARAGRAPH) ? node : NULL;
+}
+
+/*
+ * node（list・item・block quote）から list・item・block quote の最初の子を順に下った先が paragraph で、その
+ * 最初の行（最初の soft break / line break より前の子）が型 7 の HTML タグだけなら真
+ */
+static bool starts_with_type7_tag(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *paragraph = first_paragraph(node);
+
+    return (paragraph != NULL) && type7_tag_line(ctx, amark_node_get_first_child(paragraph), true);
+}
+
+/*
+ * node（NULL 可）がフックのない HTML inline で、内容が HTML block の開始条件 1〜6 を満たしうる（内容の末尾を行末と
+ * みなす。開始条件の名前の直後で内容が終わる場合も満たす）なら真
+ */
+static bool block_start_html_inline(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    int type;
+
+    if ((node == NULL) || (amark_node_get_type(node) != AMARK_NODE_HTML_INLINE) || has_hook(ctx, node))
+    {
+        return false;
+    }
+
+    type = amark_md_html_block_type(amark_node_get_literal(node));
+    return (type >= 1) && (type <= 6);
+}
+
+/*
+ * node（list・item・block quote）から list・item・block quote の最初の子を順に下った先が paragraph で、その最初の
+ * 子が開始条件 1〜6 を満たしうる HTML inline なら真
+ */
+static bool starts_with_block_html(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *paragraph = first_paragraph(node);
+
+    return (paragraph != NULL) && block_start_html_inline(ctx, amark_node_get_first_child(paragraph));
 }
 
 bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node)
@@ -664,10 +703,12 @@ bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const
 /*
  * 区切りの例外（9.1）: 前の兄弟 previous と現在のノード node の間を改行だけで区切る必要があれば真。
  * (1) previous が list または item で、list・item の最後の子を下った先が閉じていない HTML block（空行は項目の
- * 継続として HTML block の内容に取り込まれる）。(2) previous の末尾が paragraph で、node が list または
- * block quote で、最初の段落の最初の行が型 7 の HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは
- * 段落になる）。ただし previous と node がどちらも block quote の場合と、previous 自身が paragraph で node が
- * 開始番号 1 でない番号付きリストの場合は除く
+ * 継続として HTML block の内容に取り込まれる）。(2) 段落を開いたまま始まる HTML タグ: previous の末尾が
+ * paragraph で、node が list・item（loose なリストの項目）・block quote で、最初の段落の最初の行が型 7 の
+ * HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは段落になる）、または最初の段落の最初の子が
+ * 開始条件 1〜6 を満たしうる HTML inline（MarkdownInline が前に空白 4 つを書く。前の段落を開いたまま始まった
+ * 行の字下げはコードブロックにならず段落になり、空行で区切るとコードブロックになる）。ただし previous と node が
+ * どちらも block quote の場合と、previous 自身が paragraph で node が開始番号 1 でない番号付きリストの場合は除く
  */
 static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_node_t *node, const amark_node_t *previous)
 {
@@ -685,7 +726,8 @@ static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_nod
         }
     }
 
-    if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_BLOCK_QUOTE))
+    /* item は loose なリストの中で意味を持つ（tight なリストの項目は改行だけで区切る） */
+    if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) && (type != AMARK_NODE_BLOCK_QUOTE))
     {
         return false;
     }
@@ -702,7 +744,20 @@ static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_nod
         return false;
     }
 
-    return previous_ends_with_paragraph(node) && starts_with_type7_tag(ctx, node);
+    return previous_ends_with_paragraph(node) &&
+           (starts_with_type7_tag(ctx, node) || starts_with_block_html(ctx, node));
+}
+
+/*
+ * 前の兄弟 previous と node の間を改行だけで区切るか: tight な文脈（ただし tight な項目の中で隣接する段落は改行
+ * だけでは 1 つの段落に結合するため空行で区切る。再パースで loose なリストになる。近似規則、9.6）か、区切りの例外
+ */
+static bool separates_by_line(const amark_markdown_context_t *ctx, const amark_node_t *node,
+                              const amark_node_t *previous)
+{
+    return (in_tight_context(node) && !((amark_node_get_type(node) == AMARK_NODE_PARAGRAPH) &&
+                                        (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH))) ||
+           needs_line_only(ctx, node, previous);
 }
 
 void amark_md_block_separate(amark_markdown_context_t *ctx)
@@ -716,19 +771,54 @@ void amark_md_block_separate(amark_markdown_context_t *ctx)
         return;
     }
 
-    /*
-     * tight な項目の中で隣接する段落は改行だけでは 1 つの段落に結合するため空行で区切る（再パースで loose な
-     * リストになる。近似規則、9.6）
-     */
-    if ((in_tight_context(node) && !((amark_node_get_type(node) == AMARK_NODE_PARAGRAPH) &&
-                                     (amark_node_get_type(previous) == AMARK_NODE_PARAGRAPH))) ||
-        needs_line_only(ctx, node, previous))
+    amark_md_writer_separate(&ctx->writer, separates_by_line(ctx, node, previous) ? 1 : 2);
+}
+
+bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *block = amark_node_get_parent(node);
+
+    if ((block == NULL) || (amark_node_get_type(block) != AMARK_NODE_PARAGRAPH) ||
+        (amark_node_get_first_child(block) != node) || !block_start_html_inline(ctx, node))
     {
-        amark_md_writer_separate(&ctx->writer, 1);
-        return;
+        return false;
     }
 
-    amark_md_writer_separate(&ctx->writer, 2);
+    /*
+     * 段落から、最初の子である間 list・item・block quote の親へ上り、前の兄弟を持つ最初のブロックで区切りを調べる。
+     * 段落自身が前の兄弟を持つ場合と、起点（区切りを書かない）・それ以外の親に着いた場合は偽。上る段数は最初の子の
+     * 連なりの長さまでで、1 つのノードを上るのはそれを最初の子の連なりに持つ段落 1 つだけなので全体で線形
+     */
+    for (;;)
+    {
+        const amark_node_t *previous;
+        amark_node_type_t type;
+
+        if (block == ctx->root)
+        {
+            return false;
+        }
+
+        previous = amark_node_get_previous(block);
+        if (previous != NULL)
+        {
+            return (amark_node_get_type(block) != AMARK_NODE_PARAGRAPH) &&
+                   (amark_node_get_type(trailing_block(previous, true)) == AMARK_NODE_PARAGRAPH) &&
+                   separates_by_line(ctx, block, previous);
+        }
+
+        block = amark_node_get_parent(block);
+        if (block == NULL)
+        {
+            return false;
+        }
+
+        type = amark_node_get_type(block);
+        if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) && (type != AMARK_NODE_BLOCK_QUOTE))
+        {
+            return false;
+        }
+    }
 }
 
 /*

@@ -137,6 +137,99 @@ static void test_check_approx(const amark_node_t *root, const amark_markdown_opt
     amark_node_destroy(doc);
 }
 
+/* 設定の組（往復テストと同じ 4 組: 既定 / 別記法 A / 別記法 B / 折り返し幅 20）を opts に書く */
+static void test_option_set(size_t index, amark_markdown_options_t *opts)
+{
+    amark_markdown_options_init(opts);
+    if (index == 1u)
+    {
+        opts->bullet_char = '*';
+        opts->ordered_delimiter = ')';
+        opts->emphasis_char = '_';
+        opts->strong_char = '_';
+        opts->fence_char = '~';
+        opts->thematic_break_char = '*';
+        opts->heading_style = AMARK_MARKDOWN_HEADING_SETEXT;
+        opts->line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+        opts->use_autolinks = false;
+    }
+    else if (index == 2u)
+    {
+        opts->bullet_char = '+';
+        opts->thematic_break_char = '_';
+    }
+    else if (index == 3u)
+    {
+        opts->wrap_width = 20;
+    }
+}
+
+/* root を HTML にして out に書く（space_breaks なら soft break を空白として出す） */
+static void test_html_breaks(const amark_node_t *root, bool space_breaks, amark_buffer_t *out)
+{
+    amark_html_options_t opts;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = true;
+    opts.allow_dangerous_urls = true;
+    if (space_breaks)
+    {
+        opts.softbreak = AMARK_HTML_SOFTBREAK_SPACE;
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(root, &opts, out));
+}
+
+/*
+ * input を commonmark でパースし、4 組の設定のそれぞれで描画して、再パースした木の HTML が元と一致し（9.1）、
+ * 再パースした木を再び描画した Markdown が 1 回目と一致する（9.3）ことを確かめる
+ */
+static void test_check_sets(const char *input)
+{
+    size_t index;
+
+    for (index = 0; index < 4u; ++index)
+    {
+        amark_markdown_options_t opts;
+        amark_node_t *doc = NULL;
+        amark_node_t *again = NULL;
+        amark_buffer_t first;
+        amark_buffer_t second;
+        amark_buffer_t expected;
+        amark_buffer_t actual;
+
+        test_option_set(index, &opts);
+        amark_buffer_init(&first);
+        amark_buffer_init(&second);
+        amark_buffer_init(&expected);
+        amark_buffer_init(&actual);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(doc, &opts, &first));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse((first.len > 0) ? first.data : "", first.len, NULL, &again));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(again, &opts, &second));
+        test_html_breaks(doc, index == 3u, &expected);
+        test_html_breaks(again, index == 3u, &actual);
+        NAOS_CHECK_MEM_EQ(expected.data, expected.len, actual.data, actual.len);
+        NAOS_CHECK_MEM_EQ(first.data, first.len, second.data, second.len);
+        amark_buffer_deinit(&first);
+        amark_buffer_deinit(&second);
+        amark_buffer_deinit(&expected);
+        amark_buffer_deinit(&actual);
+        amark_node_destroy(again);
+        amark_node_destroy(doc);
+    }
+}
+
+/* input を commonmark でパースした木の既定の設定での描画が expected と一致し、再パースした HTML が元と一致する */
+static void test_check_parsed(const char *input, const char *expected)
+{
+    amark_node_t *doc = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_parse(input, strlen(input), NULL, &doc));
+    test_check_with(doc, NULL, expected);
+    amark_node_destroy(doc);
+}
+
 /* parent の末尾に type（子を取る種別）を加えて返す */
 static amark_node_t *test_add_node(amark_node_t *parent, amark_node_type_t type)
 {
@@ -354,9 +447,9 @@ NAOS_TEST(html_inline)
     test_add_literal(paragraph, AMARK_NODE_TEXT, "a ");
     test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<span\nclass=\"x\">");
     test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
-    test_check_with(doc, NULL, "a <span\nclass=\"x\">b\n");
+    test_check_with(doc, NULL, "a <span\n    class=\"x\">b\n");
     test_wrap_in_quote(doc);
-    test_check_with(doc, NULL, "> a <span\n> class=\"x\">b\n");
+    test_check_with(doc, NULL, "> a <span\n>     class=\"x\">b\n");
     amark_node_destroy(doc);
 }
 
@@ -673,6 +766,71 @@ NAOS_TEST(line_break_after_html_only_line)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(html_inline_at_line_start)
+{
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = test_make_paragraph(&doc);
+
+    /*
+     * 行末処理で書いた soft break・line break の直後の HTML inline が HTML block の開始条件 1〜6 を満たしうるなら、
+     * プレフィックスの後に空白 4 つを書く（字下げしないと再パースで段落が分かれ HTML block になる。9.1）
+     */
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<div>");
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_check_with(doc, NULL, "a\n    <div>b\n");
+    test_wrap_in_quote(doc);
+    test_check_with(doc, NULL, "> a\n>     <div>b\n");
+    amark_node_destroy(doc);
+
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "b");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_LINE_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<!b>");
+    test_check_with(doc, NULL, "b\\\n    <!b>\n");
+    amark_node_destroy(doc);
+
+    /* 型 7 のタグ、行の途中の HTML inline、`&#10;` で書く soft break の後は字下げしない */
+    paragraph = test_make_paragraph(&doc);
+    test_add_literal(paragraph, AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(paragraph, test_tree_node(AMARK_NODE_SOFT_BREAK)));
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<b>");
+    test_add_literal(paragraph, AMARK_NODE_TEXT, " c<div>");
+    test_add_literal(paragraph, AMARK_NODE_HTML_INLINE, "<div>");
+    test_check_with(doc, NULL, "a\n<b> c\\<div><div>\n");
+    amark_node_destroy(doc);
+
+    test_check_parsed("a\n    <!-->\n", "a\n    <!-->\n");
+    test_check_parsed("a\n    <div>\n", "a\n    <div>\n");
+    test_check_parsed("b\\\n    <!b>\n", "b\\\n    <!b>\n");
+    test_check_parsed("]\n\t<pre>\n", "\\]\n    <pre>\n");
+    test_check_parsed("a\n    <div>\n===\n", "a\n    <div>\n===\n");
+    test_check_sets("a\n    <!-->");
+    test_check_sets("a\n    <div>");
+    test_check_sets("b\\\n    <!b>");
+    test_check_sets("]\n\t<pre>");
+    test_check_sets("=\n    <!-->");
+    test_check_sets("&\n    <div>");
+    test_check_sets("> a\n>     </div> x\n");
+    test_check_sets("- a\n      <?x?>\n");
+    test_check_sets("a\n    <div>\n===\n");
+}
+
+NAOS_TEST(html_inline_with_newline)
+{
+    /*
+     * HTML inline の内容の改行の後の行もプレフィックスの後に空白 4 つを書く（続きの行が `>` などで始まると再パースで
+     * ブロックを始めて HTML inline が壊れる。9.1）
+     */
+    test_check_parsed("x<!a\n     > \n", "x<!a\n    >\n");
+    test_check_parsed("[a](<u\n    > x>)\n", "\\[a\\](<u\n    > x>)\n");
+    test_check_sets("x<!a\n     > ");
+    test_check_sets("[a](<u\n    > x>)");
+    test_check_sets("> a <b\n> # c>\n");
+    test_check_sets("a <span\nclass=x>\n===\n");
+}
+
 NAOS_TEST(inline_roots)
 {
     amark_node_t *link = test_tree_link(AMARK_NODE_LINK, "/u", "t");
@@ -710,6 +868,8 @@ NAOS_SUITE(markdown_inline,
     NAOS_ADD_TEST(approx_link_in_link),
     NAOS_ADD_TEST(approx_no_valid_emphasis_pair),
     NAOS_ADD_TEST(line_break_after_html_only_line),
+    NAOS_ADD_TEST(html_inline_at_line_start),
+    NAOS_ADD_TEST(html_inline_with_newline),
     NAOS_ADD_TEST(inline_roots)
 )
 

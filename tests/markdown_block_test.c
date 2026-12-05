@@ -1034,9 +1034,12 @@ NAOS_TEST(heading_with_multiline_html_is_setext)
 {
     amark_node_t *heading = test_heading_text(1, "a ");
 
-    /* 内容に改行を含む HTML inline は soft break と同じく Setext を選ぶ（ATX では行が分かれる） */
+    /*
+     * 内容に改行を含む HTML inline は soft break と同じく Setext を選ぶ（ATX では行が分かれる）。内容の改行の後の
+     * 行は空白 4 つで字下げする（MarkdownInline の「改行を含む HTML inline」）
+     */
     test_append(heading, test_tree_literal(AMARK_NODE_HTML_INLINE, "<span\nx>"));
-    test_check_single(heading, "a <span\nx>\n===\n");
+    test_check_single(heading, "a <span\n    x>\n===\n");
 
     /* soft break・line break だけの内容は Setext にしない（近似規則。インラインのテストで確かめる） */
     test_check_single(test_tree_add(test_heading(1), test_tree_node(AMARK_NODE_SOFT_BREAK)), "# &#10;\n");
@@ -1081,7 +1084,7 @@ NAOS_TEST(heading_with_break_starting_with_html_is_setext)
      * 失われ、改行を含む HTML inline で行が分かれる）。パーサが生成した木で確かめる
      */
     test_check_parsed("<span> a\\\nb\n===\n", &opts, "<span> a\\\nb\n===\n");
-    test_check_parsed("<span> b<a\nb='c'>x\n===\n", &opts, "<span> b<a\nb='c'>x\n===\n");
+    test_check_parsed("<span> b<a\nb='c'>x\n===\n", &opts, "<span> b<a\n    b='c'>x\n===\n");
 
     opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
     test_check_parsed("<span>a  \nb\n---\n", &opts, "<span>a  \nb\n---\n");
@@ -1360,6 +1363,54 @@ NAOS_TEST(separator_exceptions_after_items)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(block_html_inline_after_open_paragraph)
+{
+    amark_node_t *doc;
+    amark_node_t *list;
+    amark_node_t *paragraph;
+
+    /*
+     * 段落を開いたまま改行だけで続く list / block quote の最初の段落が開始条件 1〜6 を満たしうる HTML inline で
+     * 始まるなら、その前に空白 4 つを書く（前の段落が開いている間は字下げしたコードブロックが始まらず段落になり、
+     * 字下げしないと HTML block になる。9.1）。区切りは型 7 のタグと同じく改行だけにする
+     */
+    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n-     <div>\n");
+    test_check_parsed("> a\n-     <div>\n", NULL, "> a\n-     <div>\n");
+    test_check_parsed("- - a\n  -     <div>\n", NULL, "- - a\n  -     <div>\n");
+    test_check_parsed("- a\n>     <!-->\n", NULL, "- a\n>     <!-->\n");
+    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n- >     <pre> x\n");
+    test_check_sets("- a\n-     <div>");
+    test_check_sets("> a\n-     <div>");
+    test_check_sets("- - a\n  -     <div>");
+    test_check_sets("- a\n>     <!-->");
+    test_check_sets("> a\n- >     <pre> x\n");
+    test_check_sets("1. a\n2.     <div>\n   b\n");
+
+    /*
+     * loose なリストの項目でも、前の項目の末尾が段落で、最初の段落が開始条件 1〜6 を満たしうる HTML inline で始まるか
+     * 最初の行が型 7 のタグだけなら改行だけで区切る（空行で区切るとコードブロック・HTML block になる。9.1）
+     */
+    test_check_parsed("- a\n\n  b\n-      <!-->\n", NULL, "- a\n\n  b\n-     <!-->\n");
+    test_check_parsed("- a\n-     <div>\n\n- c\n", NULL, "- a\n-     <div>\n\n- c\n");
+    test_check_parsed("- a\n\n  b\n- <b>\n", NULL, "- a\n\n  b\n- <b>\n");
+    test_check_parsed("- a\n- <b>\n\n- c\n", NULL, "- a\n- <b>\n\n- c\n");
+    test_check_parsed("- a\n\n  b\n- > <b>\n", NULL, "- a\n\n  b\n- > <b>\n");
+    test_check_sets("- a\n\n  b\n-      <!-->");
+    test_check_sets("- a\n-     <div>\n\n- c");
+    test_check_sets("- a\n\n  b\n- <b>");
+    test_check_sets("- a\n- <b>\n\n- c");
+    test_check_sets("- a\n\n  b\n- > <b>");
+
+    /* 前の兄弟の末尾が段落でなければ字下げしない（字下げはコードブロックになる。パーサの生成した木には現れない） */
+    paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<div>"));
+    list = test_list(AMARK_NODE_LIST_BULLET, true, 1);
+    test_append(list, test_item(test_heading_text(1, "h")));
+    test_append(list, test_item(paragraph));
+    doc = test_document(list);
+    test_check_render_with(doc, NULL, "- # h\n- <div>\n");
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -1405,7 +1456,8 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(unclosed_html_block_trailing_blank_lines),
     NAOS_ADD_TEST(html_block_with_leading_space_after_marker),
     NAOS_ADD_TEST(html_block_with_leading_space_after_list),
-    NAOS_ADD_TEST(separator_exceptions_after_items)
+    NAOS_ADD_TEST(separator_exceptions_after_items),
+    NAOS_ADD_TEST(block_html_inline_after_open_paragraph)
 )
 
 NAOS_MAIN(

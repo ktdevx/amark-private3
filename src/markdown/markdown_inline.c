@@ -438,6 +438,81 @@ static amark_error_t render_literal_as_text(amark_markdown_context_t *ctx, const
     return amark_md_escape_text(ctx, literal, amark_md_text_flags(ctx, node));
 }
 
+/*
+ * 行頭の HTML inline（9.1）: node（フックのない HTML inline）が、行末処理で書いた soft break・line break の直後
+ * （次の行の最初の出力）で内容が HTML block の開始条件 1〜6 を満たしうるか、段落を開いたまま始まるブロックの最初の
+ * 段落の最初の子（amark_md_html_inline_after_open_paragraph）なら真。行末処理の後は行に何も書いていない（`&#10;`
+ * で書く改行や折り返し候補の空白の後は行の途中）。前の出力の探索は何も出力しないノードを飛ばす
+ */
+static bool html_inline_at_line_start(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    int type;
+
+    if (node == ctx->root)
+    {
+        return false;
+    }
+
+    if (ctx->writer.line == AMARK_MD_LINE_START)
+    {
+        type = amark_md_html_block_type(amark_node_get_literal(node));
+        if ((type >= 1) && (type <= 6))
+        {
+            amark_md_neighbor_t previous = amark_md_neighbor(ctx, node, false);
+
+            if ((previous == AMARK_MD_NEIGHBOR_SOFT_BREAK) || (previous == AMARK_MD_NEIGHBOR_LINE_BREAK))
+            {
+                return true;
+            }
+        }
+    }
+
+    return amark_md_html_inline_after_open_paragraph(ctx, node);
+}
+
+/*
+ * HTML inline（4.11、5.11）: 内容を変換せずに書く。内容の改行の後には行頭プレフィックスが付く。フックのない
+ * HTML inline は、行頭の HTML inline（html_inline_at_line_start）の前と、内容の改行の後の空でない行の先頭に
+ * 空白 4 つを書く（段落の継続行の先頭の空白は再パースで除かれ、4 つ以上の字下げは HTML block を始めず、内容の
+ * 続きの行がブロックを始めない。9.1）
+ */
+static amark_error_t render_html_inline(amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    amark_md_writer_t *w = &ctx->writer;
+    amark_slice_t literal = amark_node_get_literal(node);
+    const char *rest = literal.data;
+    size_t left = literal.len;
+    const char *eol;
+    amark_error_t err = AMARK_OK;
+
+    if (amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(node)) != NULL)
+    {
+        return amark_md_writer_raw(w, literal.data, literal.len);
+    }
+
+    if ((left > 0) && html_inline_at_line_start(ctx, node))
+    {
+        err = amark_md_writer_content(w, "    ", 4);
+    }
+
+    while ((err == AMARK_OK) && (left > 0))
+    {
+        size_t len;
+
+        eol = memchr(rest, '\n', left);
+        len = (eol == NULL) ? left : ((size_t)(eol - rest) + 1u);
+        err = amark_md_writer_raw(w, rest, len);
+        rest += len;
+        left -= len;
+        if ((err == AMARK_OK) && (eol != NULL) && (left > 0) && (rest[0] != '\n'))
+        {
+            err = amark_md_writer_content(w, "    ", 4);
+        }
+    }
+
+    return err;
+}
+
 amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
 {
     const amark_node_t *node = ctx->walk->node;
@@ -500,9 +575,7 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
             return render_literal_as_text(ctx, node);
         }
 
-        /* 内容を変換せずに書く。内容の改行の後には行頭プレフィックスが付く（4.11、5.11） */
-        literal = amark_node_get_literal(node);
-        return amark_md_writer_raw(&ctx->writer, literal.data, literal.len);
+        return render_html_inline(ctx, node);
 
     case AMARK_NODE_EMPHASIS:
     case AMARK_NODE_STRONG:

@@ -150,7 +150,7 @@
   - _Boundary: MarkdownBlock, MarkdownWriter_
   - _Depends: 7.1_
 
-- [ ] 7.3 行頭の HTML inline を字下げする
+- [x] 7.3 行頭の HTML inline を字下げする
   - 行末処理で書いた soft break・line break の直後のフックのない HTML inline が HTML block の開始条件 1〜6 を満たしうるなら、次の行のプレフィックスの後に空白 4 つを書く
   - フックのない HTML inline の内容の改行の後の行も、プレフィックスの後に空白 4 つを書く
   - 段落を開いたまま改行だけで続く list / block quote の最初の段落が開始条件 1〜6 を満たしうる HTML inline で始まるなら、その前に空白 4 つを書く（7.1 の区切りの例外と同じ判定を使う）
@@ -200,3 +200,4 @@
 - 7.1: HTML block の型（開始条件 1〜7）と閉じているかの判定は `amark_md_html_block_type` / `amark_md_html_block_unclosed`（markdown_block.c。パーサに依存しないため再実装し、パーサの判定と 300 万行で一致）。前の兄弟の末尾は `trailing_block(node, through_quotes)`。型 7 のタグだけの最初の行を終える soft break は折り返しで空白にしない（`amark_md_softbreak_ends_tag_line`、markdown_inline.c）
 - 7.1: 7.1 の後に新たに失敗する入力 `- <!--\n  \n]` は、閉じていない HTML block の内容の末尾の空行の欠落（7.2 の対象）。HEAD では空行の区切りで偶然再現していた
 - 7.2: 閉じていない HTML block の末尾の空行は、内容の最後の `\n` を残して書く（行頭で終わるため Writer の変更は不要）。印の後の改行は `breaks_after_marker`、最後の項目の幅の拡張は `widened_marker_width`（markdown_block.c）。印だけになる行は空の項目と同じ区切り線の回避を使う。差分ファズで新しい失敗は 0 件
+- 7.3: 行頭の HTML inline の字下げは `html_inline_at_line_start`、改行を含む HTML inline は `render_html_inline`（markdown_inline.c）、段落を開いたまま始まるブロックの最初の段落は `amark_md_html_inline_after_open_paragraph`（markdown_block.c）。区切りの例外 (2) は list・item（loose）・block quote に開始条件 7 と 1〜6 の両方で適用する。残るファズの失敗は先頭の空白にタブを含む HTML block（近似規則）だけ

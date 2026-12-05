@@ -441,7 +441,7 @@ amark_error_t amark_md_plan_close(amark_markdown_context_t *ctx);
  * ブロックの区切り（現在のノードの ENTER で呼ぶ）: 現在のノードが起点でなく前の兄弟があれば、tight な文脈
  * （ノードが item で親の list が tight、またはノードの親が item でその親の list が tight）なら改行だけ、
  * それ以外は空行を保留する。ただし tight な文脈でも段落の直後の段落は空行（近似規則、9.6）。区切りの例外
- * （閉じていない HTML block で終わるリストの後、段落を開いたまま始まる型 7 の HTML タグ。9.1）は改行だけ。
+ * （閉じていない HTML block で終わるリストの後、段落を開いたまま始まる HTML タグ。9.1）は改行だけ。
  * 前の兄弟がなければ何もしない。失敗しない
  */
 void amark_md_block_separate(amark_markdown_context_t *ctx);
@@ -462,6 +462,14 @@ bool amark_md_html_block_unclosed(amark_slice_t content);
  * 前の改行か段落の先頭まで調べる
  */
 bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node);
+
+/*
+ * 段落を開いたまま始まるブロックの最初の行（9.1、MarkdownInline の「行頭の HTML inline」）: node が paragraph の
+ * 最初の子のフックのない HTML inline で、内容が HTML block の開始条件 1〜6 を満たしうるとき、その段落から list・item・
+ * block quote の最初の子の連なりを上った先のブロックが、末尾が paragraph の前の兄弟と改行だけで区切られる（tight な
+ * 文脈、または区切りの例外）なら真。HTML inline の前に空白 4 つを書く
+ */
+bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /* 現在の (ノード, イベント) の標準ブロック種別の組み込み出力 */
 amark_error_t amark_md_block_render(amark_markdown_context_t *ctx);
