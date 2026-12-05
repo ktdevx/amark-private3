@@ -786,13 +786,13 @@ void amark_md_block_separate(amark_markdown_context_t *ctx)
 }
 
 /*
- * 段落を開いたまま始まるブロックの最初の段落か（9.1）: block（paragraph または Setext で書く heading）から、最初の子
- * である間 list・item・block quote の親へ上り、前の兄弟を持つ最初のブロックが、末尾が paragraph の前の兄弟と改行
- * だけで区切られる（tight な文脈、または区切りの例外）なら真。block 自身が前の兄弟を持つ場合と、起点（区切りを
- * 書かない）・それ以外の親に着いた場合は偽。上る段数は最初の子の連なりの長さまでで、1 つのノードを上るのはそれを
- * 最初の子の連なりに持つ段落・見出し 1 つだけなので全体で線形
+ * 段落を開いたまま始まるブロックの最初のブロックの前の段落（9.1）: block（paragraph、Setext で書く heading、HTML
+ * block）から、最初の子である間 list・item・block quote の親へ上り、前の兄弟を持つ最初のブロックが、末尾が paragraph
+ * の前の兄弟と改行だけで区切られる（tight な文脈、または区切りの例外）ならその前の兄弟を返す。block 自身が前の兄弟を
+ * 持つ場合と、起点（区切りを書かない）・それ以外の親に着いた場合は NULL。上る段数は最初の子の連なりの長さまでで、
+ * 1 つのノードを上るのはそれを最初の子の連なりに持つ段落・見出し・HTML block 1 つだけなので全体で線形
  */
-static bool opens_after_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *block)
+static const amark_node_t *open_paragraph_previous(const amark_markdown_context_t *ctx, const amark_node_t *block)
 {
     const amark_node_t *start = block;
 
@@ -803,28 +803,146 @@ static bool opens_after_paragraph(const amark_markdown_context_t *ctx, const ama
 
         if (block == ctx->root)
         {
-            return false;
+            return NULL;
         }
 
         previous = amark_node_get_previous(block);
         if (previous != NULL)
         {
-            return (block != start) && (amark_node_get_type(trailing_block(previous, true)) == AMARK_NODE_PARAGRAPH) &&
-                   separates_by_line(ctx, block, previous);
+            return ((block != start) && (amark_node_get_type(trailing_block(previous, true)) == AMARK_NODE_PARAGRAPH) &&
+                    separates_by_line(ctx, block, previous))
+                       ? previous
+                       : NULL;
         }
 
         block = amark_node_get_parent(block);
         if (block == NULL)
         {
-            return false;
+            return NULL;
         }
 
         type = amark_node_get_type(block);
         if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) && (type != AMARK_NODE_BLOCK_QUOTE))
         {
+            return NULL;
+        }
+    }
+}
+
+/* block（paragraph、Setext で書く heading、HTML block）が段落を開いたまま始まるブロックの最初のブロックか */
+static bool opens_after_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *block)
+{
+    return open_paragraph_previous(ctx, block) != NULL;
+}
+
+/*
+ * 段落を開いたまま始まるブロックの最初の型 7 の HTML block か（9.1）: node（NULL 可）がフックのない HTML block で、
+ * 開始条件 7 を満たし、list・item・block quote の最初の子を下った先として、前の段落を開いたまま改行だけで続き
+ * （open_paragraph_previous）、その前の兄弟が paragraph 自身でない（段落が前の兄弟の list・item・block quote の
+ * 中にある）なら真。印と同じ行に書くと、型 7 のタグは前の段落を遅延継続しうる位置で始まるため段落になる。前の兄弟が
+ * paragraph 自身なら、その段落を含むコンテナはすべて継続するため型 7 のタグは HTML block になり、印の後で改行すると
+ * 空の項目が段落を中断できず段落の行になる
+ */
+static bool type7_block_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *previous;
+
+    if ((node == NULL) || (amark_node_get_type(node) != AMARK_NODE_HTML_BLOCK) || has_hook(ctx, node) ||
+        (amark_md_html_block_type(amark_node_get_literal(node)) != 7))
+    {
+        return false;
+    }
+
+    previous = open_paragraph_previous(ctx, node);
+    return (previous != NULL) && (amark_node_get_type(previous) != AMARK_NODE_PARAGRAPH);
+}
+
+/*
+ * HTML block node（NULL 可）を印の直後に書くなら印の後で改行するか: 内容の最初の行が空白で始まる項目の最初の子
+ * （breaks_after_marker）、または段落を開いたまま始まるブロックの最初の型 7 の HTML block。印の後で改行した項目の
+ * 最初の行は空になる（区切り線の回避と印の幅の拡張が使う）
+ */
+static bool html_breaks_after_marker(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    return breaks_after_marker(ctx, node) || type7_block_after_open_paragraph(ctx, node);
+}
+
+/*
+ * node が段落の遅延継続行になりうる（段落を中断できない）ブロックか: paragraph、型 7 の HTML block、最初の項目が空の
+ * リスト、Setext で書く heading。開始番号が 1 でない番号付きリストは含めない（引用の外の行から始まるリストは、引用の
+ * 中の段落が開いていても始まり、その最初の行は前の段落を開いたまま書く規則に依存しうるため）
+ */
+static bool cannot_interrupt_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *first;
+
+    switch (amark_node_get_type(node))
+    {
+    case AMARK_NODE_PARAGRAPH:
+        return true;
+
+    case AMARK_NODE_HTML_BLOCK:
+        return amark_md_html_block_type(amark_node_get_literal(node)) == 7;
+
+    case AMARK_NODE_LIST:
+        first = amark_node_get_first_child(node);
+        return (first != NULL) && (amark_node_get_first_child(first) == NULL);
+
+    case AMARK_NODE_HEADING:
+        return setext_heading(ctx, node);
+
+    default:
+        return false;
+    }
+}
+
+/*
+ * 引用の中の末尾の段落を閉じるか（9.1）: quote（block quote）の最後の子から list・item の最後の子を下った先が
+ * paragraph で（quote はその段落を含む最も内側の block quote）、quote から最後の子である間 list・item・block quote の
+ * 親へ上り、次の兄弟 node を持つ最初のブロック previous について、node と改行だけで区切り、node が段落を中断できない
+ * なら真。起点に着いた（node は描画しない）場合と、それ以外の親に着いた場合は偽。下る段数は次の block quote か葉
+ * まで、上る段数は quote を最後の子の連なりに持つノードの数までで、どちらも 1 つのノードについて最も内側の引用
+ * 1 つだけが通るため全体で線形
+ */
+static bool closes_quote_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *quote)
+{
+    const amark_node_t *last = amark_node_get_last_child(quote);
+    const amark_node_t *previous = quote;
+    const amark_node_t *node;
+    amark_node_type_t type;
+
+    if ((last == NULL) || (amark_node_get_type(trailing_block(last, false)) != AMARK_NODE_PARAGRAPH))
+    {
+        return false;
+    }
+
+    for (;;)
+    {
+        if (previous == ctx->root)
+        {
+            return false;
+        }
+
+        node = amark_node_get_next(previous);
+        if (node != NULL)
+        {
+            break;
+        }
+
+        previous = amark_node_get_parent(previous);
+        if (previous == NULL)
+        {
+            return false;
+        }
+
+        type = amark_node_get_type(previous);
+        if ((type != AMARK_NODE_LIST) && (type != AMARK_NODE_ITEM) && (type != AMARK_NODE_BLOCK_QUOTE))
+        {
             return false;
         }
     }
+
+    return separates_by_line(ctx, node, previous) && cannot_interrupt_paragraph(ctx, node);
 }
 
 bool amark_md_html_inline_after_open_paragraph(const amark_markdown_context_t *ctx, const amark_node_t *node)
@@ -1285,7 +1403,7 @@ static amark_error_t render_html_block(amark_markdown_context_t *ctx)
         --literal.len;
     }
 
-    if (breaks_after_marker(ctx, node) && (w->pending == 0) && (w->line == AMARK_MD_LINE_MARKERS))
+    if (html_breaks_after_marker(ctx, node) && (w->pending == 0) && (w->line == AMARK_MD_LINE_MARKERS))
     {
         err = amark_md_writer_newline(w);
         if (err != AMARK_OK)
@@ -1309,6 +1427,21 @@ static amark_error_t render_block_quote(amark_markdown_context_t *ctx)
     }
 
     return amark_md_writer_push_prefix(&ctx->writer, amark_slice_from_cstr("> "));
+}
+
+/*
+ * ブロック引用（EXIT、9.1）: 引用の中の末尾の段落を閉じる場合（closes_quote_paragraph）は、プレフィックスを戻す前に
+ * 行を終え、プレフィックスだけの空の引用行（行末処理で `>`）を書く。空の引用行は段落を閉じ、リストを loose にしない
+ */
+static amark_error_t close_quote_paragraph(amark_markdown_context_t *ctx)
+{
+    if (!closes_quote_paragraph(ctx, ctx->walk->node))
+    {
+        return AMARK_OK;
+    }
+
+    amark_md_writer_separate(&ctx->writer, 1);
+    return amark_md_writer_newline(&ctx->writer);
 }
 
 /* 項目の継続行の字下げに使う空白（番号 9 桁、区切り文字、空白 1 つの幅まで） */
@@ -1443,7 +1576,8 @@ static char avoid_thematic_break(const amark_markdown_context_t *ctx, const amar
 
     if ((w->pending != 0) || (w->line != AMARK_MD_LINE_MARKERS) || ((w->line_bullets & bullet_bit(mark)) == 0u) ||
         (first == NULL) ||
-        ((amark_node_get_first_child(first) != NULL) && !breaks_after_marker(ctx, amark_node_get_first_child(first))))
+        ((amark_node_get_first_child(first) != NULL) &&
+         !html_breaks_after_marker(ctx, amark_node_get_first_child(first))))
     {
         return mark;
     }
@@ -1544,7 +1678,7 @@ static size_t widened_marker_width(const amark_markdown_context_t *ctx, const am
     size_t k = 0;
 
     if ((amark_node_get_next(item) != NULL) || (next == NULL) || (amark_node_get_type(next) != AMARK_NODE_HTML_BLOCK) ||
-        has_hook(ctx, next) || (first == NULL) || breaks_after_marker(ctx, first))
+        has_hook(ctx, next) || (first == NULL) || html_breaks_after_marker(ctx, first))
     {
         return width;
     }
@@ -1682,7 +1816,7 @@ amark_error_t amark_md_block_render(amark_markdown_context_t *ctx)
     case AMARK_NODE_BLOCK_QUOTE:
         if (!enter)
         {
-            return AMARK_OK;
+            return close_quote_paragraph(ctx);
         }
 
         amark_md_block_separate(ctx);

@@ -1488,6 +1488,90 @@ NAOS_TEST(paragraph_after_unreferenced_definition)
     test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n- >     <pre> x\n");
 }
 
+NAOS_TEST(close_trailing_paragraph_in_block_quote)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 改行だけの区切りで、前の兄弟の末尾の段落が block quote の中にあり、次のブロックが段落を中断できない
+     * （paragraph、型 7 の HTML block、最初の項目が空のリスト）なら、最も内側の block quote の最後に空の引用行を
+     * 書いて段落を閉じる（書かないと遅延継続行として引用の中の段落に取り込まれる。9.1）。空の引用行はリストを
+     * loose にしない
+     */
+    test_check_parsed("- > a\n  >\n  b\n", NULL, "- > a\n  >\n  b\n");
+    test_check_parsed("- > a\n  >\n  <b>\n", NULL, "- > a\n  >\n  <b>\n");
+    test_check_parsed("- >z\n  >\n  w\n", NULL, "- > z\n  >\n  w\n");
+    test_check_parsed("- - > a\n    >\n  b\n", NULL, "- - > a\n    >\n  b\n");
+    test_check_parsed("- > > a\n  > >\n  b\n", NULL, "- > > a\n  > >\n  b\n");
+    test_check_parsed("1. > a\n   >\n   b\n", NULL, "1. > a\n   >\n   b\n");
+    test_check_parsed("- > a\n  >\n  -\n", NULL, "- > a\n  >\n  -\n");
+    test_check_parsed("- > a\n  >\n  b\n- c\n", NULL, "- > a\n  >\n  b\n- c\n");
+
+    /* 段落を中断できるブロックと、段落を開いたまま始まる最初の行を持つリストの前では閉じない */
+    test_check_parsed("- > a\n  - b\n", NULL, "- > a\n  - b\n");
+    test_check_parsed("- > a\n  3. b\n", NULL, "- > a\n  3. b\n");
+    test_check_parsed("- > a\n  3. <b>\n", NULL, "- > a\n  3. <b>\n");
+    test_check_parsed("- > a\n  # b\n", NULL, "- > a\n  # b\n");
+
+    /* 折り返しでも空の引用行は残り、次の行と結合しない */
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 20;
+    test_check_parsed("- > a\n  >\n  b\n", &opts, "- > a\n  >\n  b\n");
+
+    test_check_sets("- > a\n  >\n  b");
+    test_check_sets("- > a\n  >\n  <b>");
+    test_check_sets("- >z\n  >\n  w");
+    test_check_sets("- > [l](u)\n   >\n    _d_");
+    test_check_sets("- - > a\n    >\n  b");
+    test_check_sets("- > > a\n  > >\n  b");
+    test_check_sets("- > a\n  >\n  3. b");
+    test_check_sets("- > a\n  >\n  -");
+    test_check_sets("- > a\n  >\n  -\n  b");
+    test_check_sets("- > a\n  >\n  b\n  ===");
+    test_check_sets("- > a\n  >\n  b c d e f g h i j k l m n o p");
+}
+
+NAOS_TEST(type7_html_block_after_open_paragraph_breaks_after_marker)
+{
+    /*
+     * 前の兄弟の末尾が段落で改行だけで区切る list・item・block quote の最初の子を下った先の型 7 の HTML block は、
+     * 印の後で改行して継続行に書く（印と同じ行の型 7 のタグは前の段落を開いたまま始まるため段落になる。9.1）
+     */
+    test_check_parsed("- a\n-\n  <b>\n", NULL, "- a\n-\n  <b>\n");
+    test_check_parsed("1. a\n2.\n   <b c=\"d\">\n", NULL, "1. a\n2.\n   <b c=\"d\">\n");
+    test_check_parsed("- t\n- -\n    <b>\n", NULL, "- t\n- *\n    <b>\n");
+    test_check_parsed("0) w\n10)\n    <s>\n", NULL, "0. w\n1.\n   <s>\n");
+    test_check_parsed("- a\n-\n  > <b>\n", NULL, "- a\n- >\n  > <b>\n");
+
+    test_check_parsed("- > a\n-\n  <b>\n", NULL, "- > a\n-\n  <b>\n");
+    test_check_parsed("- > a\n  >\n  - <b>\n", NULL, "- > a\n  -\n    <b>\n");
+
+    /* 印だけになる行は区切り線にしない */
+    test_check_parsed("- t\n- - *\n      <b>\n", NULL, "- t\n- - *\n      <b>\n");
+
+    /*
+     * 前の兄弟の末尾が段落でなければ、また前の兄弟が段落自身なら（段落を含むコンテナがすべて継続するため型 7 のタグは
+     * HTML block になり、印の後で改行すると空の項目が段落を中断できない）印と同じ行に書く
+     */
+    test_check_parsed("- # a\n- <b>\n", NULL, "- # a\n- <b>\n");
+    test_check_parsed("- a\n  >\n  > <b>\n", NULL, "- a\n  > <b>\n");
+    test_check_parsed("- a\n  - <b>\n", NULL, "- a\n  - <b>\n");
+    test_check_parsed("- - w\n    - <c-d>\n", NULL, "- - w\n    - <c-d>\n");
+
+    test_check_sets("- a\n-\n  <b>");
+    test_check_sets("1. a\n2.\n   <b c=\"d\">");
+    test_check_sets("- t\n- -\n    <b>");
+    test_check_sets("0) w\n10)\n    <s>");
+    test_check_sets("- a\n-\n  > <b>");
+    test_check_sets("- a\n  >\n  > <b>");
+    test_check_sets("- > a\n-\n  <b>");
+    test_check_sets("- > a\n  >\n  - <b>");
+    test_check_sets("- t\n- - *\n      <b>");
+    test_check_sets("- a\n  - <b>");
+    test_check_sets("* - w\n\t- <custom-el>");
+    test_check_sets("- a\n-\n  </b>\n  c d e f g h i j k l m n o p q");
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -1535,7 +1619,9 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(html_block_with_leading_space_after_list),
     NAOS_ADD_TEST(separator_exceptions_after_items),
     NAOS_ADD_TEST(block_html_inline_after_open_paragraph),
-    NAOS_ADD_TEST(paragraph_after_unreferenced_definition)
+    NAOS_ADD_TEST(paragraph_after_unreferenced_definition),
+    NAOS_ADD_TEST(close_trailing_paragraph_in_block_quote),
+    NAOS_ADD_TEST(type7_html_block_after_open_paragraph_breaks_after_marker)
 )
 
 NAOS_MAIN(

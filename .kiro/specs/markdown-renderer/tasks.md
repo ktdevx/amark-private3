@@ -176,7 +176,7 @@
   - _Requirements: 4.8, 4.10, 7.2, 9.1, 9.2, 9.3_
   - _Boundary: MarkdownBlock, MarkdownInline_
 
-- [ ] 8.2 引用の中の末尾の段落を閉じ、段落を開いたまま始まる型 7 の HTML block を印の次の行に書く
+- [x] 8.2 引用の中の末尾の段落を閉じ、段落を開いたまま始まる型 7 の HTML block を印の次の行に書く
   - 改行だけの区切りで、前の兄弟の末尾の段落が block quote の中にあり、次のブロックが段落を中断できないなら、最も内側の block quote の最後に空の引用行を書く
   - 段落を開いたまま改行だけで続く list・item・block quote の最初の子を下った先が型 7 の HTML block で、印と同じ行に書く場合は印の後で改行する
   - 完了状態: `- > a\n  >\n  b`、`- > a\n  >\n  <b>`、`- a\n-\n  <b>`、`1. a\n2.\n   <b c="d">`、`- t\n- -\n    <b>`、`0) w\n10)\n    <s>` が 4 組の設定で往復・冪等になり、ブロックのテストと既存の全テストが成功する
@@ -239,3 +239,4 @@
 - 7.4: 乱択入力に「block html」（種 20261205、5000 件、タブなし）を加えた。7.1 の前 128 件 → 7.1 後 58 → 7.2 後 6 → 7.3 後 0 件。大きなファズで見つかった区切りの例外 (a) の誤り（line break で終わる最初の行、空白だけの text、Setext で書く見出し）を直した（`type7_tag_line`、`setext_heading`、`first_paragraph`）。ファズはタブの近似を除き 0 件
 - 最終検証（7 の後）: NO-GO。全 983 テスト成功、要件の全節がタスクに対応。独立のファズ（1,000 万入力・8,000 万描画）で、7.3・7.4 の注記の字母の外にある既存の不備（38e043f でも失敗）が 5 種類残る: C1 参照定義を除いた後の段落の先頭の HTML inline（`[r]: u\n<a>`）、C2 notation_a で link の中の autolink（`[<http://x.y>](b)`）、C3 tight な項目で段落で終わる引用の後の段落（`- > a\n  >\n  b`）、C4 空行で始まる項目の型 7 の HTML block（`- a\n-\n  <b>`）、C6 最後の項目が空のリストの後の先頭に空白を持つ HTML block（`-\n    -\n    <a>`）。7.3・7.4 の「残るファズの失敗はタブの近似だけ」はそれぞれの字母の範囲での結果。設計の変更が要るため人の判断を待つ
 - 8.1: `[x]: #` は `write_definition_line`（paragraph と Setext の heading の ENTER）が書き、フレームの `after_definition` で最初の行の字下げ（`html_inline_at_line_start`）を決める。`opens_after_paragraph` を `amark_md_html_inline_after_open_paragraph` と共有し、定義の規則と段落を開いたまま書く規則が同時に働かない。区切りの例外 (2) は list・block quote だけ（7.3 の注記の「item（loose）」を置き換える。loose な項目は定義の形で書く）。リンクの中のオートリンクはフレームの `in_link`（`in_link_scope`）で決める
+- 8.2: 引用の段落を閉じる空の `>` 行は block quote の EXIT で `close_quote_paragraph` が書く（開始番号が 1 でない番号付きリストは参照実装でリストが始まるため対象外）。型 7 の HTML block の印の後の改行は `html_breaks_after_marker`（前の兄弟自身が paragraph の場合は対象外。改行すると空の項目が Setext の下線になる）
