@@ -1251,6 +1251,115 @@ NAOS_TEST(type7_tag_after_open_paragraph)
     amark_node_destroy(doc);
 }
 
+NAOS_TEST(unclosed_html_block_trailing_blank_lines)
+{
+    /*
+     * 閉じていない HTML block の内容の末尾の空行はプレフィックスだけの行として書き、文書の末尾でも除かない
+     * （除くと再パースで内容の空行が失われる。2.13、9.1）
+     */
+    test_check_parsed("<!--\n\n", NULL, "<!--\n\n");
+    test_check_parsed("<!a\n\n", NULL, "<!a\n\n");
+    test_check_parsed("<!--\n\n\n", NULL, "<!--\n\n\n");
+    test_check_parsed("> <!--\n>\n", NULL, "> <!--\n>\n");
+    test_check_parsed("1. <!--\n   \n", NULL, "1. <!--\n\n");
+    test_check_parsed("- <!--\n  \n]\n", NULL, "- <!--\n\n\\]\n");
+    test_check_sets("<!--\n\n");
+    test_check_sets("<!a\n\n");
+    test_check_sets("<!--\n\n\n");
+    test_check_sets("> <!--\n>");
+    test_check_sets("1. <!--\n   ");
+    test_check_sets("- <!--\n  \n]");
+    test_check_sets("> - <!--\n>\n>\n");
+
+    /* 閉じた HTML block と末尾の空行のない内容はそのまま（末尾の改行 1 つは書かない） */
+    test_check_parsed("<!-- -->\n\na\n", NULL, "<!-- -->\n\na\n");
+    test_check_parsed("<!--\n", NULL, "<!--\n");
+}
+
+NAOS_TEST(html_block_with_leading_space_after_marker)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 内容の最初の行が空白で始まる HTML block を項目の印の直後に書く場合は、印の後で改行して継続行に書く（印の直後の
+     * 空白は印の幅に数えられ、内容の先頭の空白が失われる。2.13、3.8、9.1）
+     */
+    test_check_parsed("*\n   <!--\n", NULL, "-\n   <!--\n");
+    test_check_parsed("1.\n    <b>\n", NULL, "1.\n    <b>\n");
+    test_check_parsed("-\n   <v>\n", NULL, "-\n   <v>\n");
+    test_check_parsed("2)\n    <!--\n", NULL, "2.\n    <!--\n");
+    test_check_parsed("- -\n     <!--\n", NULL, "- *\n     <!--\n");
+    test_check_sets("*\n   <!--");
+    test_check_sets("1.\n    <b>");
+    test_check_sets("-\n   <v>");
+    test_check_sets("2)\n    <!--");
+    test_check_sets("- -\n     <!--");
+    test_check_sets("- 1.\n       <div>\n");
+
+    /* 印だけになる行が区切り線にならないよう、同じ行にある記号を避ける（3.1） */
+    test_check_parsed("* - -\n       <!--\n", NULL, "- - *\n       <!--\n");
+    test_check_sets("* - -\n       <!--\n");
+    test_option_set(1u, &opts);
+    test_check_parsed("- * *\n       <!--\n", &opts, "* * -\n       <!--\n");
+
+    /* 空白で始まらない内容とブロック引用の中は印と同じ行に書く */
+    test_check_parsed("- <b>\n", NULL, "- <b>\n");
+    test_check_parsed("- >  <b>\n", NULL, "- >  <b>\n");
+    test_check_sets("- >  <b>\n");
+}
+
+NAOS_TEST(html_block_with_leading_space_after_list)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 前の兄弟が list で、内容の先頭の空白の数が最後の項目の印の幅以上なら、最後の項目の印の後の空白を増やして
+     * 幅を広げる（空行の後で印の幅以上字下げした行は項目の継続になる。3.1、9.1）
+     */
+    test_check_parsed("*  >\n  <b>\n", NULL, "-  >\n\n  <b>\n");
+    test_check_parsed("-   a\n\n  <div>\n", NULL, "-  a\n\n  <div>\n");
+    test_check_parsed("-    a\n-    b\n\n   <!--\n", NULL, "- a\n-   b\n\n   <!--\n");
+    test_check_parsed("2.  [\n\n   <div>\n", NULL, "2.  \\[\n\n   <div>\n");
+    test_check_sets("*  >\n  <b>");
+    test_check_sets("-   a\n\n  <div>\n");
+    test_check_sets("-    a\n-    b\n\n   <!--\n");
+    test_check_sets("2.  [\n\n   <div>\n");
+    test_check_sets("- - a\n\n   <div>\n");
+    test_option_set(1u, &opts);
+    test_check_parsed("1.  a\n\n   <div>\n", &opts, "1)  a\n\n   <div>\n");
+
+    /* 幅が 4 以上の印は広げない */
+    test_check_parsed("10.  a\n\n   <div>\n", NULL, "10. a\n\n   <div>\n");
+
+    /* 空白の数が印の幅より小さい、または最後の項目の最初の行が空なら広げない */
+    test_check_parsed("- a\n\n <b>\n", NULL, "- a\n\n <b>\n");
+    test_check_parsed("-\n\n  <b>\n", NULL, "-\n\n  <b>\n");
+    test_check_sets("-\n\n  <b>\n");
+}
+
+NAOS_TEST(separator_exceptions_after_items)
+{
+    amark_node_t *doc;
+    amark_node_t *list;
+    amark_node_t *paragraph;
+
+    /* 閉じていない HTML block で終わる項目の後の項目は、loose なリストでも改行だけで区切る（9.1） */
+    test_check_parsed("- a\n\n  b\n- <!--\n- c\n", NULL, "- a\n\n  b\n\n- <!--\n- c\n");
+    test_check_sets("- a\n\n  b\n- <!--\n- c");
+
+    /*
+     * 前の兄弟自身が段落で、ノードが開始番号 1 でない番号付きリストなら、型 7 のタグだけの最初の行でも空行で区切る
+     * （改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）
+     */
+    paragraph = test_tree_add(test_tree_node(AMARK_NODE_PARAGRAPH), test_tree_literal(AMARK_NODE_HTML_INLINE, "<b>"));
+    list = test_list(AMARK_NODE_LIST_ORDERED, true, 3);
+    test_append(list, test_item(paragraph));
+    doc = test_document(test_paragraph("a"));
+    test_append(doc, list);
+    test_check_render_with(doc, NULL, "a\n\n3. <b>\n");
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(atx_heading_levels),
@@ -1292,7 +1401,11 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(heading_with_break_starting_with_html_is_setext),
     NAOS_ADD_TEST(heading_after_trailing_paragraph),
     NAOS_ADD_TEST(list_ending_in_unclosed_html_block),
-    NAOS_ADD_TEST(type7_tag_after_open_paragraph)
+    NAOS_ADD_TEST(type7_tag_after_open_paragraph),
+    NAOS_ADD_TEST(unclosed_html_block_trailing_blank_lines),
+    NAOS_ADD_TEST(html_block_with_leading_space_after_marker),
+    NAOS_ADD_TEST(html_block_with_leading_space_after_list),
+    NAOS_ADD_TEST(separator_exceptions_after_items)
 )
 
 NAOS_MAIN(

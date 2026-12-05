@@ -500,6 +500,32 @@ static const amark_node_t *trailing_block(const amark_node_t *node, bool through
     }
 }
 
+/*
+ * node（NULL 可）がフックのない HTML block で、内容の最初の行が空白で始まり、項目の最初の子なら真。印の直後に書くと
+ * 印の直後の空白が印の幅に数えられて内容の先頭の空白が失われるため、印の後で改行して継続行に書く（2.13、3.8）。
+ * 入れ子の印（項目の最初の子のリストの最初の項目）の直後も、その内側の項目の最初の子として同じく判定する
+ */
+static bool breaks_after_marker(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *parent;
+    amark_slice_t literal;
+
+    if ((node == NULL) || (amark_node_get_type(node) != AMARK_NODE_HTML_BLOCK) || has_hook(ctx, node))
+    {
+        return false;
+    }
+
+    literal = amark_node_get_literal(node);
+    if ((literal.len == 0) || !html_is_space_or_tab(literal.data[0]))
+    {
+        return false;
+    }
+
+    parent = amark_node_get_parent(node);
+    return (parent != NULL) && (amark_node_get_type(parent) == AMARK_NODE_ITEM) &&
+           (amark_node_get_first_child(parent) == node);
+}
+
 /* node の前の兄弟の末尾が paragraph か（前の兄弟がなければ偽） */
 static bool previous_ends_with_paragraph(const amark_node_t *node)
 {
@@ -637,16 +663,18 @@ bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const
 
 /*
  * 区切りの例外（9.1）: 前の兄弟 previous と現在のノード node の間を改行だけで区切る必要があれば真。
- * (1) previous が list で、list・item の最後の子を下った先が閉じていない HTML block（空行は項目の継続として
- * HTML block の内容に取り込まれる）。(2) previous の末尾が paragraph で、node が list または block quote で、
- * 最初の段落の最初の行が型 7 の HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは段落になる）。
- * ただし previous と node がどちらも block quote の場合は除く
+ * (1) previous が list または item で、list・item の最後の子を下った先が閉じていない HTML block（空行は項目の
+ * 継続として HTML block の内容に取り込まれる）。(2) previous の末尾が paragraph で、node が list または
+ * block quote で、最初の段落の最初の行が型 7 の HTML タグだけ（前の段落を開いたまま始まった行の型 7 のタグは
+ * 段落になる）。ただし previous と node がどちらも block quote の場合と、previous 自身が paragraph で node が
+ * 開始番号 1 でない番号付きリストの場合は除く
  */
 static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_node_t *node, const amark_node_t *previous)
 {
     amark_node_type_t type = amark_node_get_type(node);
+    amark_node_type_t previous_type = amark_node_get_type(previous);
 
-    if (amark_node_get_type(previous) == AMARK_NODE_LIST)
+    if ((previous_type == AMARK_NODE_LIST) || (previous_type == AMARK_NODE_ITEM))
     {
         const amark_node_t *last = trailing_block(previous, false);
 
@@ -662,7 +690,14 @@ static bool needs_line_only(const amark_markdown_context_t *ctx, const amark_nod
         return false;
     }
 
-    if ((type == AMARK_NODE_BLOCK_QUOTE) && (amark_node_get_type(previous) == AMARK_NODE_BLOCK_QUOTE))
+    if ((type == AMARK_NODE_BLOCK_QUOTE) && (previous_type == AMARK_NODE_BLOCK_QUOTE))
+    {
+        return false;
+    }
+
+    /* 段落を中断できない list（開始番号が 1 でない番号付きリスト）は、改行だけでは前の段落の遅延継続になる */
+    if ((previous_type == AMARK_NODE_PARAGRAPH) && (type == AMARK_NODE_LIST) &&
+        (amark_node_get_list_type(node) == AMARK_NODE_LIST_ORDERED) && (amark_node_get_list_start(node) != 1u))
     {
         return false;
     }
@@ -1073,17 +1108,35 @@ static amark_error_t render_code_block(amark_markdown_context_t *ctx)
     return write_repeated(&ctx->writer, fence_char, fence);
 }
 
-/* HTML block（2.13）: 内容を変換せず生で書く。末尾の改行 1 つは書かない（後の区切りが行を終える） */
+/*
+ * HTML block（2.13、5.11）: 内容を変換せず生で書く。末尾の改行 1 つは書かない（後の区切りが行を終える）。ただし
+ * 閉じていない HTML block の内容の末尾の空行（末尾の改行の連なりのうち最後の 1 つを除いたもの）は、最後の改行まで
+ * 書いてプレフィックスだけの行にする（行頭で終わるため、後の区切りや文書の末尾で除かれない。9.1）。内容が空白で
+ * 始まり項目の印の直後にいるなら、印の後で改行して継続行のプレフィックスの後に書く
+ */
 static amark_error_t render_html_block(amark_markdown_context_t *ctx)
 {
-    amark_slice_t literal = amark_node_get_literal(ctx->walk->node);
+    const amark_node_t *node = ctx->walk->node;
+    amark_slice_t literal = amark_node_get_literal(node);
+    amark_md_writer_t *w = &ctx->writer;
+    amark_error_t err;
 
-    if ((literal.len > 0) && (literal.data[literal.len - 1] == '\n'))
+    if ((literal.len > 0) && (literal.data[literal.len - 1] == '\n') &&
+        !((literal.len >= 2u) && (literal.data[literal.len - 2u] == '\n') && amark_md_html_block_unclosed(literal)))
     {
         --literal.len;
     }
 
-    return amark_md_writer_raw(&ctx->writer, literal.data, literal.len);
+    if (breaks_after_marker(ctx, node) && (w->pending == 0) && (w->line == AMARK_MD_LINE_MARKERS))
+    {
+        err = amark_md_writer_newline(w);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+    }
+
+    return amark_md_writer_raw(w, literal.data, literal.len);
 }
 
 /* ブロック引用（2.14）: 印 `> ` を書き、継続行のプレフィックス `> ` を積む（EXIT で訪問関数が戻す） */
@@ -1219,9 +1272,9 @@ static unsigned bullet_bit(char c)
 
 /*
  * 箇条書きの記号 mark が、同じ行のリスト記号と合わせて行全体を区切り線にしうるなら、行にない記号に替える。
- * 保留の区切りがなく印だけの行にいて（親の項目の印の直後）、mark が同じ行にあり、最初の項目が子を持たない
- * （記号だけで行が終わる）場合に、[設定の記号, '-', '*', '+'] から行にない最初の記号を選ぶ。行に 3 種類とも
- * あれば記号が混ざるため区切り線にならず、mark のままにする
+ * 保留の区切りがなく印だけの行にいて（親の項目の印の直後）、mark が同じ行にあり、最初の項目が子を持たないか
+ * 最初の子の前で改行する（記号だけで行が終わる）場合に、[設定の記号, '-', '*', '+'] から行にない最初の記号を
+ * 選ぶ。行に 3 種類ともあれば記号が混ざるため区切り線にならず、mark のままにする
  */
 static char avoid_thematic_break(const amark_markdown_context_t *ctx, const amark_node_t *list, char mark)
 {
@@ -1231,7 +1284,8 @@ static char avoid_thematic_break(const amark_markdown_context_t *ctx, const amar
     size_t i;
 
     if ((w->pending != 0) || (w->line != AMARK_MD_LINE_MARKERS) || ((w->line_bullets & bullet_bit(mark)) == 0u) ||
-        (first == NULL) || (amark_node_get_first_child(first) != NULL))
+        (first == NULL) ||
+        ((amark_node_get_first_child(first) != NULL) && !breaks_after_marker(ctx, amark_node_get_first_child(first))))
     {
         return mark;
     }
@@ -1318,6 +1372,35 @@ static uint32_t item_number(amark_md_frame_t *lf, const amark_node_t *list, cons
 }
 
 /*
+ * 項目 item の印の幅 width を広げた幅（3.1、9.1）。item がリスト list の最後の項目で、list の次の兄弟がフックのない
+ * HTML block で、その内容の先頭の空白の数 k（1〜3）が width 以上なら k + 1（空行の後で印の幅以上字下げした行は
+ * 項目の継続になるため）。項目の最初の行が空（子がない、または印の後で改行する）なら継続行の字下げは印の後の空白に
+ * よらないため広げない
+ */
+static size_t widened_marker_width(const amark_markdown_context_t *ctx, const amark_node_t *list,
+                                   const amark_node_t *item, size_t width)
+{
+    const amark_node_t *next = amark_node_get_next(list);
+    const amark_node_t *first = amark_node_get_first_child(item);
+    amark_slice_t literal;
+    size_t k = 0;
+
+    if ((amark_node_get_next(item) != NULL) || (next == NULL) || (amark_node_get_type(next) != AMARK_NODE_HTML_BLOCK) ||
+        has_hook(ctx, next) || (first == NULL) || breaks_after_marker(ctx, first))
+    {
+        return width;
+    }
+
+    literal = amark_node_get_literal(next);
+    while ((k < literal.len) && (k < 4u) && (literal.data[k] == ' '))
+    {
+        ++k;
+    }
+
+    return ((k >= 1u) && (k <= 3u) && (k >= width)) ? (k + 1u) : width;
+}
+
+/*
  * 項目（ENTER、3.1〜3.3、3.8）: 区切り、印（箇条書きは `記号 + ' '`、番号付きは `番号 + 区切り文字 + ' '`）、
  * 継続行のプレフィックス（印と同じ幅の空白）。リストのフレームが組み込みで初期化されていない（リストを
  * フックが出力した、または項目が起点）なら記号を list_mark で（リストの親のフレームの記録、なければ木から）
@@ -1381,6 +1464,17 @@ static amark_error_t render_item(amark_markdown_context_t *ctx)
 
     marker[len++] = mark;
     marker[len++] = ' ';
+
+    /* リストの直後の先頭に空白を持つ HTML block が項目の継続にならないよう印の後の空白を増やす（最大 4 つ） */
+    if ((list != NULL) && (amark_node_get_type(list) == AMARK_NODE_LIST))
+    {
+        size_t width = widened_marker_width(ctx, list, node, len);
+
+        while (len < width)
+        {
+            marker[len++] = ' ';
+        }
+    }
 
     err = amark_md_writer_marker(&ctx->writer, marker, len);
     if (err != AMARK_OK)
