@@ -384,7 +384,7 @@ static amark_error_t render_link(amark_markdown_context_t *ctx, const amark_node
 {
     amark_md_writer_t *w = &ctx->writer;
     amark_md_frame_t *frame = &ctx->frames[ctx->frame_count - 1];
-    amark_slice_t inner;
+    amark_slice_t inner = amark_slice_make(NULL, 0);
     amark_slice_t title;
     amark_error_t err;
     bool autolink;
