@@ -41,4 +41,7 @@
 #include <amark/cmark.h>
 #include <amark/cmark_html.h>
 
+/* markdown-renderer */
+#include <amark/markdown.h>
+
 #endif /* AMARK_AMARK_H */
