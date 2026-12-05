@@ -463,11 +463,10 @@ static amark_error_t render_literal_as_text(amark_markdown_context_t *ctx, const
 }
 
 /*
- * 行頭の HTML inline（9.1）: node（フックのない HTML inline）が、行末処理で書いた soft break・line break の直後
- * （次の行の最初の出力）で内容が HTML block の開始条件 1〜6 を満たしうるか、段落を開いたまま始まるブロックの最初の
- * 段落の最初の子（amark_md_html_inline_after_open_paragraph）か、参照されない定義の行の後の段落・見出しの最初の子
- * （MarkdownBlock がフレームに記録する）なら真。行末処理の後は行に何も書いていない（`&#10;` で書く改行や折り返し
- * 候補の空白の後は行の途中）。前の出力の探索は何も出力しないノードを飛ばす
+ * 行頭の HTML inline（9.1）: node（フックのない HTML inline）の内容が HTML block の開始条件 1〜6 を満たしうるもので、
+ * かつ node が、行末処理で書いた soft break・line break の直後（次の行の最初の出力）か、参照されない定義の行の後の
+ * 段落・見出しの最初の子（MarkdownBlock がフレームに記録する）なら真。行末処理の後は行に何も書いていない
+ * （`&#10;` で書く改行や折り返し候補の空白の後は行の途中）。前の出力の探索は何も出力しないノードを飛ばす
  */
 static bool html_inline_at_line_start(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
@@ -496,13 +495,10 @@ static bool html_inline_at_line_start(const amark_markdown_context_t *ctx, const
     {
         amark_md_neighbor_t previous = amark_md_neighbor(ctx, node, false);
 
-        if ((previous == AMARK_MD_NEIGHBOR_SOFT_BREAK) || (previous == AMARK_MD_NEIGHBOR_LINE_BREAK))
-        {
-            return true;
-        }
+        return (previous == AMARK_MD_NEIGHBOR_SOFT_BREAK) || (previous == AMARK_MD_NEIGHBOR_LINE_BREAK);
     }
 
-    return amark_md_html_inline_after_open_paragraph(ctx, node);
+    return false;
 }
 
 /*

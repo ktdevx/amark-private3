@@ -1225,16 +1225,21 @@ NAOS_TEST(type7_tag_after_open_paragraph)
     amark_node_t *paragraph;
 
     /*
-     * 前の兄弟の末尾が段落で、list / block quote の最初の段落の最初の行が型 7 の HTML タグだけなら改行だけで区切る
-     * （前の段落を開いたまま始まった行の型 7 のタグは段落になり、空行で区切ると HTML block になる。9.1）
+     * 前の兄弟の末尾が段落で、list / block quote の最初の段落の最初の行が型 7 の HTML タグだけでも、区切りは通常の
+     * まま（空行）にし、その段落は参照されない定義の行の後に書く（前の段落を開いたまま書く規則は廃止した。入れ子の
+     * 引用などで参照実装の判定が再現されない形があるため。9.1）
      */
-    test_check_parsed("1. b\n* <b>\n", NULL, "1. b\n- <b>\n");
-    test_check_parsed("> x\n- <b>\n", NULL, "> x\n- <b>\n");
-    test_check_parsed("- x\n> <b>\n", NULL, "- x\n> <b>\n");
-    test_check_parsed("> x\n- - <b>\n", NULL, "> x\n- - <b>\n");
-    test_check_parsed("> x\n- <b>\n  c\n", NULL, "> x\n- <b>\n  c\n");
-    test_check_parsed("1. b\n* </b >\n", NULL, "1. b\n- </b >\n");
-    test_check_parsed("1. b\n* <b>\n\n  c\n", NULL, "1. b\n- <b>\n\n  c\n");
+    test_check_parsed("1. b\n* <b>\n", NULL, "1. b\n\n- [x]: #\n  <b>\n");
+    test_check_parsed("> x\n- <b>\n", NULL, "> x\n\n- [x]: #\n  <b>\n");
+    test_check_parsed("- x\n> <b>\n", NULL, "- x\n\n> [x]: #\n> <b>\n");
+    test_check_parsed("> x\n- - <b>\n", NULL, "> x\n\n- - [x]: #\n    <b>\n");
+    test_check_parsed("> x\n- <b>\n  c\n", NULL, "> x\n\n- [x]: #\n  <b>\n  c\n");
+    test_check_parsed("1. b\n* </b >\n", NULL, "1. b\n\n- [x]: #\n  </b >\n");
+    test_check_parsed("1. b\n* <b>\n\n  c\n", NULL, "1. b\n\n- [x]: #\n  <b>\n\n  c\n");
+    test_check_parsed("a\n> > [r]: u\n<b>\n", NULL, "a\n\n> > [x]: #\n> > <b>\n");
+    test_check_parsed("- a\n- <b>\n", NULL, "- a\n- [x]: #\n  <b>\n");
+    test_check_sets("a\n> > [r]: u\n<b>");
+    test_check_sets("- a\n- <b>");
     test_check_sets("1. b\n* <b>\n");
     test_check_sets("> x\n- <b>\n");
     test_check_sets("- x\n> <b>\n");
@@ -1259,12 +1264,9 @@ NAOS_TEST(type7_tag_after_open_paragraph)
     test_check_parsed("1. &<b>\n\n1. <b>&#32;\n\n", NULL, "1. \\&<b>\n\n2. <b>&#32;\n");
     test_check_sets("1. &<b>\n\n1. <b>&#32;\n\n");
 
-    /*
-     * 下った先が Setext で書く見出しでも段落と同じく扱う（型 7 のタグだけの最初の行は改行だけで区切り、開始条件
-     * 1〜6 を満たしうる最初の HTML inline は字下げする）
-     */
-    test_check_parsed("- a\n> <b>\n> c\n> ---\n", NULL, "- a\n> <b>\n> c\n> ---\n");
-    test_check_parsed("- a\n>     <div>\n> c\n> ---\n", NULL, "- a\n>     <div>\n> c\n> ---\n");
+    /* 下った先が Setext で書く見出しでも段落と同じく、参照されない定義の行の後に書く */
+    test_check_parsed("- a\n> <b>\n> c\n> ---\n", NULL, "- a\n\n> [x]: #\n> <b>\n> c\n> ---\n");
+    test_check_parsed("- a\n>     <div>\n> c\n> ---\n", NULL, "- a\n\n> [x]: #\n>     <div>\n> c\n> ---\n");
     test_check_sets("- a\n> <b>\n> c\n> ---");
     test_check_sets("- a\n>     <div>\n> c\n> ---");
     test_check_sets("1. <b\n>     <!-->\n===\n<b\n>- \n&[");
@@ -1361,10 +1363,67 @@ NAOS_TEST(html_block_with_leading_space_after_list)
     /* 幅が 4 以上の印は広げない */
     test_check_parsed("10.  a\n\n   <div>\n", NULL, "10. a\n\n   <div>\n");
 
-    /* 空白の数が印の幅より小さい、または最後の項目の最初の行が空なら広げない */
+    /* 空白の数が印の幅より小さければ広げない */
     test_check_parsed("- a\n\n <b>\n", NULL, "- a\n\n <b>\n");
+}
+
+NAOS_TEST(html_block_with_leading_space_after_list_with_empty_last_item)
+{
+    amark_markdown_options_t opts;
+
+    /*
+     * 前の兄弟が list で、内容の先頭の空白の数 k が最後の項目の印の幅 W 以上で、最後の項目の最初の行が空（子がない、
+     * または印の後で改行する）なら、リストのすべての項目の印の前に空白 k + 1 − W 個を書き、継続行のプレフィックスも
+     * 同じだけ広げる（空の最初の行の後で W 以上字下げした行は項目の継続になる。2.13、3.1、9.1）
+     */
+    test_check_parsed("- # x\n   -\n    <a>\n", NULL, "- # x\n   -\n    <a>\n");
+    test_check_parsed("- # x\n   - y\n   -\n    <a>\n", NULL, "- # x\n   - y\n   -\n    <a>\n");
+    test_check_sets("- # x\n   -\n    <a>");
+    test_check_sets("- # x\n   - y\n   -\n    <a>");
+
+    /*
+     * 最後の項目に子がなく、HTML block との間を空行で区切るなら字下げしない（空の項目は空行で閉じる。字下げすると
+     * 前の兄弟のリストの項目の継続になりうる）
+     */
     test_check_parsed("-\n\n  <b>\n", NULL, "-\n\n  <b>\n");
+    test_check_parsed("- a\n-\n\n   <b>\n", NULL, "- a\n-\n\n   <b>\n");
+    test_check_parsed("> -\n>\n>   <b>\n", NULL, "> -\n>\n>   <b>\n");
     test_check_sets("-\n\n  <b>\n");
+    test_check_sets("- a\n-\n\n   <b>\n");
+    test_check_sets("1.\n\n   <b>\n");
+    test_check_sets("> -\n>\n>   <b>\n");
+    test_check_sets("  * <div>\n   -\n   <!-- c -->\n");
+
+    /*
+     * 項目の最初の子のリストは、印の後で改行してから字下げした印を書く（印と同じ行の空白は外側の項目の印の幅に
+     * 数えられる）。外側の項目の最初の行は空になる
+     */
+    test_check_parsed("-\n    -\n    <a>\n", NULL, "-\n   -\n    <a>\n");
+    test_check_parsed("1.\n    1.\n      <a>\n", NULL, "1.\n    1.\n      <a>\n");
+    test_check_parsed("1. - a<b>\n    - \n     </a>\n", NULL, "1.\n    - a<b>\n    -\n     </a>\n");
+    test_check_sets("-\n    -\n    <a>");
+    test_check_sets("1.\n    1.\n     <a>");
+    test_check_sets("1.\n    1.\n      <a>");
+    test_check_sets("- -\n    -\n    <a>");
+    test_check_sets("1. - a<b>\n    - \n     </a>");
+    test_check_sets("- -\n     -\n      <a>\n\n  <b>");
+
+    /*
+     * 印の前に空白を書くリストの前の兄弟のリストは、その空白を先頭の空白として同じ規則で字下げする（字下げした印の行が
+     * 前のリストの最後の項目の継続にならないように）。項目の最初の子のリストも、最後の項目の最初の行が空でなければ
+     * 字下げせず、印の幅を広げる
+     */
+    test_check_parsed("* *  c\n    -\n     <!--\n", NULL, "- -  c\n    *\n     <!--\n");
+    test_check_parsed("- # x\n  -  y\n    *\n     <!--\n", NULL, "- # x\n  -  y\n    *\n     <!--\n");
+    test_check_sets("- # x\n  -  y\n    *\n     <!--");
+    test_check_sets("* *  c\n    -\n     <!--");
+    test_check_sets("* *   b c\n    -\n     <!-- c -->\n   --\n");
+
+    /* 印だけになる行は区切り線にしない */
+    test_check_parsed("- - +\n       -\n        <a>\n", NULL, "- - *\n       -\n        <a>\n");
+    test_check_sets("- - +\n       -\n        <a>");
+    test_option_set(1u, &opts);
+    test_check_parsed("-\n    -\n    <a>\n", &opts, "*\n   *\n    <a>\n");
 }
 
 NAOS_TEST(separator_exceptions_after_items)
@@ -1390,22 +1449,22 @@ NAOS_TEST(separator_exceptions_after_items)
     amark_node_destroy(doc);
 }
 
-NAOS_TEST(block_html_inline_after_open_paragraph)
+NAOS_TEST(block_html_inline_after_paragraph_uses_definition)
 {
     amark_node_t *doc;
     amark_node_t *list;
     amark_node_t *paragraph;
 
     /*
-     * 段落を開いたまま改行だけで続く list / block quote の最初の段落が開始条件 1〜6 を満たしうる HTML inline で
-     * 始まるなら、その前に空白 4 つを書く（前の段落が開いている間は字下げしたコードブロックが始まらず段落になり、
-     * 字下げしないと HTML block になる。9.1）。区切りは型 7 のタグと同じく改行だけにする
+     * 前の兄弟の末尾が段落で、list / block quote の最初の段落が開始条件 1〜6 を満たしうる HTML inline で始まる
+     * 場合も、区切りは通常のままにし、参照されない定義の行の後に空白 4 つで字下げして書く（段落を開いたまま
+     * 書く規則は廃止した。9.1）
      */
-    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n-     <div>\n");
-    test_check_parsed("> a\n-     <div>\n", NULL, "> a\n-     <div>\n");
-    test_check_parsed("- - a\n  -     <div>\n", NULL, "- - a\n  -     <div>\n");
-    test_check_parsed("- a\n>     <!-->\n", NULL, "- a\n>     <!-->\n");
-    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n- >     <pre> x\n");
+    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n- [x]: #\n      <div>\n");
+    test_check_parsed("> a\n-     <div>\n", NULL, "> a\n\n- [x]: #\n      <div>\n");
+    test_check_parsed("- - a\n  -     <div>\n", NULL, "- - a\n  - [x]: #\n        <div>\n");
+    test_check_parsed("- a\n>     <!-->\n", NULL, "- a\n\n> [x]: #\n>     <!-->\n");
+    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n\n- > [x]: #\n  >     <pre> x\n");
     test_check_sets("- a\n-     <div>");
     test_check_sets("> a\n-     <div>");
     test_check_sets("- - a\n  -     <div>");
@@ -1482,10 +1541,10 @@ NAOS_TEST(paragraph_after_unreferenced_definition)
     test_check_render_with(doc, &opts, "[x]: #\n<a>\nbbbb cccc dddd eeee\nffff\n");
     amark_node_destroy(doc);
 
-    /* 前の段落を開いたまま書く規則が当てはまる場合は定義を書かない */
-    test_check_parsed("- a\n- <b>\n", NULL, "- a\n- <b>\n");
-    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n-     <div>\n");
-    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n- >     <pre> x\n");
+    /* 前の兄弟の末尾が段落で改行だけで区切る場合も定義を書く（前の段落が開いているかどうかに依存しない） */
+    test_check_parsed("- a\n- <b>\n", NULL, "- a\n- [x]: #\n  <b>\n");
+    test_check_parsed("- a\n-     <div>\n", NULL, "- a\n- [x]: #\n      <div>\n");
+    test_check_parsed("> a\n- >     <pre> x\n", NULL, "> a\n\n- > [x]: #\n  >     <pre> x\n");
 }
 
 NAOS_TEST(close_trailing_paragraph_in_block_quote)
@@ -1494,9 +1553,9 @@ NAOS_TEST(close_trailing_paragraph_in_block_quote)
 
     /*
      * 改行だけの区切りで、前の兄弟の末尾の段落が block quote の中にあり、次のブロックが段落を中断できない
-     * （paragraph、型 7 の HTML block、最初の項目が空のリスト）なら、最も内側の block quote の最後に空の引用行を
-     * 書いて段落を閉じる（書かないと遅延継続行として引用の中の段落に取り込まれる。9.1）。空の引用行はリストを
-     * loose にしない
+     * （paragraph、型 7 の HTML block、最初の項目の最初の行が空で定義を書けないリスト）なら、最も内側の
+     * block quote の最後に空の引用行を書いて段落を閉じる（書かないと遅延継続行として引用の中の段落に取り込まれる。
+     * 9.1）。空の引用行はリストを loose にしない
      */
     test_check_parsed("- > a\n  >\n  b\n", NULL, "- > a\n  >\n  b\n");
     test_check_parsed("- > a\n  >\n  <b>\n", NULL, "- > a\n  >\n  <b>\n");
@@ -1504,13 +1563,16 @@ NAOS_TEST(close_trailing_paragraph_in_block_quote)
     test_check_parsed("- - > a\n    >\n  b\n", NULL, "- - > a\n    >\n  b\n");
     test_check_parsed("- > > a\n  > >\n  b\n", NULL, "- > > a\n  > >\n  b\n");
     test_check_parsed("1. > a\n   >\n   b\n", NULL, "1. > a\n   >\n   b\n");
-    test_check_parsed("- > a\n  >\n  -\n", NULL, "- > a\n  >\n  -\n");
+    test_check_parsed("- > a\n  >\n  -\n", NULL, "- > a\n  -\n");
     test_check_parsed("- > a\n  >\n  b\n- c\n", NULL, "- > a\n  >\n  b\n- c\n");
 
-    /* 段落を中断できるブロックと、段落を開いたまま始まる最初の行を持つリストの前では閉じない */
+    /*
+     * 段落を中断できるブロックと、開始番号が 1 でない番号付きリスト（最初の段落は参照されない定義の行の後に書く）の
+     * 前では閉じない
+     */
     test_check_parsed("- > a\n  - b\n", NULL, "- > a\n  - b\n");
     test_check_parsed("- > a\n  3. b\n", NULL, "- > a\n  3. b\n");
-    test_check_parsed("- > a\n  3. <b>\n", NULL, "- > a\n  3. <b>\n");
+    test_check_parsed("- > a\n  3. <b>\n", NULL, "- > a\n  3. [x]: #\n     <b>\n");
     test_check_parsed("- > a\n  # b\n", NULL, "- > a\n  # b\n");
 
     /* 折り返しでも空の引用行は残り、次の行と結合しない */
@@ -1544,7 +1606,7 @@ NAOS_TEST(type7_html_block_after_open_paragraph_breaks_after_marker)
     test_check_parsed("- a\n-\n  > <b>\n", NULL, "- a\n- >\n  > <b>\n");
 
     test_check_parsed("- > a\n-\n  <b>\n", NULL, "- > a\n-\n  <b>\n");
-    test_check_parsed("- > a\n  >\n  - <b>\n", NULL, "- > a\n  -\n    <b>\n");
+    test_check_parsed("- > a\n  >\n  - <b>\n", NULL, "- > a\n  >\n  -\n    <b>\n");
 
     /* 印だけになる行は区切り線にしない */
     test_check_parsed("- t\n- - *\n      <b>\n", NULL, "- t\n- - *\n      <b>\n");
@@ -1570,6 +1632,81 @@ NAOS_TEST(type7_html_block_after_open_paragraph_breaks_after_marker)
     test_check_sets("- a\n  - <b>");
     test_check_sets("* - w\n\t- <custom-el>");
     test_check_sets("- a\n-\n  </b>\n  c d e f g h i j k l m n o p q");
+}
+
+NAOS_TEST(list_with_empty_first_line_after_paragraph)
+{
+    /*
+     * 定義で区切る (1)（9.1）: 前の兄弟が段落そのもので改行だけで区切るリストの最初の項目の最初の行が空になる（子が
+     * ない、または印の後で改行する）なら、その印の後に `[x]: #` を書いてから改行する（最初の行が空の項目は段落を中断
+     * できず、Setext の下線や遅延継続になる）。項目の内容の列は印の幅に 1 を足した位置のまま
+     */
+    test_check_parsed("- x\n  - -   a\n      <div>\n", NULL, "- x\n  - -  a\n      <div>\n");
+    test_check_parsed("- x\n  1. -   a\n       <div>\n", NULL, "- x\n  1. -  a\n       <div>\n");
+    test_check_parsed("1. x\n   - -   a\n       <div>\n", NULL, "1. x\n   - -  a\n       <div>\n");
+    test_check_parsed("- b\n  - [r]:u\n", NULL, "- b\n  - [x]: #\n");
+    test_check_parsed("- b\n  1. [r]: u\n", NULL, "- b\n  1. [x]: #\n");
+    test_check_parsed("> b\n> - [r]: u\n", NULL, "> b\n>\n> -\n");
+    test_check_sets("- x\n  - -   a\n      <div>");
+    test_check_sets("- x\n  1. -   a\n       <div>");
+    test_check_sets("1. x\n   - -   a\n       <div>");
+    test_check_sets("- b\n  - [r]:u");
+    test_check_sets("- b\n  1. [r]: u");
+    test_check_sets("> b\n> - [r]: u");
+
+    /*
+     * 最初の子のリストの最初の項目の最初の行も空なら、その印の後にも定義を書く（連なり）。その後の行は定義の行の
+     * 段落を含む項目に照合するため、型 7 のタグも HTML block を始める
+     */
+    test_check_parsed("- a\n  - - [r]: u\n     -\n      <b>\n", NULL,
+                      "- a\n  - [x]: #\n     - [x]: #\n     -\n      <b>\n");
+    test_check_parsed("- a\n  - 1. [r]: u\n      2.\n       <b>\n", NULL,
+                      "- a\n  - [x]: #\n     1. [x]: #\n     2.\n       <b>\n");
+    test_check_parsed("- a\n  - - x\n     -\n      <b>\n", NULL, "- a\n  - [x]: #\n     - x\n     -\n      <b>\n");
+    test_check_sets("- a\n  - - [r]: u\n     -\n      <b>");
+    test_check_sets("- a\n  - 1. [r]: u\n      2.\n       <b>");
+    test_check_sets("- a\n  - - x\n     -\n      <b>");
+
+    /*
+     * 項目の最初の子のリストも、最後の項目の最初の行が空でなければ字下げしない（字下げすると親の項目の最初の行が空に
+     * なり、定義を書けない場合は段落の後で Setext の下線や遅延継続になる）
+     */
+    test_check_sets("- a\n  - -\n       <a>\n    -    b\n      <!-- c -->");
+    test_check_sets("- a\n  - 1.\n        <a>\n    2.  -\n       <v>");
+    test_check_sets("* a\n  1. -\n        <a>\n     -  a\n\n       <a>");
+    test_check_sets("- a\n      - -\n    - -\n       - <a>\n        <div>\n 1.\n  - <a>");
+
+    /*
+     * 開始番号が 1 でない番号付きのリストは定義の行の段落を中断できないため、その項目の最初の子なら、最後の項目の
+     * 最初の行が空でない限り字下げせず（項目の最初の行を空にしない）、印の幅を広げる
+     */
+    test_check_parsed("- a\n  - 9.  a\n       <div>\n", NULL, "- a\n  - 9.  a\n       <div>\n");
+    test_check_parsed("- a\n  - 8.  1. a\n        2. a\n             <!-- c -->\n        a\n\n       <a>\n", NULL,
+                      "- a\n  - 8.  1. a\n        2. a\n             <!-- c -->\n        a\n\n       <a>\n");
+    test_check_sets("- a\n  - 9.  a\n       <div>");
+    test_check_sets("- a\n  - 8.  1. a\n        2. a\n             <!-- c -->\n        a\n\n       <a>");
+
+    /*
+     * 前の兄弟が list・block quote なら、その中の段落は行の照合で閉じるため定義を書かず、引用も閉じない（定義を
+     * 書くと、続く段落が定義の行の遅延継続になる）。開始番号が 1 でない番号付きのリストも同じ
+     */
+    test_check_parsed("- - b\n  3. [r]: u\n", NULL, "- - b\n  3.\n");
+    test_check_parsed("- > b\n  - [r]: u\n", NULL, "- > b\n  -\n");
+    test_check_parsed("- > b\n  3. [r]: u\n", NULL, "- > b\n  3.\n");
+    test_check_sets("- - b\n  3. [r]: u");
+    test_check_sets("- > b\n  - [r]: u");
+    test_check_sets("- > b\n  3. [r]: u");
+    test_check_sets("> - > b\n>   - [r]: u\n>     c");
+
+    /*
+     * 子のない項目の定義の行の段落は、続く paragraph・Setext の heading・型 7 の HTML block を遅延継続にするため、
+     * 改行だけで続くなら定義を書けない（段落を中断できないリストとして引用を閉じる）
+     */
+    test_check_parsed("- > a\n  >\n  -\n  b\n", NULL, "- > a\n  >\n  -\n  b\n");
+    test_check_parsed("- > a\n  >\n  -\n- c\n", NULL, "- > a\n  -\n- c\n");
+    test_check_sets("- > a\n  >\n  -\n  b");
+    test_check_sets("- > a\n  >\n  -\n  <b>");
+    test_check_sets("- > a\n  >\n  -\n- c");
 }
 
 /* clang-format off */
@@ -1617,11 +1754,13 @@ NAOS_SUITE(markdown_block,
     NAOS_ADD_TEST(unclosed_html_block_trailing_blank_lines),
     NAOS_ADD_TEST(html_block_with_leading_space_after_marker),
     NAOS_ADD_TEST(html_block_with_leading_space_after_list),
+    NAOS_ADD_TEST(html_block_with_leading_space_after_list_with_empty_last_item),
     NAOS_ADD_TEST(separator_exceptions_after_items),
-    NAOS_ADD_TEST(block_html_inline_after_open_paragraph),
+    NAOS_ADD_TEST(block_html_inline_after_paragraph_uses_definition),
     NAOS_ADD_TEST(paragraph_after_unreferenced_definition),
     NAOS_ADD_TEST(close_trailing_paragraph_in_block_quote),
-    NAOS_ADD_TEST(type7_html_block_after_open_paragraph_breaks_after_marker)
+    NAOS_ADD_TEST(type7_html_block_after_open_paragraph_breaks_after_marker),
+    NAOS_ADD_TEST(list_with_empty_first_line_after_paragraph)
 )
 
 NAOS_MAIN(

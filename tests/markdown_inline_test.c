@@ -815,6 +815,15 @@ NAOS_TEST(html_inline_at_line_start)
     test_check_sets("> a\n>     </div> x\n");
     test_check_sets("- a\n      <?x?>\n");
     test_check_sets("a\n    <div>\n===\n");
+
+    /*
+     * 前の段落を開いたまま始まるブロックの最初の段落の最初の子は、参照されない定義の行の後の最初の子として字下げする
+     * （段落を開いたまま書く規則は廃止した。9.1）
+     */
+    test_check_parsed("- a\n-     <div>\n", "- a\n- [x]: #\n      <div>\n");
+    test_check_parsed("> a\n- >     <pre> x\n", "> a\n\n- > [x]: #\n  >     <pre> x\n");
+    test_check_sets("- a\n-     <div>");
+    test_check_sets("> a\n- >     <pre> x");
 }
 
 NAOS_TEST(html_inline_with_newline)

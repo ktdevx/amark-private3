@@ -839,6 +839,9 @@ NAOS_TEST(render_nested_frames_release_memory)
 /* 深い木の段数（13.1） */
 #define TEST_DEEP_DEPTH 100000u
 
+/* 深い木の失敗の注入の回数（出力が深さの 2 乗に比例する木で、描画を途中で止める） */
+#define TEST_DEEP_INJECTIONS 40u
+
 /* 線形性の確認の基準の大きさ n（10n も確かめる） */
 #define TEST_LINEAR_N 10000u
 #define TEST_LINEAR_FLAT_PARAGRAPHS 5000u
@@ -1581,6 +1584,171 @@ NAOS_TEST(render_deep_block_quotes_is_linear)
     test_check_linear(test_build_deep_quotes, TEST_LINEAR_N, 2u, 5u, 2u, 2u);
 }
 
+/*
+ * list > item > [list > item > [...], 先頭に空白 2 つの HTML block] を depth 段（最も内側の項目は空）作り、文書の
+ * 直後にも同じ HTML block を置いた文書を返す。各段のリストは直後の HTML block のため印の前に空白を書く
+ * （リストの直後の先頭に空白を持つ内容、9.1）
+ */
+static amark_node_t *test_make_lists_before_indented_html(size_t depth)
+{
+    amark_node_t *doc = test_tree_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *inner = NULL;
+    size_t i;
+
+    NAOS_REQUIRE_NOT_NULL(doc);
+    for (i = 0; i < depth; ++i)
+    {
+        amark_node_t *list = test_tree_node(AMARK_NODE_LIST);
+        amark_node_t *item = test_tree_node(AMARK_NODE_ITEM);
+
+        NAOS_REQUIRE_NOT_NULL(list);
+        NAOS_REQUIRE_TRUE(amark_node_set_list_tight(list, true) == AMARK_OK);
+        NAOS_REQUIRE_NOT_NULL(test_tree_add(list, item));
+        if (inner != NULL)
+        {
+            NAOS_REQUIRE_NOT_NULL(test_tree_add(item, inner));
+            NAOS_REQUIRE_NOT_NULL(test_tree_add(item, test_tree_literal(AMARK_NODE_HTML_BLOCK, "  <a>\n")));
+        }
+
+        inner = list;
+    }
+
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, inner));
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(doc, test_tree_literal(AMARK_NODE_HTML_BLOCK, "  <a>\n")));
+    return doc;
+}
+
+/*
+ * 深い入れ子の、先頭に空白を持つ HTML block の前のリスト（13.1、9.1）: 印の前の空白と項目の最初の行が空かの判定が
+ * 木の深さに比例する再帰を使わない。出力は深さの 2 乗に比例するため、10 万段の木は確保の失敗の注入で途中で止め、
+ * どの回もスタックを使い尽くさずに NO_MEMORY で戻り、作業領域が残らないことを確かめる。浅い木で出力の形も確かめる
+ */
+NAOS_TEST(render_deep_lists_before_indented_html)
+{
+    amark_node_t *doc = test_make_lists_before_indented_html(3u);
+    amark_buffer_t out;
+    amark_error_t err;
+    size_t live_before;
+    size_t n;
+
+    test_check_render(doc, " -\n    -\n       -\n        <a>\n     <a>\n\n  <a>\n");
+    amark_node_destroy(doc);
+
+    doc = test_make_lists_before_indented_html(TEST_DEEP_DEPTH);
+    test_allocator_install();
+    for (n = 0; n < TEST_DEEP_INJECTIONS; ++n)
+    {
+        amark_buffer_init(&out);
+        live_before = test_allocator_stats().live;
+
+        test_allocator_fail_after(n);
+        err = amark_markdown_render(doc, NULL, &out);
+        test_allocator_never_fail();
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_UINT_EQ(live_before + ((out.data != NULL) ? 1u : 0u), test_allocator_stats().live);
+        amark_buffer_deinit(&out);
+    }
+
+    test_allocator_uninstall();
+    amark_node_destroy(doc);
+}
+
+/* 項目の子を省略する計数のフックの設定: 訪問の計数器と、子を省略する項目 */
+typedef struct test_skip_item
+{
+    test_visit_counter_t counter;
+    const amark_node_t *item;
+} test_skip_item_t;
+
+/* 訪問を数えて組み込みの出力へ委譲し、user_data の項目の ENTER では子を省略するフック */
+static amark_error_t test_skip_item_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                         amark_node_iter_event_t event, void *user_data)
+{
+    test_skip_item_t *skip = (test_skip_item_t *)user_data;
+    amark_error_t err = test_count_hook(ctx, node, event, &skip->counter);
+
+    if ((node == skip->item) && (event == AMARK_NODE_ITER_ENTER))
+    {
+        amark_markdown_context_skip_children(ctx);
+    }
+
+    return err;
+}
+
+/*
+ * 先頭に空白を持つ HTML block の前のリストの連なりの途中の項目の子をフックが省略する（13.2、9.1）:
+ * test_make_lists_before_indented_html の木（visible + hidden + 1 段）の上から visible 段目の最初の子のリストの項目に
+ * 項目のフックを登録し、その子（hidden 段）を省略する。フックのある項目・リストは字下げの連なりを成り立たせない
+ * （連なりは省略された部分木をたどらない）ため、どのリストも印の前に空白を書かず、出力と訪問は hidden によらない。
+ * hidden が 1 万と 10 万で出力と訪問回数が同じことを確かめる（連なりが省略された部分木を各段からたどると
+ * visible × hidden に比例する）
+ */
+static void test_check_skipped_chain(size_t visible, size_t hidden, const char *expected, size_t visits)
+{
+    amark_node_t *doc = test_make_lists_before_indented_html(visible + hidden + 1u);
+    amark_markdown_renderer_t *renderer = NULL;
+    const amark_node_t *item = amark_node_get_first_child(amark_node_get_first_child(doc));
+    test_skip_item_t skip;
+    size_t i;
+
+    for (i = 0; i < visible; ++i)
+    {
+        item = amark_node_get_first_child(amark_node_get_first_child(item));
+    }
+
+    memset(&skip, 0, sizeof(skip));
+    skip.item = item;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(AMARK_NODE_ITEM),
+                                                         test_skip_item_hook, &skip));
+    test_check_renderer(renderer, doc, expected);
+    NAOS_CHECK_UINT_EQ(visits, skip.counter.enters + skip.counter.exits);
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+NAOS_TEST(render_skipped_lists_before_indented_html_is_linear)
+{
+    static const char expected[] = "-  -  -  -\n           <a>\n        <a>\n     <a>\n\n  <a>\n";
+
+    test_check_skipped_chain(3u, 2u, expected, 8u);
+    test_check_skipped_chain(3u, TEST_LINEAR_N, expected, 8u);
+    test_check_skipped_chain(3u, TEST_LINEAR_N * 10u, expected, 8u);
+}
+
+/* 種別 type に test_count_hook（組み込みの出力へ委譲するだけ）を登録して doc を描画し、expected と比べる */
+static void test_check_pass_through(amark_node_type_t type, const amark_node_t *doc, const char *expected)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+    test_visit_counter_t counter;
+
+    memset(&counter, 0, sizeof(counter));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, amark_node_kind_get_standard(type),
+                                                                   test_count_hook, &counter));
+    test_check_renderer(renderer, doc, expected);
+    NAOS_CHECK_UINT_EQ(counter.enters, counter.exits);
+    NAOS_CHECK_TRUE(counter.enters > 0);
+    amark_markdown_renderer_destroy(renderer);
+}
+
+NAOS_TEST(render_hooked_lists_before_indented_html_widen)
+{
+    amark_node_t *doc = test_make_lists_before_indented_html(2u);
+
+    /*
+     * 先頭に空白を持つ HTML block の前のリスト（9.1）: リストか項目の種別にフックがあれば、組み込みの出力へ委譲する
+     * だけのフックでも字下げの段は成り立たない（フックの出力は不透明）。内側のリストは印の前に空白を書かず、
+     * 外側のリストの最後の項目の最初の行は空でなくなるため、外側のリストは字下げせず印の幅を広げる
+     */
+    test_check_render(doc, " -\n    -\n     <a>\n\n  <a>\n");
+    test_check_pass_through(AMARK_NODE_LIST, doc, "-  *\n     <a>\n\n  <a>\n");
+    test_check_pass_through(AMARK_NODE_ITEM, doc, "-  *\n     <a>\n\n  <a>\n");
+    amark_node_destroy(doc);
+}
+
 /* 深いリスト（n = 1 万、10n = 10 万段の list → item）: 訪問は 4n + 5 回、出力長は 2n + 2（13.1、13.2） */
 NAOS_TEST(render_deep_lists_is_linear)
 {
@@ -1654,6 +1822,9 @@ NAOS_SUITE(markdown_render,
     NAOS_ADD_TEST(render_work_area_failure_injection),
     NAOS_ADD_TEST(render_deep_block_quotes_is_linear),
     NAOS_ADD_TEST(render_deep_lists_is_linear),
+    NAOS_ADD_TEST(render_deep_lists_before_indented_html),
+    NAOS_ADD_TEST(render_skipped_lists_before_indented_html_is_linear),
+    NAOS_ADD_TEST(render_hooked_lists_before_indented_html_widen),
     NAOS_ADD_TEST(render_deep_emphasis_is_linear),
     NAOS_ADD_TEST(render_adjacent_lists_is_linear),
     NAOS_ADD_TEST(render_adjacent_emphasis_is_linear),

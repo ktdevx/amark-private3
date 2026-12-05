@@ -184,7 +184,7 @@
   - _Boundary: MarkdownBlock_
   - _Depends: 8.1_
 
-- [ ] 8.3 最後の項目が空のリストの後の先頭に空白を持つ HTML block を再現する
+- [x] 8.3 最後の項目が空のリストの後の先頭に空白を持つ HTML block を再現する
   - 区切りの例外の「段落を開いたまま始まる HTML タグ」と、MarkdownInline の「段落を開いたまま始まるブロックの最初の行」を廃止し、これらの段落をすべて「参照されない定義で始める段落」で書く（`a\n> > [r]: u\n<b>` が `a\n> > <b>` になり HTML block として再パースされる不備を含む）。7.1・7.3 のテストの期待値を定義の形に改める
   - リストの直後の HTML block の先頭の空白 k が最後の項目の印の幅 W 以上で、最後の項目の最初の行が空なら、リストのすべての項目の印の前に空白 k + 1 − W 個を書き、継続行のプレフィックスも同じだけ広げる
   - 「定義で区切る」の (1)（最初の項目の最初の行が空になるリストが末尾が段落の前の兄弟に改行だけで続く場合）を実装する（`- x\n  - -   a\n      <div>`、`- x\n  1. -   a\n       <div>`、`1. x\n   - -   a\n       <div>`）
@@ -243,3 +243,4 @@
 - 最終検証（7 の後）: NO-GO。全 983 テスト成功、要件の全節がタスクに対応。独立のファズ（1,000 万入力・8,000 万描画）で、7.3・7.4 の注記の字母の外にある既存の不備（38e043f でも失敗）が 5 種類残る: C1 参照定義を除いた後の段落の先頭の HTML inline（`[r]: u\n<a>`）、C2 notation_a で link の中の autolink（`[<http://x.y>](b)`）、C3 tight な項目で段落で終わる引用の後の段落（`- > a\n  >\n  b`）、C4 空行で始まる項目の型 7 の HTML block（`- a\n-\n  <b>`）、C6 最後の項目が空のリストの後の先頭に空白を持つ HTML block（`-\n    -\n    <a>`）。7.3・7.4 の「残るファズの失敗はタブの近似だけ」はそれぞれの字母の範囲での結果。設計の変更が要るため人の判断を待つ
 - 8.1: `[x]: #` は `write_definition_line`（paragraph と Setext の heading の ENTER）が書き、フレームの `after_definition` で最初の行の字下げ（`html_inline_at_line_start`）を決める。`opens_after_paragraph` を `amark_md_html_inline_after_open_paragraph` と共有し、定義の規則と段落を開いたまま書く規則が同時に働かない。区切りの例外 (2) は list・block quote だけ（7.3 の注記の「item（loose）」を置き換える。loose な項目は定義の形で書く）。リンクの中のオートリンクはフレームの `in_link`（`in_link_scope`）で決める
 - 8.2: 引用の段落を閉じる空の `>` 行は block quote の EXIT で `close_quote_paragraph` が書く（開始番号が 1 でない番号付きリストは参照実装でリストが始まるため対象外）。型 7 の HTML block の印の後の改行は `html_breaks_after_marker`（前の兄弟自身が paragraph の場合は対象外。改行すると空の項目が Setext の下線になる）
+- 8.3: 字下げの連なりは `indent_step` / `indent_chain_holds`（ループ）/ `list_indent`、描画中は `entered_list_indent` の近道（親リストの連なりの下降先で hop がない場合だけ）。最初の子のリストを常に字下げする規則は段落の後の空の最初の行を生み、定義を書けない形で往復が壊れたため廃止（デバッグ 1 回目）。連なりはリスト・最後の項目・次の兄弟にフックがあれば止める（子を省くフックの部分木をたどり t·h・h² の仕事になったため。デバッグ 2 回目）。定義で区切る (1) は `writes_definition_marker` / `definition_fits`（ループ）/ `follows_definition_marker`。前の兄弟が paragraph そのものの場合だけ書く。字下げが必須で定義を書けない形は 8.4 へ
