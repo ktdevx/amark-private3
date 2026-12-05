@@ -9,8 +9,12 @@
  * export しない。公開ヘッダから include しない。
  *
  * 依存の向き: Writer（markdown_writer.c）は他の Markdown ファイルに依存しない。Escape は Writer、
- * Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Context は Block・Inline・
- * Writer、Renderer は全部を使う。各ファイルの内部関数の宣言はそのファイルを追加するときにここへ加える。
+ * Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Inline は Block の HTML block の
+ * 判定（amark_md_html_block_type、amark_md_softbreak_ends_tag_line）、Context は Escape と Writer、Renderer は
+ * Block・Inline・Emphasis・Writer を使う。例外として、Escape は Emphasis の分類（amark_md_classify）、Emphasis は
+ * Inline の text の先読み（amark_md_text_flags）、Context は Renderer の組み込み出力（amark_md_standard_render）を
+ * 参照する（いずれも内部関数で、循環は宣言だけ）。各ファイルの内部関数の宣言はそのファイルを追加するときにここへ
+ * 加える。
  */
 #ifndef AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
 #define AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
@@ -458,8 +462,8 @@ int amark_md_html_block_type(amark_slice_t content);
 /*
  * soft break node が段落の最初の行の終わりで、その行がフックのない HTML inline 1 つと空白だけの text（タグの前は
  * 空の text だけ）で、HTML inline の内容が HTML block の開始条件 7 を満たすなら真。折り返しでもこの soft break は
- * 改行で書く（区切りの例外は最初の行がタグだけかで決めるため、出力の最初の行を木と揃える。9.3）。前の兄弟を
- * 前の改行か段落の先頭まで調べる
+ * 改行で書く（参照されない定義で始める段落かは最初の行がタグだけかで決めるため、出力の最初の行を木と揃える。9.3）。
+ * 前の兄弟を前の改行か段落の先頭まで調べる
  */
 bool amark_md_softbreak_ends_tag_line(const amark_markdown_context_t *ctx, const amark_node_t *node);
 

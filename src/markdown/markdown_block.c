@@ -1144,11 +1144,10 @@ static char heading_underline(const amark_markdown_context_t *ctx, const amark_n
 }
 
 /*
- * heading がフックを持たず、組み込みの出力で Setext で書かれるか（区切りの例外と行頭の HTML inline の字下げが
- * 段落と同じく扱う見出し）。heading_underline が下線を返し、設定だけで選んだのでない（by_option なら
- * render_heading が最初の出力で ATX に替えうる）場合。heading_underline は区切りや字下げに依存しないため循環せず、
- * 同じ木なら 1 回目と 2 回目の描画で同じ答えになる。by_option になるのは最初の出力が HTML inline でない見出しだけで、
- * 区切りの例外と字下げの対象（最初の子が HTML inline）には現れない
+ * heading がフックを持たず、組み込みの出力で Setext で書かれるか（cannot_interrupt_paragraph が段落と同じく
+ * 段落の遅延継続になりうるブロックとして扱う見出し）。heading_underline が下線を返し、設定だけで選んだのでない
+ * （by_option なら render_heading が最初の出力で ATX に替えうる）場合。heading_underline は区切りや字下げに依存
+ * しないため循環せず、同じ木なら 1 回目と 2 回目の描画で同じ答えになる
  */
 static bool setext_heading(const amark_markdown_context_t *ctx, const amark_node_t *heading)
 {
