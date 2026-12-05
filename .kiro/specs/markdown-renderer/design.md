@@ -559,7 +559,7 @@ struct amark_markdown_context
 
 **区切りの例外**（9.1）: 上の区切りに次の 2 つの例外を設ける。どちらも元の木で前の兄弟との間に空行がなかったことが、パーサの生成した木の形から決まる場合である
 - **閉じていない HTML block で終わるリスト・項目の後**: 前の兄弟が list または item で、list・item の最後の子を順に下った先（block quote は通らない）が、終了条件を内容に含まない型 1〜5 の HTML block（下記）であれば `ensure(1)`。空行を書くと、その空行が項目の継続として HTML block の内容に取り込まれるため
-- **段落を開いたまま始まる型 7 の HTML タグ**: 前の兄弟の末尾が paragraph で、ノードが list または block quote で、そこから list・item・block quote の最初の子を順に下った先が paragraph で、その最初の行（最初の soft break / line break より前の子）がフックのない HTML inline 1 つと空白だけで、HTML block の開始条件 7 を満たすなら `ensure(1)`。CommonMark の参照実装では、前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になり、空行で区切ると HTML block になるため。ただし前の兄弟自身が paragraph で、ノードが段落を中断できない list（開始番号が 1 でない番号付きリスト）の場合は除く（改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）。前の兄弟とノードがどちらも block quote の場合は除く（改行だけでは 1 つの引用につながる。パーサの生成した木には現れない）
+- **段落を開いたまま始まる HTML タグ**: 前の兄弟の末尾が paragraph で、ノードが list・item・block quote で、そこから list・item・block quote の最初の子を順に下った先が paragraph で、(a) その最初の行（最初の soft break / line break より前の子）がフックのない HTML inline 1 つと空白だけで、HTML block の開始条件 7 を満たす、または (b) その最初の子がフックのない HTML inline で開始条件 1〜6 を満たしうる（MarkdownInline の「段落を開いたまま始まるブロックの最初の行」で字下げする）なら `ensure(1)`。item は loose なリストの項目の場合（tight なら元から改行だけ）。CommonMark の参照実装では、前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になり、空行で区切ると HTML block になるため。ただし前の兄弟自身が paragraph で、ノードが段落を中断できない list（開始番号が 1 でない番号付きリスト）の場合は除く（改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）。前の兄弟とノードがどちらも block quote の場合は除く（改行だけでは 1 つの引用につながる。パーサの生成した木には現れない）
 
 組み込み出力の規則（ENTER / EXIT。葉は ENTER のみ）:
 
