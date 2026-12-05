@@ -142,7 +142,7 @@ Amark は木を編集できるが、編集した結果を Markdown として書�
 3. When CommonMark 方言のパーサが生成した木のレンダリング結果を再パースし、同じ設定で再びレンダリングする, the Markdown Renderer shall 1 回目と同一のバイト列を出力する
 4. The Markdown Renderer shall 原文の記法（強調記号の種類、見出しの形式、リンクの参照形式、インデントによるコードブロックなど）を保持せず、設定で選んだ正規化した記法で出力する
 5. The Markdown Renderer shall CommonMark 方言で解釈できる構文だけを出力し、他の方言の構文を使わない
-6. If 木が CommonMark の記法で表現できない形（空の emphasis・strong・code span、区切り文字では対応を再現できない emphasis・strong（6.7）、改行を含む code span、末尾が改行でない code block の内容、段落の末尾の line break、連続する soft break、レベル 3 以上で改行を含む見出し、tight なリストの項目の中で隣接する段落など）を含む, the Markdown Renderer shall エラーを返さず、設計文書に列挙した規則で近似した出力を行う
+6. If 木が CommonMark の記法で表現できない形（空の emphasis・strong・code span、区切り文字では対応を再現できない emphasis・strong（6.7）、出力の列でタブの幅が変わる先頭の空白を持つ HTML block、改行を含む code span、末尾が改行でない code block の内容、段落の末尾の line break、連続する soft break、レベル 3 以上で改行を含む見出し、tight なリストの項目の中で隣接する段落など）を含む, the Markdown Renderer shall エラーを返さず、設計文書に列挙した規則で近似した出力を行う
 
 ### Requirement 10: レンダラフックの登録
 **Objective:** As a 拡張の作者, I want ノード種別ごとの Markdown 出力を登録したい, so that 拡張ノード種別の出力を追加し、標準ノード種別の出力を差し替えられる
