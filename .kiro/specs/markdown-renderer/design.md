@@ -405,8 +405,8 @@ struct amark_markdown_context
     size_t emphasis_plan_limit; /* 計画中に入った強調の計画の終わり（計画の外では SIZE_MAX） */
 };
 ```
-- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_escape_text_edges`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_plan_open` / `amark_md_plan_close`（計画を書き出すだけ）、`amark_md_emphasis_prepare(ctx)`（現在のフレームがスコープ）、`amark_md_emphasis_bind`、`amark_md_literal_as_text`、`amark_md_neighbor`、`amark_md_softbreak_entity`、`amark_md_line_break_form`、`amark_md_transparent_inline`。模擬は static）、Inline（`amark_md_text_flags`）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
-- 依存の向き: Writer は他の Markdown ファイルに依存しない。Escape は Writer、Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Context は Block・Inline・Writer、Renderer は全部を使う（実装順もこの順）
+- 内部関数（定義するファイル）: Writer（`amark_md_writer_*`: init / deinit / content / marker / raw / newline / ensure / flush_end / push_prefix / pop_prefix / restore_prefix / entity / replace_last_text_char）、Escape（`amark_md_escape_text`、`_url`、`_title`、`_info`、`amark_md_escape_text_edges`、`amark_md_code_ticks`、`amark_md_fence_len`、`amark_md_autolink_form`）、Emphasis（`amark_md_classify`、`amark_md_plan_open` / `amark_md_plan_close`（計画を書き出すだけ）、`amark_md_emphasis_prepare(ctx)`（現在のフレームがスコープ）、`amark_md_emphasis_bind`、`amark_md_literal_as_text`、`amark_md_neighbor`、`amark_md_softbreak_entity`、`amark_md_line_break_form`、`amark_md_transparent_inline`。模擬は static）、Inline（`amark_md_text_flags`）、Block（`amark_md_html_block_type`、`amark_md_softbreak_ends_tag_line`、`amark_md_html_inline_after_open_paragraph`: Inline が使う。`amark_md_html_block_unclosed` などの判定は static）、Block / Inline（`amark_md_block_render`、`amark_md_inline_render`）、Renderer（`amark_md_standard_render`: 現在の (node, event) の組み込み出力）
+- 依存の向き: Writer は他の Markdown ファイルに依存しない。Escape は Writer、Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Inline は Block の HTML block の判定（開始条件と段落を開いたまま始まるブロックの判定）、Context は Block・Inline・Writer、Renderer は全部を使う（実装順もこの順）。例外として、Escape は Emphasis の分類（`amark_md_classify`）、Emphasis は Inline の text の先読み（`amark_md_text_flags`）、Context は Renderer の組み込み出力（`amark_md_standard_render`）を参照する（いずれも内部関数で循環は宣言だけ）
 
 ### 行の管理
 
@@ -557,6 +557,8 @@ struct amark_markdown_context
 
 **末尾の段落と末尾の HTML block**（9.1）: 前の兄弟から、list・item・block quote の最後の子を順に下った先のブロックを「前の兄弟の末尾」という（下った先が葉になるまで。子のない item・list・block quote ならそれ自身）。前の兄弟の最後の行はこの末尾のブロックの行であり、改行だけで続けた次の行は、末尾が paragraph なら遅延継続行として段落に取り込まれうる。以下の規則で「前の兄弟が paragraph」と書く判定は、前の兄弟の末尾が paragraph であることをいう（前の兄弟自身が paragraph の場合を含む）。ただし区切り線の文字の判定は、遅延継続行が Setext の下線にならないため、前の兄弟自身だけを見る
 
+**引用の中の末尾の段落を閉じる**（9.1）: 改行だけの区切りで、前の兄弟の末尾の paragraph が block quote の中にあり（末尾をたどる途中に block quote がある）、ノードが段落を中断できないブロック（paragraph、型 7 の HTML block、開始番号が 1 でない番号付きリスト、最初の項目が空のリスト、Setext で書く heading）なら、その末尾の paragraph を含む最も内側の block quote の最後に、プレフィックスだけの空の引用行（`>`）を書いてから区切る。空の引用行は段落を閉じ、リストを loose にしない。書かないと次の行が遅延継続行として引用の中の段落に取り込まれる
+
 **区切りの例外**（9.1）: 上の区切りに次の 2 つの例外を設ける。どちらも元の木で前の兄弟との間に空行がなかったことが、パーサの生成した木の形から決まる場合である
 - **閉じていない HTML block で終わるリスト・項目の後**: 前の兄弟が list または item で、list・item の最後の子を順に下った先（block quote は通らない）が、終了条件を内容に含まない型 1〜5 の HTML block（下記）であれば `ensure(1)`。空行を書くと、その空行が項目の継続として HTML block の内容に取り込まれるため
 - **段落を開いたまま始まる HTML タグ**: 前の兄弟の末尾が paragraph で、ノードが list・item・block quote で、そこから list・item・block quote の最初の子を順に下った先が paragraph または Setext で書く heading で、(a) その最初の行（最初の soft break より前の子。段落の終わりまで soft break がなければすべての子）がフックのない HTML inline 1 つと空の text だけで、HTML block の開始条件 7 を満たす（空白だけの text は行末で `&#32;` に書かれるため含めない。最初の行が line break で終わる場合は含めない。HTML inline だけの行の後の line break はバックスラッシュ形式で書かれ、その行はタグだけにならない）、または (b) その最初の子がフックのない HTML inline で開始条件 1〜6 を満たしうる（MarkdownInline の「段落を開いたまま始まるブロックの最初の行」で字下げする）なら `ensure(1)`。item は loose なリストの項目の場合（tight なら元から改行だけ）。CommonMark の参照実装では、前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になり、空行で区切ると HTML block になるため。ただし前の兄弟自身が paragraph で、ノードが段落を中断できない list（開始番号が 1 でない番号付きリスト）の場合は除く（改行だけでは段落の遅延継続になる。パーサの生成した木には現れない）。前の兄弟とノードがどちらも block quote の場合は除く（改行だけでは 1 つの引用につながる。パーサの生成した木には現れない）
@@ -581,12 +583,14 @@ struct amark_markdown_context
 - **リストの記号**（3.1、3.2、3.6、3.7）: 箇条書き: 直前の兄弟が箇条書きのリストでその記号が x なら、`[設定の記号, '-', '*', '+']` から x と異なる最初のもの、そうでなければ設定の記号。番号付き: 直前の兄弟が番号付きのリストでその区切り文字が x なら x でない方、そうでなければ設定の区切り文字。直前の兄弟の記号は親フレームの `last_child` / `last_child_mark` から得る。親フレームがない（起点）か記録がない場合は、直前の兄弟の連なり（同種のリストが続く範囲）の先頭まで木をさかのぼり、先頭から同じ規則で順に決める（起点ごとに 1 回）
 - **項目の印**（3.1〜3.3）: 箇条書きは `記号 + ' '`、番号付きは `番号 + 区切り文字 + ' '`。番号は最初の項目が開始番号、以後は 1 ずつ増やし、999999999 を超えるなら開始番号（3.2）。番号はリストのフレームの `next_number` で数える。リストのフレームが組み込みで初期化されていない（リストをフックが出力した、または項目が起点）場合は、前の兄弟の数を数えて求める。印は `marker` で書き、継続行のプレフィックスは印と同じ幅の空白。子のない項目は印だけ（末尾の空白は行末処理で除かれる、3.3）
 - **最初の子を印と同じ行に置く**（3.8）: 最初の子は区切りを行わないため、印の直後（`MARKERS`）から書かれる。リスト・ブロック引用・見出し・コードブロック・HTML block・区切り線も同じ
+- **参照されない定義で始める段落**（9.1）: paragraph（または Setext で書く heading）の最初の行が、行頭に書くと HTML block を始める形（区切りの例外 (a) の型 7 のタグだけの最初の行、または (b) の開始条件 1〜6 を満たしうる最初の子の HTML inline）で、前の段落を開いたまま書く規則（区切りの例外、MarkdownInline の「段落を開いたまま始まるブロックの最初の行」）が当てはまらない場合は、その段落の最初の行の前に、参照されないリンク参照定義の行 `[x]: #` を書いて改行し、(b) なら最初の行を空白 4 つで字下げする。定義は段落の行として読まれてから取り除かれるため、型 7 のタグは段落を中断できず、字下げした型 1〜6 の行も段落の継続になる。レンダラは参照形式のリンクを書かず text の `[` を常にエスケープするため、この定義はどこからも参照されない（パーサの生成した木では、参照定義の後の段落として現れる）
 - **ブロック引用**（2.14）: 印 `> `、継続行は `> `、空行は行末処理で `>` になる
 - **コードブロック**（2.10〜2.12）: 内容の空行はプレフィックスだけの行になり、行末処理で末尾の空白が除かれる（内容の空白は `marker_tail` の後ろなので残る、2.15）
 - **HTML block**（2.13）: 内容の各行にプレフィックスが付く。変換しない（5.11）。HTML block の型は最初の行の開始条件（CommonMark 0.31.2 の 1〜7。行頭の空白 3 つまでを除いて判定）で決め、型 1〜5 で内容のどの行も終了条件を含まないものを「閉じていない HTML block」という（文書またはコンテナの終わりまで続いた block）
   - **内容の末尾の空行**: 閉じていない HTML block の内容の末尾の空行（内容の末尾の `\n` の連なりのうち最後の 1 つを除いたもの）は、プレフィックスだけの行として書く。文書の末尾でも行末処理で除かない（除くと再パースで内容の空行が失われる）
   - **先頭に空白を持つ内容**: 内容の最初の行が空白で始まる HTML block を項目の印の直後（その項目の最初の子、またはそれを最初の子とするブロックの最初の子）に書く場合は、印の後で改行し、内容を継続行のプレフィックスの後に書く（印の直後の 1〜4 個の空白は印の幅に数えられ、内容の先頭の空白が失われるため）。空行で始まる項目の継続行の字下げは印の幅に 1 を足した値で決まる
-  - **リストの直後の先頭に空白を持つ内容**: 前の兄弟が list で、内容の最初の行の先頭の空白の数 k（1〜3）が、そのリストの最後の項目の印の幅 W 以上なら、最後の項目の印の後の空白を増やして W を k + 1 にする（印の後の空白は 1〜4 個。最後の項目の最初の行が空でない場合に限る。継続行のプレフィックスも同じ幅にする）。空行の後で W 以上字下げした行は項目の継続になるため
+  - **段落を開いたまま始まるブロックの最初の型 7 の HTML block**（9.1）: 前の兄弟の末尾が paragraph で改行だけで区切る list・item・block quote について、そこから list・item・block quote の最初の子を順に下った先がフックのない型 7 の HTML block で、それを最も内側の印と同じ行に書く場合は、その印の後で改行し、継続行（block quote ではプレフィックス `> ` の行）に書く。参照実装では前の段落を開いたまま始まった項目・引用の最初の行の型 7 のタグは段落になるため（空行で始まる項目・引用の後の行なら HTML block になる）
+  - **リストの直後の先頭に空白を持つ内容**: 前の兄弟が list で、内容の最初の行の先頭の空白の数 k（1〜3）が、そのリストの最後の項目の印の幅 W 以上なら、最後の項目の印の後の空白を増やして W を k + 1 にする（印の後の空白は 1〜4 個。最後の項目の最初の行が空でない場合。継続行のプレフィックスも同じ幅にする）。最後の項目の最初の行が空（子がない、または印の後で改行する）なら、そのリストのすべての項目の印の前に空白 n 個（n = k + 1 − W、0〜3）を書いて内容の列を n だけ右に移す（項目の印は 3 つまで字下げできる。最後の項目だけを字下げすると前の項目の継続になるため、リスト全体を同じだけ字下げする。継続行のプレフィックスも同じ幅にする）。n が 3 を超える場合はない（k ≤ 3、W ≥ 2）。空行の後で、または空の最初の行の後で W 以上字下げした行は項目の継続になるため
 - 部分木の起点（1.2）: tight の判定、リストの記号・番号、見出しの直前の兄弟の判定は木の親・兄弟から行うため、木の中と同じ出力になる。ただし起点より前の兄弟との区切りは出さない
 
 #### MarkdownInline
@@ -605,11 +609,11 @@ struct amark_markdown_context
 | line break | バックスラッシュ形式 `\` + 行末処理、空白形式 `  ` + 行末処理（4.3、4.4） | — |
 | code | バッククォート n 個、詰め物、内容、詰め物、n 個（4.5、4.6） | — |
 | emphasis / strong | 開きの計画（4.7） | 閉じの計画 |
-| link | オートリンクの形なら `<…>` を書き子の省略を要求。そうでなければ `[`（4.8、4.10） | `](`、リンク先、title が空でなければ空白と title、`)` |
+| link | オートリンクの形なら `<…>` を書き子の省略を要求。そうでなければ `[`（4.8、4.10）。祖先に link があり、オートリンクの構文を満たす（子・title の条件を含む）link は、オートリンクの使用が無効でもオートリンクの形で書く（7.2 の「他の要件が別の記法を求める場合」。`[…](…)` で書くとリンクの中のリンクになり外側が壊れる） | `](`、リンク先、title が空でなければ空白と title、`)` |
 | image | `![` | link と同じ（4.9） |
 | HTML inline | 内容を生で書く（4.11） | — |
 
-- **型 7 のタグだけの最初の行**（9.1、9.3）: ブロックの「区切りの例外」で改行だけの区切りを選んだ list / block quote の最初の段落について、その最初の行を終える soft break は `wrap_enabled` でも折り返し候補の空白にせず行末処理で書く（空白にすると 2 回目の描画で最初の行がタグだけでなくなり、区切りが変わる）
+- **型 7 のタグだけの最初の行**（9.1、9.3）: 最初の行が型 7 のタグだけ（区切りの例外 (a) の判定）の paragraph について、その最初の行を終える soft break は `wrap_enabled` でも折り返し候補の空白にせず行末処理で書く（空白にすると 2 回目の描画で最初の行がタグだけでなくなり、区切りが変わる）
 - **行頭の HTML inline**（9.1）: 行末処理で書いた soft break・line break の直後（次の行の最初の出力）がフックのない HTML inline で、その内容が HTML block の開始条件 1〜6 を満たしうる（開始条件の名前の直後で内容が終わる場合も満たすとみなす）なら、その行のプレフィックスの後に空白 4 つを書いてから HTML inline を書く。段落の継続行の字下げは再パースで除かれ、4 つ以上の字下げは HTML block を始めない（型 1〜6 は段落を中断するため、字下げしないと段落が分かれる）。段落と Setext 見出しの内容に適用する
   - **改行を含む HTML inline**: フックのない HTML inline の内容の中の改行の後の行も、プレフィックスの後に空白 4 つを書いてから続きを書く（内容の改行の後が `>`・`-`・`#`・`<div` などで始まると、再パースでその行がブロックを始めて HTML inline が壊れる。段落の継続行の先頭の空白は再パースで除かれ、パーサの生成した木の HTML inline の内容は改行の直後に空白を持たないため、内容は変わらない）
   - **段落を開いたまま始まるブロックの最初の行**: ブロックの「区切りの例外」と同じく、前の兄弟の末尾が paragraph で改行だけで区切った list / block quote（tight な文脈の改行だけの区切りを含む）について、そこから list・item・block quote の最初の子を順に下った先の paragraph（または Setext で書く heading）の最初の子がフックのない HTML inline で、その内容が HTML block の開始条件 1〜6 を満たしうるなら、その HTML inline の前に空白 4 つを書く（項目では印の後の空白が 5 つになり、項目の内容の位置は印の幅に 1 を足した位置のまま。参照実装では前の段落が開いている間は字下げしたコードブロックが始まらないため段落になり、字下げしないと HTML block になる）。前の兄弟の末尾が paragraph でない場合は字下げしない（字下げはコードブロックになる。パーサの生成した木には現れない）
@@ -634,7 +638,7 @@ struct amark_markdown_context
 | 空の paragraph、項目のない list | 区切りだけ | 消える |
 | text の NUL | `&#0;` | U+FFFD |
 | 項目の中のコードブロックの空白だけの行 | そのまま | 空行になる |
-| link の中の link | そのまま書く | 外側がリンクでなくなる |
+| link の中の link（オートリンクの形で書けないもの。手組みの木だけに現れる） | そのまま書く | 外側がリンクでなくなる |
 | 区切りの計画が模擬で木と一致しない emphasis / strong（6.7） | 生 HTML `<em>`…`</em>` / `<strong>`…`</strong>`。画像の説明の中では内容だけ | HTML は同一。再パースした木では強調のノードでなく HTML inline と text になる |
 | 内容の最初の行の先頭の空白にタブを含む HTML block で、出力の列ではタブの幅が変わり字下げが 4 以上になるもの | そのまま | 字下げしたコードブロックになる（コンテナの印の列で決まるタブの幅を再現しない） |
 | 終了条件のない HTML block の内容（閉じていない HTML block の後に兄弟がある木） | そのまま | 後続のブロックを取り込む |
