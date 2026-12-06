@@ -424,3 +424,14 @@ target_compile_definitions(amark_gfm_spec_test PRIVATE AMARK_GFM_SPEC_PATH="${am
 naos_add_executable(amark_gfm_roundtrip_test SOURCES gfm_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_gfm_roundtrip_test)
 target_compile_definitions(amark_gfm_roundtrip_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 病的入力のテスト（要件 12.1〜12.5）。取り消し線・表・拡張オートリンク・タスクリスト項目・tagfilter の病的入力の
+# 類型と、CommonMark の病的入力の代表の類型を全規則の GFM 方言の簡易変換にかけ、CommonMark の病的入力テストと同じ
+# CPU 時間（1 類型 5 秒以内）と計測アロケータの bytes_peak（入力長の定数倍）の上限、規定の HTML、列の多いヘッダと
+# 短い行の組み合わせで表が補完の予算で終わり出力が入力長の定数倍に収まることを確かめる。実行ファイル全体の上限として
+# CTest の TIMEOUT 300 秒を設ける
+naos_add_executable(amark_gfm_pathological_test
+    SOURCES gfm_pathological_test.c
+    LIBRARIES Amark::amark amark_test_support
+    PROPERTIES TIMEOUT 300)
+amark_target_warnings(amark_gfm_pathological_test)
