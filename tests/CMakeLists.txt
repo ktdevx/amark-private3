@@ -341,11 +341,12 @@ naos_add_executable(amark_syntax_table_test
 target_include_directories(amark_syntax_table_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_table_test)
 
-# gfm: 規則の層の共有部品 AutolinkScan（src/syntax/syntax_extended_autolink_scan.c）の単体テスト。共有部品と、
-# その依存の共有の文字分類（src/base/unicode_class.c と生成物の表）は非公開で export しないため、テスト実行ファイルへ
-# 直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。静的リンクでは、直接
-# コンパイルした定義でライブラリの参照が解決され、アーカイブの同じソースのオブジェクトは取り込まれないため二重定義に
-# ならない
+# gfm: 拡張オートリンクの規則のテスト。規則の層の共有部品 AutolinkScan（src/syntax/syntax_extended_autolink_scan.c）の
+# 単体テストと、拡張オートリンクの規則の生成関数と、拡張オートリンクだけを足した CommonMark 方言での URL のインライン
+# 構文のテスト。共有部品と、その依存の共有の文字分類（src/base/unicode_class.c と生成物の表）は非公開で export しない
+# ため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。
+# 静的リンクでは、直接コンパイルした定義でライブラリの syntax_extended_autolink.c などの参照が解決され、アーカイブの
+# 同じソースのオブジェクトは取り込まれないため二重定義にならない
 naos_add_executable(amark_syntax_extended_autolink_test
     SOURCES syntax_extended_autolink_test.c
         ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c

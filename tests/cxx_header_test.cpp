@@ -404,6 +404,17 @@ NAOS_TEST(calls_public_api)
             amark_extension_destroy(strike_ext);
         }
 
+        /* 拡張オートリンクの規則: 生成関数（ノード種別を持たない） */
+        {
+            amark_extension_t *autolink_ext = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_extended_autolink_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_extended_autolink_create(&autolink_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(autolink_ext));
+
+            amark_extension_destroy(autolink_ext);
+        }
+
         /* タスクリスト項目の規則: 生成関数と、マーカー・項目の状態のアクセサ */
         {
             amark_extension_t *task_ext = nullptr;

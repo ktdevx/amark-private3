@@ -20,21 +20,40 @@
  *   入力長に比例する時間で終わること
  * - 走査が確保しないことと、長い入力（多数の `)`、多数の `(`、長いドメイン、多数の `@` など）を内容の長さに比例する
  *   時間で処理できること
+ *
+ * 2 つ目のスイート syntax_extended_autolink_rule は、拡張オートリンクの規則（src/syntax/syntax_extended_autolink.c）
+ * を公開 API だけで確かめる（要件 1.1〜1.4、6.1、6.2、6.11、6.13、10.9、12.1）:
+ * - 生成関数: 拡張名、ノード種別を持たないこと、NULL の出力先と確保の失敗で不正な引数・確保の失敗のエラーになり
+ *   出力先が変わらないこと、方言に追加・取り外しできること
+ * - URL のインライン構文: 拡張オートリンクだけを足した CommonMark 方言で解析した木で、GFM 仕様の autolink の例の
+ *   うち URL の 8 例、直前の文字の条件（内容の先頭、空白、`*`、`_`、`~`、`(` の後だけ）、`www\.a.b` と
+ *   `&#119;ww.a.b` がテキストのままであること、強調の中の URL（`_www.a.b_` は仕様の解釈の記録のとおり強調だけ）、
+ *   コードスパン・`<` `>` のオートリンク・生 HTML の中と、開いたブラケットがある間（閉じられずに残ったものを含む）に
+ *   作らないこと。どの入力も 1 バイトずつ供給して同じ木になり、
+ *   規則を足さない CommonMark 方言では拡張オートリンクを作らないこと
+ * - 開始位置ごとに URL を試す入力（`www._` の繰り返しなど）を、実際の解析で入力長に比例する時間で処理できること
  */
 #include "syntax/syntax_internal.h"
 
+#include <amark/cmark.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
+#include <amark/extension.h>
 #include <amark/memory.h>
+#include <amark/node.h>
+#include <amark/parser.h>
 #include <amark/slice.h>
+#include <amark/syntax.h>
 
 #include <naos/naos.h>
 
 #include "support/test_allocator.h"
+#include "support/test_tree_dump.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
 /* 走査の結果の表現の大きさ */
 #define TEST_DUMP_SIZE 256u
@@ -725,6 +744,402 @@ NAOS_TEST(long_email_inputs)
     NAOS_CHECK_UINT_EQ(allocations, test_allocator_stats().allocations);
 }
 
+/* ---- 規則（syntax_extended_autolink.c）: 生成関数 ---- */
+
+/* 文字列リテラルの slice */
+#define SLICE(s) amark_slice_make((s), sizeof(s) - 1)
+
+NAOS_TEST(create_rejects_null_and_reports_no_memory)
+{
+    amark_extension_t *ext = (amark_extension_t *)&ext;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_extended_autolink_create(NULL));
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_syntax_extended_autolink_create(&ext));
+    test_allocator_never_fail();
+    NAOS_CHECK_TRUE(ext == (amark_extension_t *)&ext);
+}
+
+/* 拡張名を持ち、新しいノード種別を登録しない。方言に追加して拡張名で外せる */
+NAOS_TEST(create_defines_no_node_kind)
+{
+    amark_extension_t *ext = NULL;
+    amark_dialect_t *dialect = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_extended_autolink_create(&ext));
+    NAOS_CHECK_TRUE(amark_slice_equal(SLICE(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME), amark_extension_get_name(ext)));
+    NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(ext));
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    NAOS_CHECK_TRUE(amark_dialect_find_extension(dialect, SLICE(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME)) == ext);
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_dialect_remove_extension(dialect, SLICE(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME)));
+    NAOS_CHECK_NULL(amark_dialect_find_extension(dialect, SLICE(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME)));
+
+    amark_dialect_destroy(dialect);
+}
+
+/* ---- 規則: URL のインライン構文 ---- */
+
+/* CommonMark 方言を作り、with_rule なら拡張オートリンクの規則を足す */
+static amark_dialect_t *test_dialect(bool with_rule)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_extension_t *ext = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    if (with_rule)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_extended_autolink_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+
+    return dialect;
+}
+
+/* dialect で input の先頭 len バイトを解析した文書。bytewise なら 1 バイトずつ供給する */
+static amark_node_t *test_parse(amark_dialect_t *dialect, const char *input, size_t len, bool bytewise)
+{
+    amark_parser_t *parser = NULL;
+    amark_node_t *doc = NULL;
+    size_t i;
+
+    if (!bytewise)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, input, len, NULL, &doc));
+        return doc;
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    for (i = 0; i < len; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, input + i, 1));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_finish(parser, &doc));
+    amark_parser_destroy(parser);
+
+    return doc;
+}
+
+/* dialect で input を解析したダンプ。test_tree_dump_free で解放する */
+static char *test_dump(amark_dialect_t *dialect, const char *input, bool bytewise)
+{
+    amark_node_t *doc = test_parse(dialect, input, strlen(input), bytewise);
+    char *dump = test_tree_dump_create(doc);
+
+    NAOS_REQUIRE_NOT_NULL(dump);
+    amark_node_destroy(doc);
+
+    return dump;
+}
+
+/*
+ * input を拡張オートリンクを足した CommonMark 方言で解析したダンプが、一括でも 1 バイトずつの供給でも expected と
+ * 一致する。規則を足さない方言（CommonMark 方言）のダンプは without（NULL なら expected）と一致する
+ */
+static void test_expect(const char *input, const char *expected, const char *without)
+{
+    amark_dialect_t *with_rule = test_dialect(true);
+    amark_dialect_t *without_rule = test_dialect(false);
+    char *dump;
+
+    dump = test_dump(with_rule, input, false);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    test_tree_dump_free(dump);
+
+    dump = test_dump(with_rule, input, true);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    test_tree_dump_free(dump);
+
+    dump = test_dump(without_rule, input, false);
+    NAOS_CHECK_STR_EQ((without != NULL) ? without : expected, dump);
+    test_tree_dump_free(dump);
+
+    amark_dialect_destroy(without_rule);
+    amark_dialect_destroy(with_rule);
+}
+
+/* GFM 仕様の autolink の例のうち URL の 8 例（spec-0.29.0.gfm.14.txt の 6.9 Autolinks (extension)） */
+NAOS_TEST(rule_spec_url_examples)
+{
+    test_expect("www.commonmark.org\n",
+                "(document (paragraph (link url=\"http://www.commonmark.org\" (text \"www.commonmark.org\"))))",
+                "(document (paragraph (text \"www.commonmark.org\")))");
+
+    test_expect("Visit www.commonmark.org/help for more information.\n",
+                "(document (paragraph (text \"Visit \") (link url=\"http://www.commonmark.org/help\" "
+                "(text \"www.commonmark.org/help\")) (text \" for more information.\")))",
+                "(document (paragraph (text \"Visit www.commonmark.org/help for more information.\")))");
+
+    test_expect("Visit www.commonmark.org.\n\nVisit www.commonmark.org/a.b.\n",
+                "(document (paragraph (text \"Visit \") (link url=\"http://www.commonmark.org\" "
+                "(text \"www.commonmark.org\")) (text \".\")) (paragraph (text \"Visit \") "
+                "(link url=\"http://www.commonmark.org/a.b\" (text \"www.commonmark.org/a.b\")) (text \".\")))",
+                "(document (paragraph (text \"Visit www.commonmark.org.\")) "
+                "(paragraph (text \"Visit www.commonmark.org/a.b.\")))");
+
+    test_expect("www.google.com/search?q=Markup+(business)\n\n"
+                "www.google.com/search?q=Markup+(business)))\n\n"
+                "(www.google.com/search?q=Markup+(business))\n\n"
+                "(www.google.com/search?q=Markup+(business)\n",
+                "(document "
+                "(paragraph (link url=\"http://www.google.com/search?q=Markup+(business)\" "
+                "(text \"www.google.com/search?q=Markup+(business)\"))) "
+                "(paragraph (link url=\"http://www.google.com/search?q=Markup+(business)\" "
+                "(text \"www.google.com/search?q=Markup+(business)\")) (text \"))\")) "
+                "(paragraph (text \"(\") (link url=\"http://www.google.com/search?q=Markup+(business)\" "
+                "(text \"www.google.com/search?q=Markup+(business)\")) (text \")\")) "
+                "(paragraph (text \"(\") (link url=\"http://www.google.com/search?q=Markup+(business)\" "
+                "(text \"www.google.com/search?q=Markup+(business)\"))))",
+                "(document (paragraph (text \"www.google.com/search?q=Markup+(business)\")) "
+                "(paragraph (text \"www.google.com/search?q=Markup+(business)))\")) "
+                "(paragraph (text \"(www.google.com/search?q=Markup+(business))\")) "
+                "(paragraph (text \"(www.google.com/search?q=Markup+(business)\")))");
+
+    test_expect("www.google.com/search?q=(business))+ok\n",
+                "(document (paragraph (link url=\"http://www.google.com/search?q=(business))+ok\" "
+                "(text \"www.google.com/search?q=(business))+ok\"))))",
+                "(document (paragraph (text \"www.google.com/search?q=(business))+ok\")))");
+
+    test_expect("www.google.com/search?q=commonmark&hl=en\n\nwww.google.com/search?q=commonmark&hl;\n",
+                "(document (paragraph (link url=\"http://www.google.com/search?q=commonmark&hl=en\" "
+                "(text \"www.google.com/search?q=commonmark&hl=en\"))) "
+                "(paragraph (link url=\"http://www.google.com/search?q=commonmark\" "
+                "(text \"www.google.com/search?q=commonmark\")) (text \"&hl;\")))",
+                "(document (paragraph (text \"www.google.com/search?q=commonmark&hl=en\")) "
+                "(paragraph (text \"www.google.com/search?q=commonmark&hl;\")))");
+
+    test_expect("www.commonmark.org/he<lp\n",
+                "(document (paragraph (link url=\"http://www.commonmark.org/he\" (text \"www.commonmark.org/he\")) "
+                "(text \"<lp\")))",
+                "(document (paragraph (text \"www.commonmark.org/he<lp\")))");
+
+    test_expect("http://commonmark.org\n\n(Visit https://encrypted.google.com/search?q=Markup+(business))\n\n"
+                "Anonymous FTP is available at ftp://foo.bar.baz.\n",
+                "(document (paragraph (link url=\"http://commonmark.org\" (text \"http://commonmark.org\"))) "
+                "(paragraph (text \"(Visit \") (link url=\"https://encrypted.google.com/search?q=Markup+(business)\" "
+                "(text \"https://encrypted.google.com/search?q=Markup+(business)\")) (text \")\")) "
+                "(paragraph (text \"Anonymous FTP is available at \") (link url=\"ftp://foo.bar.baz\" "
+                "(text \"ftp://foo.bar.baz\")) (text \".\")))",
+                "(document (paragraph (text \"http://commonmark.org\")) "
+                "(paragraph (text \"(Visit https://encrypted.google.com/search?q=Markup+(business))\")) "
+                "(paragraph (text \"Anonymous FTP is available at ftp://foo.bar.baz.\")))");
+}
+
+/* 直前の文字の条件: 内容の先頭、空白、`*`、`_`、`~`、`(` の後だけで始められる（要件 6.1、6.11） */
+NAOS_TEST(rule_preceding_character_condition)
+{
+    test_expect("a\nwww.a.b\n",
+                "(document (paragraph (text \"a\") (soft_break) (link url=\"http://www.a.b\" (text \"www.a.b\"))))",
+                "(document (paragraph (text \"a\") (soft_break) (text \"www.a.b\")))");
+    test_expect("a www.a.b\n", "(document (paragraph (text \"a \") (link url=\"http://www.a.b\" (text \"www.a.b\"))))",
+                "(document (paragraph (text \"a www.a.b\")))");
+    test_expect("a\twww.a.b\n",
+                "(document (paragraph (text \"a\\t\") (link url=\"http://www.a.b\" (text \"www.a.b\"))))",
+                "(document (paragraph (text \"a\\twww.a.b\")))");
+    test_expect("~www.a.b~\n",
+                "(document (paragraph (text \"~\") (link url=\"http://www.a.b\" (text \"www.a.b\")) (text \"~\")))",
+                "(document (paragraph (text \"~www.a.b~\")))");
+    test_expect("(http://a.b)\n",
+                "(document (paragraph (text \"(\") (link url=\"http://a.b\" (text \"http://a.b\")) (text \")\")))",
+                "(document (paragraph (text \"(http://a.b)\")))");
+    test_expect("a_ftp://a.b\n", "(document (paragraph (text \"a_\") (link url=\"ftp://a.b\" (text \"ftp://a.b\"))))",
+                "(document (paragraph (text \"a_ftp://a.b\")))");
+    test_expect("a*HTTPS://a.b\n",
+                "(document (paragraph (text \"a*\") (link url=\"HTTPS://a.b\" (text \"HTTPS://a.b\"))))",
+                "(document (paragraph (text \"a*HTTPS://a.b\")))");
+
+    /* それ以外の文字の後では始めない */
+    test_expect("awww.a.b\n", "(document (paragraph (text \"awww.a.b\")))", NULL);
+    test_expect("xhttp://a.b\n", "(document (paragraph (text \"xhttp://a.b\")))", NULL);
+    test_expect(".www.a.b \"www.a.b -www.a.b [www.a.b /http://a.b\n",
+                "(document (paragraph (text \".www.a.b \\\"www.a.b -www.a.b [www.a.b /http://a.b\")))", NULL);
+    test_expect("1www.a.b ,www.a.b )www.a.b\n", "(document (paragraph (text \"1www.a.b ,www.a.b )www.a.b\")))", NULL);
+
+    /* 接頭辞の条件（`www.` は小文字だけ、ドメインに `.` が要る） */
+    test_expect("WWW.a.b www.a http://a\n",
+                "(document (paragraph (text \"WWW.a.b \") (link url=\"http://www.a\" (text \"www.a\")) "
+                "(text \" http://a\")))",
+                "(document (paragraph (text \"WWW.a.b www.a http://a\")))");
+}
+
+/* エスケープと文字参照で作った文字列は拡張オートリンクにならない */
+NAOS_TEST(rule_escapes_and_entities_stay_text)
+{
+    test_expect("www\\.a.b\n", "(document (paragraph (text \"www.a.b\")))", NULL);
+    test_expect("&#119;ww.a.b\n", "(document (paragraph (text \"www.a.b\")))", NULL);
+    test_expect("\\www.a.b\n", "(document (paragraph (text \"\\\\www.a.b\")))", NULL);
+}
+
+/* 強調の中の URL。`_www.a.b_` はドメインの直後の `_` が最後の区間に入るので強調だけ（仕様の解釈の記録） */
+NAOS_TEST(rule_urls_inside_emphasis)
+{
+    test_expect("*www.a.b*\n", "(document (paragraph (emphasis (link url=\"http://www.a.b\" (text \"www.a.b\")))))",
+                "(document (paragraph (emphasis (text \"www.a.b\"))))");
+    test_expect("**http://a.b/c**\n",
+                "(document (paragraph (strong (link url=\"http://a.b/c\" (text \"http://a.b/c\")))))",
+                "(document (paragraph (strong (text \"http://a.b/c\"))))");
+    test_expect("a *b www.a.b/c* d\n",
+                "(document (paragraph (text \"a \") (emphasis (text \"b \") (link url=\"http://www.a.b/c\" "
+                "(text \"www.a.b/c\"))) (text \" d\")))",
+                "(document (paragraph (text \"a \") (emphasis (text \"b www.a.b/c\")) (text \" d\")))");
+    test_expect("_www.a.b_\n", "(document (paragraph (emphasis (text \"www.a.b\"))))", NULL);
+    test_expect("_www.a.b/c_\n",
+                "(document (paragraph (emphasis (link url=\"http://www.a.b/c\" (text \"www.a.b/c\")))))",
+                "(document (paragraph (emphasis (text \"www.a.b/c\"))))");
+}
+
+/* コードスパン、`<` `>` のオートリンク、生 HTML の中では作らない */
+NAOS_TEST(rule_not_inside_code_spans_autolinks_or_raw_html)
+{
+    test_expect("`www.a.b`\n", "(document (paragraph (code \"www.a.b\")))", NULL);
+    test_expect("` http://a.b `\n", "(document (paragraph (code \"http://a.b\")))", NULL);
+    test_expect("<http://a.b>\n", "(document (paragraph (link url=\"http://a.b\" (text \"http://a.b\"))))", NULL);
+    test_expect("<www.a.b>\n", "(document (paragraph (text \"<www.a.b>\")))", NULL);
+    test_expect("<a href=\"http://a.b\">x</a>\n",
+                "(document (paragraph (html_inline \"<a href=\\\"http://a.b\\\">\") (text \"x\") "
+                "(html_inline \"</a>\")))",
+                NULL);
+    test_expect("a <span title=\" www.a.b\">\n",
+                "(document (paragraph (text \"a \") (html_inline \"<span title=\\\" www.a.b\\\">\")))", NULL);
+}
+
+/*
+ * 開いたブラケット（`[` か `![`。有効・無効を問わず、閉じられずに残ったものを含む）がある間は URL を作らない。
+ * URL が `](宛先)` を飲み込んで外側のリンクや画像を壊さないため（要件 6.12、仕様の解釈の記録: リンクの中。
+ * 期待値は cmark-gfm -e autolink と同じ木）
+ */
+NAOS_TEST(rule_not_inside_brackets)
+{
+    test_expect("[x www.a.b](c)\n", "(document (paragraph (link url=\"c\" (text \"x www.a.b\"))))", NULL);
+    test_expect("[x http://a.b](c)\n", "(document (paragraph (link url=\"c\" (text \"x http://a.b\"))))", NULL);
+    test_expect("![x www.a.b](c)\n", "(document (paragraph (image url=\"c\" (text \"x www.a.b\"))))", NULL);
+    test_expect("[x *www.a.b*](c)\n",
+                "(document (paragraph (link url=\"c\" (text \"x \") (emphasis (text \"www.a.b\")))))", NULL);
+    test_expect("[www.a.b x](c)\n", "(document (paragraph (link url=\"c\" (text \"www.a.b x\"))))", NULL);
+    test_expect("[see https://example.com/x](https://example.com/x)\n",
+                "(document (paragraph (link url=\"https://example.com/x\" (text \"see https://example.com/x\"))))",
+                NULL);
+
+    /* 閉じられずに残った外側の `[` の後も作らない */
+    test_expect("[a [b www.a.b](c)\n", "(document (paragraph (text \"[a \") (link url=\"c\" (text \"b www.a.b\"))))",
+                NULL);
+    test_expect("[a [b](c) www.a.b\n",
+                "(document (paragraph (text \"[a \") (link url=\"c\" (text \"b\")) (text \" www.a.b\")))", NULL);
+
+    /* 一致しない `]` で除かれたブラケットの中は作らず、除かれた後なら作る */
+    test_expect("[x www.a.b]\n", "(document (paragraph (text \"[x www.a.b]\")))", NULL);
+    test_expect("[x www.a.b] [y](z)\n", "(document (paragraph (text \"[x www.a.b] \") (link url=\"z\" (text \"y\"))))",
+                NULL);
+    test_expect("[a] www.a.b\n",
+                "(document (paragraph (text \"[a] \") (link url=\"http://www.a.b\" (text \"www.a.b\"))))",
+                "(document (paragraph (text \"[a] www.a.b\")))");
+}
+
+/* 確保の失敗は AMARK_ERROR_NO_MEMORY になり、漏れない */
+NAOS_TEST(rule_allocation_failure)
+{
+    static const char input[] = "a www.a.b/c *http://d.e* f\n";
+    amark_dialect_t *dialect = test_dialect(true);
+    amark_node_t *doc = NULL;
+    size_t fail_at;
+    bool succeeded = false;
+
+    for (fail_at = 0; !succeeded; fail_at++)
+    {
+        amark_error_t err;
+
+        doc = NULL;
+        test_allocator_fail_after(fail_at);
+        err = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (err == AMARK_OK)
+        {
+            succeeded = true;
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    amark_dialect_destroy(dialect);
+}
+
+/* 実際の解析で長い入力を処理する時間の上限（秒）。線形なら十分に小さい */
+#define TEST_RULE_SECONDS_LIMIT 5.0
+
+/*
+ * test_long_text の先頭 len バイトを拡張オートリンクを足した方言で解析し、文書の直下の段落の子の LINK の数を返す。
+ * 解析の CPU 時間が上限以内であることも確かめる
+ */
+static size_t test_parse_long(size_t len)
+{
+    amark_dialect_t *dialect = test_dialect(true);
+    amark_node_t *doc;
+    amark_node_t *child;
+    size_t links = 0;
+    clock_t begin = clock();
+    double seconds;
+
+    doc = test_parse(dialect, test_long_text, len, false);
+    seconds = (double)(clock() - begin) / (double)CLOCKS_PER_SEC;
+    NAOS_CHECK_TRUE(seconds < TEST_RULE_SECONDS_LIMIT);
+
+    for (child = amark_node_get_first_child(amark_node_get_first_child(doc)); child != NULL;
+         child = amark_node_get_next(child))
+    {
+        if (amark_node_get_type(child) == AMARK_NODE_LINK)
+        {
+            links++;
+        }
+    }
+
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+
+    return links;
+}
+
+/* 開始位置ごとに URL を試す入力を、実際の解析で入力長に比例する時間で処理する（要件 12.1） */
+NAOS_TEST(rule_long_inputs_every_start_position)
+{
+    const size_t n = TEST_LONG_COUNT;
+    size_t len;
+    size_t i;
+
+    /* `www._` の繰り返し: どの `_` の後も始められるが、最初の走査が全体をリンクにする */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "www._");
+    }
+    NAOS_CHECK_UINT_EQ(1u, test_parse_long(len));
+
+    /* リンクにならない開始位置の並び */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, " www. http://a");
+    }
+    NAOS_CHECK_UINT_EQ(0u, test_parse_long(len));
+
+    /* 多数のリンク */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "(www.a.b) ");
+    }
+    NAOS_CHECK_UINT_EQ(n, test_parse_long(len));
+
+    /* 始められない位置の `w` の並び */
+    len = test_put_repeat(0, 'w', n * 4u);
+    NAOS_CHECK_UINT_EQ(0u, test_parse_long(len));
+}
+
 /* clang-format off */
 NAOS_SUITE(syntax_extended_autolink_scan,
     NAOS_SET_SETUP(install_allocator),
@@ -753,7 +1168,23 @@ NAOS_SUITE(syntax_extended_autolink_scan,
     NAOS_ADD_TEST(long_email_inputs)
 )
 
+NAOS_SUITE(syntax_extended_autolink_rule,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(create_rejects_null_and_reports_no_memory),
+    NAOS_ADD_TEST(create_defines_no_node_kind),
+    NAOS_ADD_TEST(rule_spec_url_examples),
+    NAOS_ADD_TEST(rule_preceding_character_condition),
+    NAOS_ADD_TEST(rule_escapes_and_entities_stay_text),
+    NAOS_ADD_TEST(rule_urls_inside_emphasis),
+    NAOS_ADD_TEST(rule_not_inside_code_spans_autolinks_or_raw_html),
+    NAOS_ADD_TEST(rule_not_inside_brackets),
+    NAOS_ADD_TEST(rule_allocation_failure),
+    NAOS_ADD_TEST(rule_long_inputs_every_start_position)
+)
+
 NAOS_MAIN(
-    NAOS_ADD_SUITE(syntax_extended_autolink_scan)
+    NAOS_ADD_SUITE(syntax_extended_autolink_scan),
+    NAOS_ADD_SUITE(syntax_extended_autolink_rule)
 )
 /* clang-format on */

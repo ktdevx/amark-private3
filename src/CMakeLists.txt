@@ -163,6 +163,7 @@ target_sources(amark PRIVATE
     syntax/syntax_table.c
     syntax/syntax_strikethrough.c
     syntax/syntax_task_list_item.c
+    syntax/syntax_extended_autolink.c
 )
 
 # commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）

@@ -263,7 +263,7 @@ sequenceDiagram
 | 5.1〜5.7 | 取り消し線 | StrikethroughRule、CharClass（flanking） | デリミタの処理器 |
 | 6.1〜6.7, 6.11, 6.13 | URL の拡張オートリンク | ExtendedAutolinkRule、AutolinkScan | インライン構文 `extended_autolink` |
 | 6.8, 6.9, 6.10 | メールアドレス | ExtendedAutolinkRule、AutolinkScan | 後処理 `extended_autolink_email` |
-| 6.12 | コード・生 HTML・リンクの中では作らない | ExtendedAutolinkRule | 後処理の走査、入れ子のリンクの解消 |
+| 6.12 | コード・生 HTML・リンクの中では作らない | ExtendedAutolinkRule | 開いたブラケットの間の URL の抑止、後処理での LINK の子孫の飛ばし |
 | 7.1〜7.5 | tagfilter | TagfilterRule、HtmlBinding | 標準種別 HTML_INLINE / HTML_BLOCK のフック |
 | 8.1, 8.2, 8.3 | 表の HTML | HtmlBinding | 表・行・セルのフック |
 | 8.4, 8.5, 8.6 | 取り消し線とチェックボックスの HTML | HtmlBinding | 種別のフック |
@@ -577,9 +577,9 @@ bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lowe
 | Requirements | 6.1〜6.13, 12.1 |
 
 **Responsibilities & Constraints**
-- インライン構文（トリガー `w`、`h`、`H`、`f`、`F`）: `amark_syntax_autolink_can_start` が偽ならすぐに処理しないで返す（定数時間）。真なら `amark_syntax_scan_extended_url` で走査し、成立すれば標準の LINK（宛先は `www.` なら `http://` を前置した文字列、それ以外は元の文字列。子は元の文字列の TEXT）を置いて読み進める
+- インライン構文（トリガー `w`、`h`、`H`、`f`、`F`）: `amark_syntax_autolink_can_start` が偽なら、または開いたブラケット（`[` か `![`。有効・無効を問わず、閉じられずに残ったものを含む）があれば（`amark_inline_context_get_top_bracket` が NULL でない）、すぐに処理しないで返す（定数時間）。URL は空白か `<` まで読むので、ブラケットの中で始めると `](宛先)` まで飲み込んで外側のリンクや画像を壊すため（cmark-gfm と同じ。6.12）。真なら `amark_syntax_scan_extended_url` で走査し、成立すれば標準の LINK（宛先は `www.` なら `http://` を前置した文字列、それ以外は元の文字列。子は元の文字列の TEXT）を置いて読み進める
 - 後処理（`extended_autolink_email`）: 文書を 1 回走査する
-  - LINK に入ったら、その子孫にある LINK（本規則のインライン構文がリンクのテキストの中に作ったもの）を子に置き換えて解消し、隣接するテキストをまとめ直してから、その LINK の子孫を飛ばす（6.12）
+  - LINK に入ったら、その子孫を飛ばす（リンクのテキストの中のメールアドレスをリンクにしない。6.12）。インライン構文はブラケットの中で URL を作らないので、入れ子のリンクは生じない
   - それ以外の TEXT は、`@` を左から順に探して `amark_syntax_scan_extended_email` で走査する（`lower_bound` は直前のリンクの終わり）。1 つ以上成立すれば、元の文字列を 1 回だけ読んで「テキスト、LINK、テキスト…」の新しいノードを元のノードの前に並べ、元のノードを破棄する。空のテキストは作らない
 - コードスパン、生 HTML、`<` `>` のオートリンクの中は、TEXT でないか LINK の中なので対象にならない
 - スキームの大文字小文字は区別しない。`www.` は小文字だけ（cmark-gfm と同じ）
@@ -757,7 +757,7 @@ int test_gfm_markdown_renderer_create(const amark_dialect_t *dialect, const amar
 | 取り消し線の開閉 | `~~` は left-flanking のとき開け、right-flanking のとき閉じられる |
 | URL のスキーム | 大文字小文字を区別しない。`www.` は小文字だけ |
 | `www.` のドメイン | `www.` の `.` を「1 個以上の `.`」に数える（`www.a` はリンク） |
-| リンクの中 | リンクのテキストの中には拡張オートリンクを作らない |
+| リンクの中 | リンクのテキストの中には拡張オートリンクを作らない。開いたブラケットがある間は（閉じられずに残ったブラケットの後ろを含む）URL を作らない（`[x www.a.b](c)` は宛先 `c` のリンク、`[a [b](c) www.a.b` の URL はテキスト）。メールアドレスは後処理で LINK の外のテキストだけを対象にする |
 | 連続する `@` | `a@b.c@d.e` は `b.c@d.e` をリンクにする |
 | URL のドメインの ASCII でない文字 | 「alphanumeric」に定義がないため、Unicode の空白でも句読点でもない ASCII でない文字を区間の文字とする（`www.例え.jp`、`https://bücher.de` はリンク。cmark-gfm は ASCII でない文字の 2 バイト目でドメインの読みを終えるのでその後の `_` を数えないが、本仕様は文字単位で読み、`www.a.é_x` はリンクにならない） |
 | メールアドレスの英数字 | ASCII の英数字だけ（`é@a.b`、`a@b.é` はリンクにならない） |
