@@ -76,7 +76,7 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 
 ## Phase 2: GFM
 
-2026-12-06 の discovery で着手を決めた。同日の 2 回目の discovery で、準拠の基準を cmark-gfm 0.29.0.gfm.14（2026-11-18）の `test/spec.txt` に固定し、その 672 例すべて（cmark-gfm で `disabled` のタスクリストの 2 例を含む）を除外なしでテストで通すことを gfm の完了の条件にした。詳細は `.kiro/specs/gfm/brief.md`。
+2026-12-06 の discovery で着手を決めた。同日の 2 回目の discovery で、準拠の基準を cmark-gfm 0.29.0.gfm.14（2026-11-18）の `test/spec.txt` に固定し、その 672 例すべて（cmark-gfm で `disabled` のタスクリストの 2 例を含む）を除外なしでテストで通すことを gfm の完了の条件にした。仕様の例は例ごとに指定された拡張だけを有効にして書かれているため、適合テストは例ごとに方言を組み立てる（全拡張を有効にすると、種類の付かない例のうち 10 個が仕様上一致しない）。詳細は `.kiro/specs/gfm/brief.md`。
 
 - **Chosen**: GFM 方言 = CommonMark 0.31.2 の既存の規則 + GFM の 5 つの拡張の規則 + 入れ子の strong をまとめる HTML フック。新しい spec は `gfm` の 1 つで、既存モジュールの不足は各 spec の改訂として扱う
 - **Why**: GFM 仕様（gfm.14 の `test/spec.txt`。中身は 0.29-gfm）の例 672 個を今の CommonMark 方言に通したところ、0.29 と 0.31.2 の違いで落ちる例は 0 個だった。拡張以外の不一致 9 個はすべて入れ子の strong の HTML 出力の違いで、フックで対応できる。規則を二重に持たずに全例を通せる見込みである
@@ -86,12 +86,12 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 
 ### Existing Spec Updates
 
-gfm の設計で要否と形を確定し、確定したものから該当 spec を改訂する。
+gfm の設計（2026-12-06）で要否と形を確定した。詳細は `.kiro/specs/gfm/design.md` の「Cross-Spec Change Note」。
 
-- [ ] markdown-renderer -- 拡張がエスケープ対象の文字（`~`、セル内の `|`）とデリミタの出力計画を足す公開 API. Dependencies: none
-- [ ] node-tree -- タスクリストのチェック状態を標準の item に持たせる場合の値とアクセサ（拡張のインラインノードで表すなら不要）. Dependencies: none
-- [ ] parser-core -- テーブルを他のブロックの開始で終えるための開始判定の扱い、メールアドレスのオートリンクをインライン構文で作る場合の保留テキストの巻き戻し（回避策を採るなら不要）. Dependencies: none
-- [ ] commonmark -- flanking の判定を共有部品へ移す、規則の層の共有部品を公開するかの判断. Dependencies: none
+- [ ] markdown-renderer -- 公開 API を 3 つ追加する: テキストのエスケープの追加（`~`、URL の接頭辞、区切り行に見える行）、範囲付きのバイトのエスケープ（セルの中の `|`）、出力を 1 行に収める範囲（セル）。区切りの出力計画の公開は行わない. Dependencies: none
+- [ ] commonmark -- flanking の計算を共有部品 `amark_syntax_flanking` へ移す。`amark/syntax.h` と `syntax_internal.h` に GFM の規則と走査を追記する。テスト補助 `test_spec_examples` が例の種類を読む。共有部品は公開しない. Dependencies: none
+- [x] node-tree -- 改訂不要（タスクリスト項目は段落の先頭の拡張インラインノードで表す）
+- [x] parser-core -- 改訂不要（テーブルは LAZY なしの INLINE のブロックにして、他のブロックの開始で終える。メールアドレスのオートリンクは後処理で作る）
 
 ### Direct Implementation Candidates
 

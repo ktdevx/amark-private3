@@ -19,10 +19,10 @@ GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 
 ## Introduction
 本仕様は Amark の GFM 方言（gfm）を定義する。対象は、GitHub Flavored Markdown 仕様の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）を特定の方言に属さない取り外し可能な規則として提供すること、それらと CommonMark 0.31.2 の規則を集めた GFM 方言プリセットと簡易 API、拡張のノードの HTML 出力と Markdown 出力、固定した版の GFM 仕様の例による適合テスト、病的な入力に対する計算量の保証である。
 
-準拠の基準は cmark-gfm 0.29.0.gfm.14 の `test/spec.txt`（以下「GFM 仕様」。中身は GFM 仕様 0.29-gfm、例は 672 個）とする。本仕様でいう「GFM に完全準拠」とは、この 672 個の例が除外なしですべて、例に書かれた期待 HTML と一致することである。
+準拠の基準は cmark-gfm 0.29.0.gfm.14 の `test/spec.txt`（以下「GFM 仕様」。中身は GFM 仕様 0.29-gfm、例は 672 個）とする。本仕様でいう「GFM に完全準拠」とは、この 672 個の例が除外なしですべて、例ごとに仕様が指定する拡張を有効にした方言で、例に書かれた期待 HTML と一致することである（仕様の例は、種類の付かない例を拡張なしで、種類付きの例をその拡張だけを有効にして書かれている。全拡張を有効にすると、種類の付かない例のうち 10 個は仕様上の期待と一致しない。例: `http://example.com` をリンクにしない例）。
 
 ## Boundary Context
-- **In scope**: テーブル、タスクリスト項目、取り消し線、拡張オートリンク（`www.`、`http://`、`https://`、`ftp://`、メールアドレス）、tagfilter の各規則。テーブルと取り消し線のノード種別、タスクリスト項目のチェック状態の表現。それらの HTML 出力と Markdown 出力。入れ子の strong を 1 つにまとめる GFM の HTML 出力。規則の単位での方言への追加と取り外し、GFM 方言プリセット、Markdown テキストから木と HTML を得る簡易 API。GFM 仕様の 672 例の適合テスト、往復テスト、病的入力のテスト
+- **In scope**: テーブル、タスクリスト項目、取り消し線、拡張オートリンク（`www.`、`http://`、`https://`、`ftp://`、メールアドレス）、tagfilter の各規則。テーブルと取り消し線のノード種別、タスクリスト項目のチェック状態の表現。それらの HTML 出力と Markdown 出力。入れ子の strong を 1 つにまとめる GFM の HTML 出力。規則の単位での方言への追加と取り外し、GFM 方言プリセット、Markdown テキストから HTML を得る簡易 API。GFM 仕様の 672 例の適合テスト、往復テスト、病的入力のテスト
 - **Out of scope**: CommonMark の規則の挙動の変更（GFM 方言でも 0.31.2 のまま。CommonMark 0.29 相当の規則は作らない）。GFM 仕様にない github.com の機能（脚注、アラート、数式、絵文字、見出しのアンカー、メンション）。cmark-gfm の `test/` にある仕様以外のテスト（`extensions.txt`、`regression.txt`、`smart_punct.txt`、オプションのテストなど）への準拠と、それらだけが求める機能（`mailto:` / `xmpp:` で始まる拡張オートリンク、1 個の `~` による取り消し線、smart punctuation、`--table-prefer-style-attributes`、`--full-info-string`）。tagfilter 以上の HTML のサニタイズ。パーサエンジン、木、レンダラの機構そのもの
 - **Adjacent expectations**: 規則は parser-core の公開拡張 API、node-tree の種別登録、html-renderer と markdown-renderer の公開フックだけで実装する。それらに不足があれば該当 spec の改訂として扱い、裏口を作らない。CommonMark の規則と共有部品は commonmark のものをそのまま使う。エラーコード・アロケータ・文字列の所有権は foundation の規約に従う
 - **仕様の解釈の優先順位**: (1) GFM 仕様の例の期待 HTML、(2) GFM 仕様の文章、(3) 仕様に記述がない挙動に限り cmark-gfm 0.29.0.gfm.14 の実装の挙動。仕様の例または文章と cmark-gfm の実装が食い違う箇所では仕様に合わせる（例: 取り消し線は 2 個の `~` だけ、タスクリストの `<input>` は仕様の例の書き方）
@@ -42,18 +42,18 @@ GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 
 7. The GFM Module shall 各規則を、ライブラリ外の拡張と同じ公開 API だけで提供する
 
 ### Requirement 2: GFM 方言プリセットと簡易 API
-**Objective:** As a ライブラリ利用者, I want 1 回の呼び出しで GFM 方言を得て、Markdown テキストから木または HTML を得たい, so that 規則の一覧や方言とパーサの寿命を知らなくても GFM としてパース・変換できる
+**Objective:** As a ライブラリ利用者, I want 1 回の呼び出しで GFM 方言を得て、Markdown テキストから HTML を得たい, so that 規則の一覧を知らなくても GFM としてパース・変換できる
 
 #### Acceptance Criteria
 1. When 利用者が GFM 方言の生成を要求する, the GFM Module shall CommonMark 方言プリセットのすべての規則と GFM の 5 つの規則と入れ子の strong をまとめる HTML 出力を含む、まだ凍結されていない方言を返す
 2. When 利用者が生成した方言から規則の拡張名を指定して取り外す, the GFM Module shall 残りの規則だけで解析・出力される方言にする
 3. While 生成した方言がまだ凍結されていない, the GFM Module shall 利用者がその方言に他の拡張を追加できるようにする
-4. When 利用者が入力全体を指定して GFM の簡易パースを要求する, the GFM Module shall 全規則の GFM 方言で解析した文書を呼び出し側の所有として返し、方言を利用者が保持しなくても文書が有効であるようにする
+4. When 利用者が生成した GFM 方言を保持して parser-core の通常のパースを行う, the GFM Module shall 拡張のノードを含む文書が得られるようにし、その文書を方言の破棄まで有効とする（方言を内部で破棄する簡易パースは提供しない。拡張のノード種別は方言が所有し、文書は方言より先に破棄する規約のため）
 5. When 利用者が入力全体と HTML の出力設定を指定して HTML への簡易変換を要求する, the GFM Module shall 全規則の GFM 方言で解析し、その設定と GFM の HTML 出力（拡張のノード、tagfilter、入れ子の strong）で変換した結果を出力先の末尾に追記する
 6. When 解析オプションまたは HTML の出力設定が省略される, the GFM Module shall それぞれの既定値を使う（HTML は生 HTML と危険な URL を出力しない既定値）
 7. If 必須の引数に空ポインタが渡される、または長さが 1 以上の入力に参照先がない, the GFM Module shall 何も変更せず不正な引数のエラーを返す
 8. If 方言の生成または簡易 API の途中で失敗する, the GFM Module shall 方言も文書も返さず、出力先を呼び出し前の内容に保ち、確保したものをすべて解放してそのエラーを返す
-9. When 簡易パースと、GFM 方言を使った通常のパースに同じ入力を与える, the GFM Module shall 同一の木を返す
+9. When HTML への簡易変換と、GFM 方言による通常のパースに GFM の HTML 出力を登録したレンダラでの描画を組み合わせたものに、同じ入力と設定を与える, the GFM Module shall 同一の HTML を生成する
 
 ### Requirement 3: テーブル
 **Objective:** As a ライブラリ利用者, I want パイプで区切った表を GFM 仕様のとおりに解釈してほしい, so that 表が行・セル・列の揃えを持つ木になる
@@ -146,9 +146,9 @@ GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 
 4. When 取り消し線のノードを Markdown に出力する, the GFM Module shall 内容を `~~` で囲んで出力する
 5. Where 方言が取り消し線を含む, the GFM Module shall テキストの中の `~` を、解析し直したときに取り消し線の記号として解釈されないように出力する
 6. When タスクリスト項目を Markdown に出力する, the GFM Module shall 項目の内容の先頭に未チェックなら `[ ] `、チェック済みなら `[x] ` を出力する
-7. Where 方言が拡張オートリンクまたはタスクリスト項目を含む, the GFM Module shall テキストとして木にある URL 風の文字列、メールアドレス風の文字列、段落の先頭のマーカー風の文字列を、解析し直したときにテキストのままになるように出力する
+7. Where 方言が拡張オートリンク、タスクリスト項目、またはテーブルを含む, the GFM Module shall テキストとして木にある URL 風の文字列（`www.`、`http://`、`https://`、`ftp://` で始まるもの）、段落の先頭のマーカー風の文字列、区切り行に見える行を、解析し直したときにテキストのままになるように出力する。メールアドレス風の文字列は対象外とする（拡張オートリンクのメールアドレスは解析後のテキストに対して認識されるため、記法では防げない。そのようなテキストは解析し直すとリンクになる）
 8. When 拡張オートリンクで作られたリンクを Markdown に出力する, the GFM Module shall 解析し直したときに同じ宛先と同じ子を持つリンクになる記法で出力する
-9. When GFM 仕様の各例の入力を GFM 方言で解析し、Markdown に出力し、その出力を GFM 方言で解析し直す, the GFM Module shall markdown-renderer の往復の基準で最初の解析と同じ木を得られる出力にする
+9. When GFM 仕様の各例の入力を、適合テストと同じ例ごとの方言で解析し、Markdown に出力し、その出力を同じ方言で解析し直す, the GFM Module shall markdown-renderer の往復の基準で最初の解析と同じ木を得られる出力にする
 10. The GFM Module shall 拡張のノードの Markdown 出力を、利用者が markdown-renderer のフックで差し替えられるようにする
 
 ### Requirement 10: GFM 仕様適合
@@ -157,8 +157,8 @@ GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 
 #### Acceptance Criteria
 1. The GFM Module shall 対象とする GFM 仕様を cmark-gfm 0.29.0.gfm.14（コミット `7fe8904ee31fa24b772ae565c4908b1394850de6`）の `test/spec.txt`（SHA-256 `7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c`）に固定し、改変せず、ライセンス（CC BY-SA 4.0）と出典を示す表記とともにリポジトリのテスト側に保持する
 2. When 適合テストが実行される, the GFM Test Suite shall 仕様のテキストから、種類の付かない例、種類付きの例（`example table`、`example strikethrough`、`example autolink`、`example tagfilter`）、`example disabled` の例をすべて抽出し（例中の `→` はタブに戻す）、抽出した例の数が 672 であることを確かめる
-3. When 各例を検査する, the GFM Test Suite shall 例の種類にかかわらず全規則の GFM 方言で解析し、生 HTML と危険な URL を許可した HTML の出力設定で変換した結果を、期待 HTML とバイト単位で比較する
-4. The GFM Module shall 672 個のすべての例で、例に書かれた期待 HTML と一致する出力を生成する
+3. When 各例を検査する, the GFM Test Suite shall 種類の付かない例を「GFM 方言から 5 つの拡張の規則を外した方言」（CommonMark の規則と入れ子の strong をまとめる HTML 出力）で、種類付きの例をそれに種類が示す規則（`table`、`strikethrough`、`autolink`、`tagfilter`）を足した方言で、`example disabled` の例（タスクリスト項目の節の 2 個）をタスクリスト項目の規則を足した方言で解析し、生 HTML と危険な URL を許可した HTML の出力設定で変換した結果を、期待 HTML とバイト単位で比較する
+4. The GFM Module shall 672 個のすべての例で、上の例ごとの方言により、例に書かれた期待 HTML と一致する出力を生成する
 5. The GFM Test Suite shall 除外する例の一覧を持たず、`example disabled` の 2 個の例も他の例と同じに検査する
 6. If ある例が一致しない, the GFM Test Suite shall 失敗とし、例の番号、節、入力、期待 HTML、実際の出力を報告する
 7. When 各例の入力を 1 バイトずつ供給して解析する, the GFM Module shall 一括で解析した場合と同一の HTML を生成する
