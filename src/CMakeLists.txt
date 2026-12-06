@@ -152,6 +152,11 @@ target_sources(amark PRIVATE
     syntax/syntax_table_scan.c
 )
 
+# gfm: 規則（src/syntax/ の GFM の規則。公開関数は amark/syntax.h と amark/syntax_node.h で宣言する）
+target_sources(amark PRIVATE
+    syntax/syntax_table.c
+)
+
 # commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c

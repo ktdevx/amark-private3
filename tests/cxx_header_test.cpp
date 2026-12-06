@@ -350,6 +350,42 @@ NAOS_TEST(calls_public_api)
         NAOS_CHECK_INT_EQ(2, static_cast<int>(state));
         NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_SPEC_VERSION, "0.29-gfm") == 0);
         NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_REFERENCE_VERSION, "0.29.0.gfm.14") == 0);
+
+        /* テーブルの規則: 生成関数と、表・行・セルのアクセサ */
+        {
+            amark_extension_t *table_ext = nullptr;
+            amark_node_t *table = nullptr;
+            amark_node_t *row = nullptr;
+            amark_node_t *cell = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_table_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&table_ext));
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK,
+                amark_node_create_with_kind(
+                    amark_extension_find_kind(table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_KIND_NAME)), &table));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(
+                                              amark_extension_find_kind(
+                                                  table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_ROW_KIND_NAME)),
+                                              &row));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(
+                                              amark_extension_find_kind(
+                                                  table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_CELL_KIND_NAME)),
+                                              &cell));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(table, row));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(row, cell));
+
+            NAOS_CHECK_TRUE(amark_syntax_table_row_is_header(row));
+            NAOS_CHECK_UINT_EQ(1u, amark_syntax_table_get_column_count(table));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_cell_set_alignment(cell, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_cell_get_alignment(cell));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_syntax_table_set_column_alignment(table, 0, AMARK_SYNTAX_TABLE_ALIGN_RIGHT));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_RIGHT, amark_syntax_table_get_column_alignment(table, 0));
+
+            amark_node_destroy(table);
+            amark_extension_destroy(table_ext);
+        }
     }
 }
 

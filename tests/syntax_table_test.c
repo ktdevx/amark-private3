@@ -17,13 +17,27 @@
  * - セルの内容の復元（amark_syntax_table_unescape_cell）: `\|` を `|` にし、`\\|` は `\|` になり、他の `\` は
  *   残すこと、既存の内容への追記、不正な引数、確保の失敗で out が呼び出し前の長さに戻ること
  * - 走査が確保しないことと、長い行（`\|` の多い行、列の多い行）を 1 回の走査で処理できること
+ *
+ * あわせて、テーブルの規則の公開 API（amark_syntax_table_create と amark/syntax_node.h のアクセサ）を確かめる
+ * （要件 1.1、1.2、1.3、3.6、3.11、13.4）:
+ * - 生成関数: 拡張名と 3 つの種別（分類、子の取り方、明示の親）、NULL の出力先と確保の失敗で不正な引数・
+ *   確保の失敗のエラーになり出力先が変わらないこと、方言に追加して種別を名前で引けること
+ * - 木の組み立て: 表・行・セル・インラインを API で組み立てられ、行でない子を表に、セルでない子を行に、
+ *   ブロックの子をセルに挿入すると不正な子のエラーになり、行とセルは明示の親でない親に置けないこと
+ * - アクセサ: セルの揃えの読み書き（確保しない）、ヘッダ行の判定、列数、列の揃えの読み書きが設計どおりの値を
+ *   返し、種別の合わないノード・NULL・範囲外の値で不正な引数のエラーになって何も変わらないこと
  */
 #include "syntax/syntax_internal.h"
 
 #include <amark/buffer.h>
+#include <amark/dialect.h>
 #include <amark/error.h>
+#include <amark/extension.h>
 #include <amark/memory.h>
+#include <amark/node.h>
+#include <amark/node_kind.h>
 #include <amark/slice.h>
+#include <amark/syntax.h>
 #include <amark/syntax_node.h>
 
 #include <naos/naos.h>
@@ -475,6 +489,460 @@ NAOS_TEST(long_rows_scan_once)
     NAOS_CHECK_UINT_EQ(allocations, test_allocator_stats().allocations);
 }
 
+/* ---- テーブルの規則の公開 API ---- */
+
+/* テーブルの規則の拡張と、その 3 つの種別 */
+typedef struct test_table_kinds
+{
+    amark_extension_t *ext;
+    const amark_node_kind_t *table;
+    const amark_node_kind_t *row;
+    const amark_node_kind_t *cell;
+} test_table_kinds_t;
+
+/* テーブルの規則の拡張を作り、種別を名前で引く */
+static void test_table_kinds_init(test_table_kinds_t *kinds)
+{
+    kinds->ext = NULL;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&kinds->ext));
+    kinds->table = amark_extension_find_kind(kinds->ext, SLICE(AMARK_SYNTAX_TABLE_KIND_NAME));
+    kinds->row = amark_extension_find_kind(kinds->ext, SLICE(AMARK_SYNTAX_TABLE_ROW_KIND_NAME));
+    kinds->cell = amark_extension_find_kind(kinds->ext, SLICE(AMARK_SYNTAX_TABLE_CELL_KIND_NAME));
+    NAOS_REQUIRE_TRUE(kinds->table != NULL);
+    NAOS_REQUIRE_TRUE(kinds->row != NULL);
+    NAOS_REQUIRE_TRUE(kinds->cell != NULL);
+}
+
+/* kind のノードを作る */
+static amark_node_t *test_new_node(const amark_node_kind_t *kind)
+{
+    amark_node_t *node = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(kind, &node));
+    return node;
+}
+
+/* 表に cells 個のセルを持つ行を末尾に足し、その行を返す */
+static amark_node_t *test_append_row(const test_table_kinds_t *kinds, amark_node_t *table, size_t cells)
+{
+    amark_node_t *row = test_new_node(kinds->row);
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_append_child(table, row));
+    for (i = 0; i < cells; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_append_child(row, test_new_node(kinds->cell)));
+    }
+
+    return row;
+}
+
+/* 行の column 番目（0 始まり）のセル */
+static amark_node_t *test_cell_at(const amark_node_t *row, size_t column)
+{
+    amark_node_t *cell = amark_node_get_first_child(row);
+
+    while ((cell != NULL) && (column > 0))
+    {
+        cell = amark_node_get_next(cell);
+        column--;
+    }
+
+    return cell;
+}
+
+NAOS_TEST(table_create_rejects_null_and_reports_no_memory)
+{
+    amark_extension_t *ext = (amark_extension_t *)&ext;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_table_create(NULL));
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_syntax_table_create(&ext));
+    test_allocator_never_fail();
+    NAOS_CHECK_TRUE(ext == (amark_extension_t *)&ext);
+}
+
+NAOS_TEST(table_create_defines_three_kinds)
+{
+    test_table_kinds_t kinds;
+
+    test_table_kinds_init(&kinds);
+    NAOS_CHECK_TRUE(amark_slice_equal(SLICE(AMARK_SYNTAX_TABLE_NAME), amark_extension_get_name(kinds.ext)));
+    NAOS_CHECK_UINT_EQ(3u, amark_extension_get_kind_count(kinds.ext));
+
+    NAOS_CHECK_INT_EQ(AMARK_NODE_EXTENSION, amark_node_kind_get_type(kinds.table));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CATEGORY_BLOCK, amark_node_kind_get_category(kinds.table));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CONTENT_CUSTOM, amark_node_kind_get_content(kinds.table));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CATEGORY_BLOCK, amark_node_kind_get_category(kinds.row));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CONTENT_CUSTOM, amark_node_kind_get_content(kinds.row));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CATEGORY_BLOCK, amark_node_kind_get_category(kinds.cell));
+    NAOS_CHECK_INT_EQ(AMARK_NODE_CONTENT_INLINES, amark_node_kind_get_content(kinds.cell));
+
+    /* 表は文書と引用に置けるが、行とセルは明示の親（表、行）にしか置けない */
+    NAOS_CHECK_TRUE(amark_node_kind_can_contain(amark_node_kind_get_standard(AMARK_NODE_DOCUMENT), kinds.table));
+    NAOS_CHECK_TRUE(amark_node_kind_can_contain(amark_node_kind_get_standard(AMARK_NODE_BLOCK_QUOTE), kinds.table));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(amark_node_kind_get_standard(AMARK_NODE_DOCUMENT), kinds.row));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(amark_node_kind_get_standard(AMARK_NODE_DOCUMENT), kinds.cell));
+    NAOS_CHECK_TRUE(amark_node_kind_can_contain(kinds.table, kinds.row));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(kinds.table, kinds.cell));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(kinds.table, kinds.table));
+    NAOS_CHECK_TRUE(amark_node_kind_can_contain(kinds.row, kinds.cell));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(kinds.row, kinds.row));
+    NAOS_CHECK_TRUE(amark_node_kind_can_contain(kinds.cell, amark_node_kind_get_standard(AMARK_NODE_TEXT)));
+    NAOS_CHECK_FALSE(amark_node_kind_can_contain(kinds.cell, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH)));
+
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_kinds_are_found_through_dialect)
+{
+    test_table_kinds_t kinds;
+    amark_dialect_t *dialect = NULL;
+
+    test_table_kinds_init(&kinds);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, kinds.ext));
+
+    NAOS_CHECK_TRUE(amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_TABLE_KIND_NAME)) == kinds.table);
+    NAOS_CHECK_TRUE(amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_TABLE_ROW_KIND_NAME)) == kinds.row);
+    NAOS_CHECK_TRUE(amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_TABLE_CELL_KIND_NAME)) == kinds.cell);
+
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(table_tree_is_built_through_api)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *doc = NULL;
+    amark_node_t *table;
+    amark_node_t *row;
+    amark_node_t *cell;
+    amark_node_t *text = NULL;
+    amark_node_t *emphasis = NULL;
+
+    test_table_kinds_init(&kinds);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_DOCUMENT, &doc));
+    table = test_new_node(kinds.table);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_append_child(doc, table));
+    row = test_append_row(&kinds, table, 2u);
+    cell = amark_node_get_first_child(row);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_TEXT, &text));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_literal(text, SLICE("a")));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(cell, text));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_EMPHASIS, &emphasis));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(amark_node_get_next(cell), emphasis));
+
+    /* 先頭へ挿入した行と、行の間へ挿入したセル */
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_prepend_child(table, test_new_node(kinds.row)));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_insert_after(cell, test_new_node(kinds.cell)));
+
+    NAOS_CHECK_TRUE(amark_node_get_parent(table) == doc);
+    NAOS_CHECK_TRUE(amark_node_get_last_child(table) == row);
+    NAOS_CHECK_TRUE(amark_node_get_parent(cell) == row);
+    NAOS_CHECK_TRUE(amark_node_get_first_child(cell) == text);
+    /* 先頭に挿入したセルのない行がヘッダ行なので列数は 0 */
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_table_get_column_count(table));
+
+    amark_node_destroy(doc);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_rejects_invalid_children)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *doc = NULL;
+    amark_node_t *quote = NULL;
+    amark_node_t *paragraph = NULL;
+    amark_node_t *text = NULL;
+    amark_node_t *table;
+    amark_node_t *row;
+    amark_node_t *cell;
+    amark_node_t *stray_row;
+    amark_node_t *stray_cell;
+    amark_node_t *stray_table;
+
+    test_table_kinds_init(&kinds);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_DOCUMENT, &doc));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_BLOCK_QUOTE, &quote));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_TEXT, &text));
+    table = test_new_node(kinds.table);
+    row = test_append_row(&kinds, table, 1u);
+    cell = amark_node_get_first_child(row);
+    stray_row = test_new_node(kinds.row);
+    stray_cell = test_new_node(kinds.cell);
+    stray_table = test_new_node(kinds.table);
+
+    /* 表には行だけ */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(table, stray_cell));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(table, paragraph));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(table, text));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(table, stray_table));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_insert_before(row, stray_cell));
+
+    /* 行にはセルだけ */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(row, stray_row));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(row, text));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(row, paragraph));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_insert_after(cell, stray_row));
+
+    /* セルにはインラインだけ */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(cell, paragraph));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(cell, stray_table));
+
+    /* 行とセルは明示の親を要する */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(doc, stray_row));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(doc, stray_cell));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(quote, stray_row));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_CHILD, amark_node_append_child(paragraph, stray_cell));
+
+    /* 失敗した挿入は木を変えない */
+    NAOS_CHECK_TRUE(amark_node_get_first_child(table) == row);
+    NAOS_CHECK_TRUE(amark_node_get_last_child(table) == row);
+    NAOS_CHECK_TRUE(amark_node_get_first_child(row) == cell);
+    NAOS_CHECK_TRUE(amark_node_get_last_child(row) == cell);
+    NAOS_CHECK_TRUE(amark_node_get_first_child(cell) == NULL);
+    NAOS_CHECK_TRUE(amark_node_get_parent(stray_row) == NULL);
+    NAOS_CHECK_TRUE(amark_node_get_parent(stray_cell) == NULL);
+
+    /* 表は文書と引用に置ける */
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(quote, stray_table));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(doc, table));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(doc, quote));
+
+    amark_node_destroy(stray_row);
+    amark_node_destroy(stray_cell);
+    amark_node_destroy(paragraph);
+    amark_node_destroy(text);
+    amark_node_destroy(doc);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_cell_alignment_get_and_set)
+{
+    static const amark_syntax_table_alignment_t alignments[] = {
+        AMARK_SYNTAX_TABLE_ALIGN_LEFT, AMARK_SYNTAX_TABLE_ALIGN_RIGHT, AMARK_SYNTAX_TABLE_ALIGN_CENTER,
+        AMARK_SYNTAX_TABLE_ALIGN_NONE, AMARK_SYNTAX_TABLE_ALIGN_CENTER};
+    test_table_kinds_t kinds;
+    amark_node_t *cell;
+    size_t allocations;
+    size_t i;
+
+    test_table_kinds_init(&kinds);
+    cell = test_new_node(kinds.cell);
+
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(cell));
+
+    /* 揃えは確保なしでセルに持たせる */
+    allocations = test_allocator_stats().allocations;
+    for (i = 0; i < sizeof(alignments) / sizeof(alignments[0]); i++)
+    {
+        NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_cell_set_alignment(cell, alignments[i]));
+        NAOS_CHECK_INT_EQ(alignments[i], amark_syntax_table_cell_get_alignment(cell));
+    }
+    NAOS_CHECK_UINT_EQ(allocations, test_allocator_stats().allocations);
+
+    amark_node_destroy(cell);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_cell_alignment_rejects_invalid_arguments)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *table;
+    amark_node_t *row;
+    amark_node_t *cell;
+    amark_node_t *paragraph = NULL;
+
+    test_table_kinds_init(&kinds);
+    table = test_new_node(kinds.table);
+    row = test_append_row(&kinds, table, 1u);
+    cell = amark_node_get_first_child(row);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_cell_set_alignment(cell, AMARK_SYNTAX_TABLE_ALIGN_RIGHT));
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(NULL, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(row, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(table, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(paragraph, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(cell, (amark_syntax_table_alignment_t)4));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_cell_set_alignment(cell, (amark_syntax_table_alignment_t)-1));
+
+    /* 失敗は何も変えない。種別の合わないノードと NULL の揃えは NONE */
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_RIGHT, amark_syntax_table_cell_get_alignment(cell));
+    NAOS_CHECK_TRUE(amark_node_get_data(row) == NULL);
+    NAOS_CHECK_TRUE(amark_node_get_data(table) == NULL);
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(NULL));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(row));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(paragraph));
+
+    amark_node_destroy(paragraph);
+    amark_node_destroy(table);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_row_is_header_is_first_row_of_table)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *table;
+    amark_node_t *header;
+    amark_node_t *body;
+    amark_node_t *detached;
+    amark_node_t *paragraph = NULL;
+
+    test_table_kinds_init(&kinds);
+    table = test_new_node(kinds.table);
+    header = test_append_row(&kinds, table, 1u);
+    body = test_append_row(&kinds, table, 1u);
+    detached = test_new_node(kinds.row);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+
+    NAOS_CHECK_TRUE(amark_syntax_table_row_is_header(header));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(body));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(detached));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(NULL));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(table));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(amark_node_get_first_child(header)));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(paragraph));
+
+    /* ヘッダ行は木の形から導出する: 先頭に挿入した行がヘッダ行になる */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_prepend_child(table, detached));
+    NAOS_CHECK_TRUE(amark_syntax_table_row_is_header(detached));
+    NAOS_CHECK_FALSE(amark_syntax_table_row_is_header(header));
+
+    amark_node_destroy(paragraph);
+    amark_node_destroy(table);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_column_count_is_header_cell_count)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *table;
+    amark_node_t *paragraph = NULL;
+
+    test_table_kinds_init(&kinds);
+    table = test_new_node(kinds.table);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_table_get_column_count(table));
+    (void)test_append_row(&kinds, table, 3u);
+    (void)test_append_row(&kinds, table, 5u);
+    NAOS_CHECK_UINT_EQ(3u, amark_syntax_table_get_column_count(table));
+
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_table_get_column_count(NULL));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_table_get_column_count(amark_node_get_first_child(table)));
+    NAOS_CHECK_UINT_EQ(0u, amark_syntax_table_get_column_count(paragraph));
+
+    amark_node_destroy(paragraph);
+    amark_node_destroy(table);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_column_alignment_get_and_set)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *table;
+    amark_node_t *header;
+    amark_node_t *longer;
+    amark_node_t *shorter;
+    size_t allocations;
+
+    test_table_kinds_init(&kinds);
+    table = test_new_node(kinds.table);
+    header = test_append_row(&kinds, table, 3u);
+    longer = test_append_row(&kinds, table, 4u);
+    shorter = test_append_row(&kinds, table, 1u);
+
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(table, 0));
+
+    allocations = test_allocator_stats().allocations;
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_set_column_alignment(table, 0, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_set_column_alignment(table, 2, AMARK_SYNTAX_TABLE_ALIGN_CENTER));
+    NAOS_CHECK_UINT_EQ(allocations, test_allocator_stats().allocations);
+
+    /* 全行の該当する列のセルに設定する（セルのない行は飛ばす） */
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_get_column_alignment(table, 0));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(table, 1));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_CENTER, amark_syntax_table_get_column_alignment(table, 2));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_cell_get_alignment(test_cell_at(header, 0)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_cell_get_alignment(test_cell_at(longer, 0)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_CENTER, amark_syntax_table_cell_get_alignment(test_cell_at(longer, 2)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(test_cell_at(longer, 3)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_cell_get_alignment(test_cell_at(shorter, 0)));
+
+    /* 列の揃えはヘッダ行のセルから読む */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_syntax_table_cell_set_alignment(test_cell_at(header, 1), AMARK_SYNTAX_TABLE_ALIGN_RIGHT));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_RIGHT, amark_syntax_table_get_column_alignment(table, 1));
+
+    /* 揃えを NONE に戻せる */
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_set_column_alignment(table, 0, AMARK_SYNTAX_TABLE_ALIGN_NONE));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(table, 0));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(test_cell_at(shorter, 0)));
+
+    /* 範囲外の列、NULL、種別の合わないノードは NONE */
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(table, 3));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(NULL, 0));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_get_column_alignment(header, 2));
+
+    amark_node_destroy(table);
+    amark_extension_destroy(kinds.ext);
+}
+
+NAOS_TEST(table_column_alignment_rejects_invalid_arguments)
+{
+    test_table_kinds_t kinds;
+    amark_node_t *table;
+    amark_node_t *empty;
+    amark_node_t *header;
+    amark_node_t *body;
+    amark_node_t *paragraph = NULL;
+
+    test_table_kinds_init(&kinds);
+    table = test_new_node(kinds.table);
+    empty = test_new_node(kinds.table);
+    header = test_append_row(&kinds, table, 2u);
+    body = test_append_row(&kinds, table, 3u);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(NULL, 0, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(header, 0, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(paragraph, 0, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(empty, 0, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    /* 列はヘッダ行のセルの数未満（データ行が長くても同じ） */
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(table, 2, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(table, (size_t)-1, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(table, 0, (amark_syntax_table_alignment_t)4));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_syntax_table_set_column_alignment(table, 0, (amark_syntax_table_alignment_t)-1));
+
+    /* 失敗は何も変えない */
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(test_cell_at(header, 0)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(test_cell_at(body, 0)));
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_NONE, amark_syntax_table_cell_get_alignment(test_cell_at(body, 2)));
+
+    amark_node_destroy(paragraph);
+    amark_node_destroy(empty);
+    amark_node_destroy(table);
+    amark_extension_destroy(kinds.ext);
+}
+
 /* clang-format off */
 NAOS_SUITE(syntax_table,
     NAOS_SET_SETUP(install_allocator),
@@ -498,7 +966,24 @@ NAOS_SUITE(syntax_table,
     NAOS_ADD_TEST(long_rows_scan_once)
 )
 
+NAOS_SUITE(syntax_table_rule,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(table_create_rejects_null_and_reports_no_memory),
+    NAOS_ADD_TEST(table_create_defines_three_kinds),
+    NAOS_ADD_TEST(table_kinds_are_found_through_dialect),
+    NAOS_ADD_TEST(table_tree_is_built_through_api),
+    NAOS_ADD_TEST(table_rejects_invalid_children),
+    NAOS_ADD_TEST(table_cell_alignment_get_and_set),
+    NAOS_ADD_TEST(table_cell_alignment_rejects_invalid_arguments),
+    NAOS_ADD_TEST(table_row_is_header_is_first_row_of_table),
+    NAOS_ADD_TEST(table_column_count_is_header_cell_count),
+    NAOS_ADD_TEST(table_column_alignment_get_and_set),
+    NAOS_ADD_TEST(table_column_alignment_rejects_invalid_arguments)
+)
+
 NAOS_MAIN(
-    NAOS_ADD_SUITE(syntax_table)
+    NAOS_ADD_SUITE(syntax_table),
+    NAOS_ADD_SUITE(syntax_table_rule)
 )
 /* clang-format on */
