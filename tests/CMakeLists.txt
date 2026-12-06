@@ -328,9 +328,12 @@ target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPE
 set(amark_gfm_spec_path "${PROJECT_SOURCE_DIR}/tests/data/gfm/spec-0.29.0.gfm.14.txt")
 target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
 
-# gfm: 規則の層の共有部品 TableScan（src/syntax/syntax_table_scan.c）の単体テスト。共有部品は非公開で export
-# しないため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を
-# include する（このソースは公開 API だけを呼ぶ）
+# gfm: テーブルの規則のテスト。規則の層の共有部品 TableScan（src/syntax/syntax_table_scan.c）の単体テストと、
+# テーブルの規則の公開 API（生成関数とアクセサ）と、テーブルだけを足した CommonMark 方言でのブロック構文のテスト。
+# 共有部品は非公開で export しないため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて
+# syntax/syntax_internal.h を include する（このソースは公開 API だけを呼ぶ）。静的リンクでは、直接コンパイルした
+# 定義でライブラリの syntax_table.c の参照が解決され、アーカイブの syntax_table_scan.c は取り込まれないため
+# 二重定義にならない
 naos_add_executable(amark_syntax_table_test
     SOURCES syntax_table_test.c
         ${PROJECT_SOURCE_DIR}/src/syntax/syntax_table_scan.c

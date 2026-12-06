@@ -26,16 +26,31 @@
  *   ブロックの子をセルに挿入すると不正な子のエラーになり、行とセルは明示の親でない親に置けないこと
  * - アクセサ: セルの揃えの読み書き（確保しない）、ヘッダ行の判定、列数、列の揃えの読み書きが設計どおりの値を
  *   返し、種別の合わないノード・NULL・範囲外の値で不正な引数のエラーになって何も変わらないこと
+ *
+ * テーブルのブロック構文は、テーブルだけを足した CommonMark 方言で解析した木で確かめる（要件 1.4、1.7、3.1、3.2、
+ * 3.5、3.7〜3.10、10.9、12.3、12.4）:
+ * - GFM 仕様の table の 8 例と、設計の「仕様の解釈の記録」のテーブルの各項目（段落の直後の表、Setext 見出しと
+ *   リストの優先、字下げ 4 以上、遅延継続の位置、`\\|`、`|` のない 1 列の表、表の後の字下げコード）と、`|` だけの
+ *   行がデータ行になること。どの入力も 1 バイトずつ供給して同じ木になり、テーブルを外した方言では段落になること
+ * - 空セルの補完の予算（解析ごとに max(65536, 表の行として読んだバイト数)）を超える行から表が終わり、残りが
+ *   通常のブロックになること
+ *
+ * 静的リンクでは、この実行ファイルが直接コンパイルした TableScan の定義でライブラリの syntax_table.c の参照が
+ * 解決されるため、アーカイブの syntax_table_scan.c のオブジェクトは取り込まれず二重定義にならない。動的リンクでは
+ * 非公開の関数は export されないため、ライブラリは自身の定義を使う
  */
 #include "syntax/syntax_internal.h"
 
 #include <amark/buffer.h>
+#include <amark/cmark.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/extension.h>
 #include <amark/memory.h>
 #include <amark/node.h>
+#include <amark/node_iter.h>
 #include <amark/node_kind.h>
+#include <amark/parser.h>
 #include <amark/slice.h>
 #include <amark/syntax.h>
 #include <amark/syntax_node.h>
@@ -43,6 +58,7 @@
 #include <naos/naos.h>
 
 #include "support/test_allocator.h"
+#include "support/test_tree_dump.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -943,6 +959,533 @@ NAOS_TEST(table_column_alignment_rejects_invalid_arguments)
     amark_extension_destroy(kinds.ext);
 }
 
+/* ---- テーブルのブロック構文 ---- */
+
+/* 補完の予算の最小値（設計の AMARK_SYNTAX_TABLE_MIN_AUTOFILL） */
+#define TEST_MIN_AUTOFILL 65536u
+
+/* 予算の入力の列数と行数 */
+#define TEST_WIDE_COLUMNS 300u
+#define TEST_WIDE_ROWS 300u
+
+/* 予算の入力の長い行の内容のバイト数（不足のセルの数 299 より多い） */
+#define TEST_LONG_ROW_BYTES 400u
+
+/* CommonMark 方言を作り、with_table ならテーブルの規則を足す */
+static amark_dialect_t *test_block_dialect(bool with_table)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_extension_t *ext = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
+    if (with_table)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+
+    return dialect;
+}
+
+/* node の種別の名前が name か（node が NULL なら偽） */
+static bool test_node_is(const amark_node_t *node, const char *name)
+{
+    amark_slice_t kind;
+
+    if (node == NULL)
+    {
+        return false;
+    }
+
+    kind = amark_node_kind_get_name(amark_node_get_kind(node));
+
+    return (kind.len == strlen(name)) && (memcmp(kind.data, name, kind.len) == 0);
+}
+
+/* node の子の数 */
+static size_t test_child_count(const amark_node_t *node)
+{
+    amark_node_t *child;
+    size_t count = 0;
+
+    for (child = amark_node_get_first_child(node); child != NULL; child = amark_node_get_next(child))
+    {
+        count++;
+    }
+
+    return count;
+}
+
+/*
+ * doc のダンプ。表があれば、末尾に表ごとに " [" と "]" で囲んで、行ごとに（空白で区切って）各セルの揃えの文字
+ * （n、l、r、c）を並べる（例: 2 列 2 行で中央と右の揃えなら " [cr cr]"）。呼び出し側が amark_free で解放する
+ */
+static char *test_block_dump_doc(amark_node_t *doc)
+{
+    static const char alignment_chars[] = "nlrc";
+    amark_buffer_t buf;
+    amark_node_iter_t iter;
+    amark_node_iter_event_t event;
+    char *data = NULL;
+    size_t len = 0;
+
+    amark_buffer_init(&buf);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_tree_dump_append(&buf, doc));
+
+    amark_node_iter_init(&iter, doc);
+    while ((event = amark_node_iter_next(&iter)) != AMARK_NODE_ITER_DONE)
+    {
+        amark_node_t *node = amark_node_iter_get_node(&iter);
+
+        if (test_node_is(node, AMARK_SYNTAX_TABLE_KIND_NAME))
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                                amark_buffer_append_cstr(&buf, (event == AMARK_NODE_ITER_ENTER) ? " [" : "]"));
+        }
+        else if ((event == AMARK_NODE_ITER_ENTER) && test_node_is(node, AMARK_SYNTAX_TABLE_ROW_KIND_NAME) &&
+                 (amark_node_get_previous(node) != NULL))
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&buf, ' '));
+        }
+        else if ((event == AMARK_NODE_ITER_ENTER) && test_node_is(node, AMARK_SYNTAX_TABLE_CELL_KIND_NAME))
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                                amark_buffer_append_char(
+                                    &buf, alignment_chars[(unsigned int)amark_syntax_table_cell_get_alignment(node)]));
+        }
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_detach(&buf, &data, &len));
+
+    return data;
+}
+
+/* dialect で data を解析する。bytewise なら 1 バイトずつ供給する */
+static amark_node_t *test_block_parse(amark_dialect_t *dialect, const char *data, size_t len, bool bytewise)
+{
+    amark_parser_t *parser = NULL;
+    amark_node_t *doc = NULL;
+    size_t i;
+
+    if (!bytewise)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data, len, NULL, &doc));
+        return doc;
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_create(dialect, NULL, &parser));
+    for (i = 0; i < len; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_feed(parser, data + i, 1));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_finish(parser, &doc));
+    amark_parser_destroy(parser);
+
+    return doc;
+}
+
+/* dialect で data を解析したダンプ（test_block_dump_doc の書式） */
+static char *test_block_dump(amark_dialect_t *dialect, const char *data, size_t len, bool bytewise)
+{
+    amark_node_t *doc = test_block_parse(dialect, data, len, bytewise);
+    char *dump = test_block_dump_doc(doc);
+
+    amark_node_destroy(doc);
+
+    return dump;
+}
+
+/* input をテーブルを足した CommonMark 方言で解析したダンプが、一括でも 1 バイトずつの供給でも expected と一致する */
+static void test_expect_table_tree(const char *input, const char *expected)
+{
+    amark_dialect_t *with_table = test_block_dialect(true);
+    size_t len = strlen(input);
+    char *dump;
+
+    dump = test_block_dump(with_table, input, len, false);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    amark_free(dump);
+
+    dump = test_block_dump(with_table, input, len, true);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    amark_free(dump);
+
+    amark_dialect_destroy(with_table);
+}
+
+/* test_expect_table_tree に加えて、テーブルを外した方言では表を含まず段落を含むことを確かめる */
+static void test_expect_table(const char *input, const char *expected)
+{
+    amark_dialect_t *without_table = test_block_dialect(false);
+    char *dump;
+
+    test_expect_table_tree(input, expected);
+
+    dump = test_block_dump(without_table, input, strlen(input), false);
+    NAOS_CHECK_NULL(strstr(dump, "(table"));
+    NAOS_CHECK_TRUE(strstr(dump, "(paragraph") != NULL);
+    amark_free(dump);
+
+    amark_dialect_destroy(without_table);
+}
+
+/* input をテーブルを足した方言とテーブルを外した方言で解析したダンプが、どちらも expected と一致する */
+static void test_expect_no_table(const char *input, const char *expected)
+{
+    amark_dialect_t *with_table = test_block_dialect(true);
+    amark_dialect_t *without_table = test_block_dialect(false);
+    size_t len = strlen(input);
+    char *dump;
+
+    dump = test_block_dump(with_table, input, len, false);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    amark_free(dump);
+
+    dump = test_block_dump(with_table, input, len, true);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    amark_free(dump);
+
+    dump = test_block_dump(without_table, input, len, false);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    amark_free(dump);
+
+    amark_dialect_destroy(without_table);
+    amark_dialect_destroy(with_table);
+}
+
+/* GFM 仕様の table の 8 例（spec-0.29.0.gfm.14.txt の 4.10 Tables (extension)） */
+NAOS_TEST(block_spec_examples)
+{
+    test_expect_table("| foo | bar |\n| --- | --- |\n| baz | bim |\n",
+                      "(document (table (table_row (table_cell (text \"foo\")) (table_cell (text \"bar\"))) "
+                      "(table_row (table_cell (text \"baz\")) (table_cell (text \"bim\"))))) [nn nn]");
+
+    test_expect_table("| abc | defghi |\n:-: | -----------:\nbar | baz\n",
+                      "(document (table (table_row (table_cell (text \"abc\")) (table_cell (text \"defghi\"))) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell (text \"baz\"))))) [cr cr]");
+
+    test_expect_table("| f\\|oo  |\n| ------ |\n| b `\\|` az |\n| b **\\|** im |\n",
+                      "(document (table (table_row (table_cell (text \"f|oo\"))) "
+                      "(table_row (table_cell (text \"b \") (code \"|\") (text \" az\"))) "
+                      "(table_row (table_cell (text \"b \") (strong (text \"|\")) (text \" im\"))))) [n n n]");
+
+    test_expect_table("| abc | def |\n| --- | --- |\n| bar | baz |\n> bar\n",
+                      "(document (table (table_row (table_cell (text \"abc\")) (table_cell (text \"def\"))) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell (text \"baz\")))) "
+                      "(block_quote (paragraph (text \"bar\")))) [nn nn]");
+
+    test_expect_table("| abc | def |\n| --- | --- |\n| bar | baz |\nbar\n\nbar\n",
+                      "(document (table (table_row (table_cell (text \"abc\")) (table_cell (text \"def\"))) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell (text \"baz\"))) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell))) "
+                      "(paragraph (text \"bar\"))) [nn nn nn]");
+
+    test_expect_no_table("| abc | def |\n| --- |\n| bar |\n",
+                         "(document (paragraph (text \"| abc | def |\") (soft_break) (text \"| --- |\") "
+                         "(soft_break) (text \"| bar |\")))");
+
+    test_expect_table("| abc | def |\n| --- | --- |\n| bar |\n| bar | baz | boo |\n",
+                      "(document (table (table_row (table_cell (text \"abc\")) (table_cell (text \"def\"))) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell)) "
+                      "(table_row (table_cell (text \"bar\")) (table_cell (text \"baz\"))))) [nn nn nn]");
+
+    test_expect_table("| abc | def |\n| --- | --- |\n",
+                      "(document (table (table_row (table_cell (text \"abc\")) (table_cell (text \"def\"))))) "
+                      "[nn]");
+}
+
+/* 段落の直後の表: 段落の最後の行をヘッダ行とし、前の行は段落として残る */
+NAOS_TEST(block_table_takes_last_paragraph_line)
+{
+    test_expect_table("p\nq\na|b\n-|-\nc\n", "(document (paragraph (text \"p\") (soft_break) (text \"q\")) "
+                                             "(table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))) "
+                                             "(table_row (table_cell (text \"c\")) (table_cell)))) [nn nn]");
+
+    /* リンク参照定義を除いた後の最後の行がヘッダ行になる */
+    test_expect_table("[x]: /u\na|b\n-|-\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))))) [nn]");
+
+    /* 区切り行は段落を中断する位置でだけ表を始める（段落がなければ段落の行） */
+    test_expect_no_table("-|-\na\n", "(document (paragraph (text \"-|-\") (soft_break) (text \"a\")))");
+}
+
+/* Setext 見出し、区切り線、リスト項目の開始が区切り行より優先する */
+NAOS_TEST(block_setext_heading_and_list_take_priority)
+{
+    test_expect_no_table("a\n-\n", "(document (heading level=2 (text \"a\")))");
+    test_expect_no_table("a|b\n---\n", "(document (heading level=2 (text \"a|b\")))");
+    test_expect_no_table(
+        "a | b\n- | -\n",
+        "(document (paragraph (text \"a | b\")) (list bullet tight (item (paragraph (text \"| -\")))))");
+}
+
+/* 字下げ 4 以上の区切り行では始まらず、表の後の字下げ 4 以上の行は表を終えて字下げコードになる */
+NAOS_TEST(block_indentation)
+{
+    test_expect_no_table("a|b\n    -|-\n", "(document (paragraph (text \"a|b\") (soft_break) (text \"-|-\")))");
+
+    test_expect_table("a|b\n   -|-\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))))) [nn]");
+
+    test_expect_table("a|b\n-|-\n    c\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\")))) "
+                      "(code_block \"c\\n\")) [nn]");
+}
+
+/* 遅延継続の位置の区切り行では表は始まらない。表は遅延継続の行を受け付けない */
+NAOS_TEST(block_lazy_continuation)
+{
+    test_expect_no_table("> a|b\n-|-\n",
+                         "(document (block_quote (paragraph (text \"a|b\") (soft_break) (text \"-|-\"))))");
+
+    test_expect_table("> a|b\n> -|-\nc\n",
+                      "(document (block_quote (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))))) "
+                      "(paragraph (text \"c\"))) [nn]");
+
+    test_expect_table("- a|b\n  -|-\n  c\n",
+                      "(document (list bullet tight (item (table (table_row (table_cell (text \"a\")) "
+                      "(table_cell (text \"b\"))) (table_row (table_cell (text \"c\")) (table_cell)))))) [nn nn]");
+}
+
+/* `\` の直後の `\|` は区切りにならず、その `\` 1 個を除く（`\\` を対として扱わない） */
+NAOS_TEST(block_escaped_pipes)
+{
+    test_expect_table("a|b\n-|-\nc\\\\|d|e\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))) "
+                      "(table_row (table_cell (text \"c|d\")) (table_cell (text \"e\"))))) [nn nn]");
+
+    test_expect_table("`a\\|b` | c\n--- | ---\n",
+                      "(document (table (table_row (table_cell (code \"a|b\")) (table_cell (text \"c\"))))) [nn]");
+}
+
+/* `|` のないヘッダ行と区切り行（1 列の表） */
+NAOS_TEST(block_single_column_without_pipes)
+{
+    test_expect_table("a\n:-\nb\n",
+                      "(document (table (table_row (table_cell (text \"a\"))) (table_row (table_cell (text \"b\"))))) "
+                      "[l l]");
+
+    test_expect_table("a\n-:\n", "(document (table (table_row (table_cell (text \"a\"))))) [r]");
+}
+
+/*
+ * 表の途中の行は、空行と他のブロックの開始を除いて、`|` の有無にかかわらずデータ行になる。`|` だけの行（セル 0 個）も
+ * データ行で、すべてのセルを空で補う（仕様の文章に従う）
+ */
+NAOS_TEST(block_rows_without_pipes)
+{
+    test_expect_table("a|b\n-|-\n|\nc\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))) "
+                      "(table_row (table_cell) (table_cell)) "
+                      "(table_row (table_cell (text \"c\")) (table_cell)))) [nn nn nn]");
+
+    test_expect_table("a|b\n-|-\n# h\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\")))) "
+                      "(heading level=1 (text \"h\"))) [nn]");
+
+    /* テーブルを外すと全体が Setext 見出しになる（段落にならない） */
+    test_expect_table_tree("a|b\n-|-\n---\n",
+                           "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\")))) "
+                           "(thematic_break)) [nn]");
+
+    test_expect_table("a|b\n-|-\n2. x\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\")))) "
+                      "(list ordered start=2 tight (item (paragraph (text \"x\"))))) [nn]");
+}
+
+/* ヘッダ行と区切り行のセルの数が違えば表を作らず、後の行の組で改めて判定する */
+NAOS_TEST(block_cell_count_mismatch)
+{
+    test_expect_no_table("a|b\n-|-|-\n", "(document (paragraph (text \"a|b\") (soft_break) (text \"-|-|-\")))");
+
+    test_expect_table("a | b\n-|-|-\nc | d\n-|-\n",
+                      "(document (paragraph (text \"a | b\") (soft_break) (text \"-|-|-\")) "
+                      "(table (table_row (table_cell (text \"c\")) (table_cell (text \"d\"))))) [nn]");
+}
+
+/* 表の後の空行で表が終わり、続く表は別の表になる */
+NAOS_TEST(block_consecutive_tables)
+{
+    test_expect_table("a|b\n:-|-:\n\nc\n-\n\nd\n:-:\n",
+                      "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\")))) "
+                      "(heading level=2 (text \"c\")) "
+                      "(table (table_row (table_cell (text \"d\"))))) [lr] [c]");
+}
+
+/*
+ * 列 TEST_WIDE_COLUMNS のヘッダに続く TEST_WIDE_ROWS 行の入力を作る。row_bytes が 0 なら各行は "b"、そうでなければ
+ * row_bytes 個の 'b'。呼び出し側が amark_free で解放する
+ */
+static char *test_wide_input(size_t row_bytes, size_t *len)
+{
+    amark_buffer_t buf;
+    char *data = NULL;
+    size_t i;
+    size_t j;
+
+    amark_buffer_init(&buf);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&buf, '|'));
+    for (i = 0; i < TEST_WIDE_COLUMNS; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "a|"));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "\n|"));
+    for (i = 0; i < TEST_WIDE_COLUMNS; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "-|"));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&buf, '\n'));
+    for (i = 0; i < TEST_WIDE_ROWS; i++)
+    {
+        for (j = 0; j < ((row_bytes == 0) ? 1u : row_bytes); j++)
+        {
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&buf, 'b'));
+        }
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_char(&buf, '\n'));
+    }
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_detach(&buf, &data, len));
+
+    return data;
+}
+
+/* 表の各行のセルの数が columns か */
+static bool test_rows_have_cells(const amark_node_t *table, size_t columns)
+{
+    amark_node_t *row;
+
+    for (row = amark_node_get_first_child(table); row != NULL; row = amark_node_get_next(row))
+    {
+        if (test_child_count(row) != columns)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
+ * 補完の予算: 300 列のヘッダに 1 セルの短い行を 300 行続けると、行ごとに 299 個の空セルを補う。読んだバイト数は
+ * 65536 より小さいので予算は 65536 で、299 * 219 = 65481 は収まり 299 * 220 = 65780 は超えるため、220 行目の
+ * データ行から表が終わり、残りの 81 行は段落になる
+ */
+NAOS_TEST(block_autofill_budget_ends_table)
+{
+    amark_dialect_t *dialect = test_block_dialect(true);
+    size_t accepted = TEST_MIN_AUTOFILL / (TEST_WIDE_COLUMNS - 1u);
+    size_t len = 0;
+    char *input = test_wide_input(0, &len);
+    amark_node_t *doc = test_block_parse(dialect, input, len, false);
+    amark_node_t *table = amark_node_get_first_child(doc);
+    amark_node_t *rest = amark_node_get_next(table);
+    amark_node_t *child;
+    size_t soft_breaks = 0;
+    char *bulk_dump;
+    char *bytewise_dump;
+
+    NAOS_CHECK_UINT_EQ(219u, accepted);
+    NAOS_REQUIRE_TRUE(test_node_is(table, AMARK_SYNTAX_TABLE_KIND_NAME));
+    NAOS_CHECK_UINT_EQ(1u + accepted, test_child_count(table));
+    NAOS_CHECK_TRUE(test_rows_have_cells(table, TEST_WIDE_COLUMNS));
+    NAOS_REQUIRE_TRUE(test_node_is(rest, "paragraph"));
+    NAOS_CHECK_NULL(amark_node_get_next(rest));
+    for (child = amark_node_get_first_child(rest); child != NULL; child = amark_node_get_next(child))
+    {
+        soft_breaks += test_node_is(child, "soft_break") ? 1u : 0u;
+    }
+    NAOS_CHECK_UINT_EQ(TEST_WIDE_ROWS - accepted - 1u, soft_breaks);
+
+    bulk_dump = test_block_dump_doc(doc);
+    bytewise_dump = test_block_dump(dialect, input, len, true);
+    NAOS_CHECK_STR_EQ(bulk_dump, bytewise_dump);
+
+    amark_free(bytewise_dump);
+    amark_free(bulk_dump);
+    amark_node_destroy(doc);
+    amark_free(input);
+    amark_dialect_destroy(dialect);
+}
+
+/* 予算は読んだバイト数に比例して増える: 不足のセルの数より長い行が続くなら、すべての行が表に入る */
+NAOS_TEST(block_autofill_budget_grows_with_input)
+{
+    amark_dialect_t *dialect = test_block_dialect(true);
+    size_t len = 0;
+    char *input = test_wide_input(TEST_LONG_ROW_BYTES, &len);
+    amark_node_t *doc = test_block_parse(dialect, input, len, false);
+    amark_node_t *table = amark_node_get_first_child(doc);
+
+    NAOS_REQUIRE_TRUE(test_node_is(table, AMARK_SYNTAX_TABLE_KIND_NAME));
+    NAOS_CHECK_UINT_EQ(1u + TEST_WIDE_ROWS, test_child_count(table));
+    NAOS_CHECK_TRUE(test_rows_have_cells(table, TEST_WIDE_COLUMNS));
+    NAOS_CHECK_NULL(amark_node_get_next(table));
+
+    amark_node_destroy(doc);
+    amark_free(input);
+    amark_dialect_destroy(dialect);
+}
+
+/* 解析ごとの状態: 予算は解析ごとに作り直され、同じ方言の次の解析に持ち越さない */
+NAOS_TEST(block_autofill_budget_is_per_parse)
+{
+    amark_dialect_t *dialect = test_block_dialect(true);
+    size_t len = 0;
+    char *input = test_wide_input(0, &len);
+    amark_node_t *first = test_block_parse(dialect, input, len, false);
+    amark_node_t *second = test_block_parse(dialect, input, len, false);
+
+    NAOS_CHECK_UINT_EQ(test_child_count(amark_node_get_first_child(first)),
+                       test_child_count(amark_node_get_first_child(second)));
+
+    amark_node_destroy(second);
+    amark_node_destroy(first);
+    amark_free(input);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 確保の失敗: 表を含む文書の解析で確保の n 回目の失敗を成功するまで順に注入し、各回で確保失敗のエラーになって
+ * 文書を返さないか、成功して一括の解析と同じ木になることを確かめる（後片付けの後の生存ブロック数 0 は teardown が
+ * 確かめる）
+ */
+NAOS_TEST(block_allocation_failure)
+{
+    static const char input[] = "p\n| a | b |\n|:-|-:|\n| `c\\|` | d |\n| e |\n";
+    amark_dialect_t *dialect = test_block_dialect(true);
+    char *expected = test_block_dump(dialect, input, sizeof(input) - 1u, false);
+    size_t successes;
+
+    NAOS_CHECK_TRUE(strstr(expected, "(code \"c|\")") != NULL);
+    NAOS_CHECK_TRUE(strstr(expected, " [lr lr lr]") != NULL);
+
+    for (successes = 0;; successes++)
+    {
+        amark_node_t *doc = NULL;
+        amark_error_t err;
+
+        test_allocator_fail_after(successes);
+        err = amark_parser_parse(dialect, input, sizeof(input) - 1u, NULL, &doc);
+        test_allocator_never_fail();
+
+        if (err == AMARK_OK)
+        {
+            char *dump = test_block_dump_doc(doc);
+
+            NAOS_CHECK_STR_EQ(expected, dump);
+            amark_free(dump);
+            amark_node_destroy(doc);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_NULL(doc);
+    }
+
+    amark_free(expected);
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(syntax_table,
     NAOS_SET_SETUP(install_allocator),
@@ -982,8 +1525,28 @@ NAOS_SUITE(syntax_table_rule,
     NAOS_ADD_TEST(table_column_alignment_rejects_invalid_arguments)
 )
 
+NAOS_SUITE(syntax_table_block,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(block_spec_examples),
+    NAOS_ADD_TEST(block_table_takes_last_paragraph_line),
+    NAOS_ADD_TEST(block_setext_heading_and_list_take_priority),
+    NAOS_ADD_TEST(block_indentation),
+    NAOS_ADD_TEST(block_lazy_continuation),
+    NAOS_ADD_TEST(block_escaped_pipes),
+    NAOS_ADD_TEST(block_single_column_without_pipes),
+    NAOS_ADD_TEST(block_rows_without_pipes),
+    NAOS_ADD_TEST(block_cell_count_mismatch),
+    NAOS_ADD_TEST(block_consecutive_tables),
+    NAOS_ADD_TEST(block_autofill_budget_ends_table),
+    NAOS_ADD_TEST(block_autofill_budget_grows_with_input),
+    NAOS_ADD_TEST(block_autofill_budget_is_per_parse),
+    NAOS_ADD_TEST(block_allocation_failure)
+)
+
 NAOS_MAIN(
     NAOS_ADD_SUITE(syntax_table),
-    NAOS_ADD_SUITE(syntax_table_rule)
+    NAOS_ADD_SUITE(syntax_table_rule),
+    NAOS_ADD_SUITE(syntax_table_block)
 )
 /* clang-format on */
