@@ -15,6 +15,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 /*
@@ -210,10 +211,28 @@ static bool in_link_scope(const amark_markdown_context_t *ctx, size_t index)
 }
 
 /*
- * soft break の次の出力が行頭で安全か（8.3、8.4）: 次に出力されるノードが text で最初の文字が `- + = # > ~`・数字・
- * 空白・タブでない（行の内容の途中で書いたエスケープのまま行頭に来ても、ブロックの構文を始めず、行頭の空白として
- * 除かれない）、または emphasis / strong / code / オートリンクの形でない link / image。それ以外（HTML inline、
- * オートリンク、soft break・line break、フックを持つ種別、閉じの記法、ブロックの端）は安全でない
+ * text の最初の文字 c が行頭で安全か: `- + = # > ~`・数字・空白・タブでなく、レンダラに登録したテキストのエスケープの
+ * 対象の文字でもない。登録のエスケープは行の内容の先頭になりうるか（折り返し候補の直後を含む）で判定を変えうるが、
+ * 折り返し候補にした soft break は再パースで text の中の空白になり、その空白は直前の出力によって折り返し候補に
+ * ならない（code や link の開きの直後など）。そのため、対象の文字の前の soft break を折り返し候補にすると、2 回目の
+ * 出力でエスケープの判定が変わりうる（冪等性、9.3）。改行のまま書けば、再パースした木でも soft break のままになる
+ */
+static bool line_start_char_safe(const amark_markdown_context_t *ctx, unsigned char c)
+{
+    if ((c == ' ') || (c == '\t') || ((c >= '0') && (c <= '9')) || (strchr("-+=#>~", (int)c) != NULL))
+    {
+        return false;
+    }
+
+    return (c >= 0x80u) || ((ctx->renderer->escaper_chars[c >> 6] & (((uint64_t)1u) << (c & 63u))) == 0);
+}
+
+/*
+ * soft break の次の出力が行頭で安全か（8.3、8.4）: 次に出力されるノードが text で最初の文字が行頭で安全
+ * （line_start_char_safe。行の内容の途中で書いたエスケープのまま行頭に来ても、ブロックの構文を始めず、行頭の空白
+ * として除かれず、登録のエスケープの判定を変えない）、または emphasis / strong / code / オートリンクの形でない
+ * link / image。それ以外（HTML inline、オートリンク、soft break・line break、フックを持つ種別、閉じの記法、
+ * ブロックの端）は安全でない
  */
 static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
@@ -234,7 +253,7 @@ static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amar
         /* text として書く code・HTML inline は text と同じく最初の文字で判定する（literal は 1 バイト以上） */
         literal = amark_node_get_literal(next);
         c = (unsigned char)literal.data[0];
-        return (c != ' ') && (c != '\t') && ((c < '0') || (c > '9')) && (strchr("-+=#>~", (int)c) == NULL);
+        return line_start_char_safe(ctx, c);
     }
 
     switch (amark_node_get_type(next))
@@ -243,7 +262,7 @@ static bool next_line_start_safe(const amark_markdown_context_t *ctx, const amar
         /* 何も出力しない空の text は next_output が飛ばすため、literal は 1 文字以上 */
         literal = amark_node_get_literal(next);
         c = (unsigned char)literal.data[0];
-        return (c != ' ') && (c != '\t') && ((c < '0') || (c > '9')) && (strchr("-+=#>~", (int)c) == NULL);
+        return line_start_char_safe(ctx, c);
 
     case AMARK_NODE_EMPHASIS:
     case AMARK_NODE_STRONG:

@@ -129,7 +129,7 @@ Amark は木を編集できるが、編集した結果を Markdown として書�
 #### Acceptance Criteria
 1. While 折り返し幅が 0（既定）である, the Markdown Renderer shall 段落を折り返さず、soft break の位置だけで改行する
 2. Where 折り返し幅が 1 以上である, the Markdown Renderer shall 段落の行を、行頭プレフィックスを含む桁数（コードポイントの数）が幅を超えないように、text の中の単語の間の空白 1 つの位置で改行する
-3. Where 折り返し幅が 1 以上である, the Markdown Renderer shall 段落の soft break を空白と同じ折り返し候補として扱い、改行しない位置では空白 1 つとして出力する（直後の内容が次項の改行しない条件に当たる soft break は改行のまま出力する）
+3. Where 折り返し幅が 1 以上である, the Markdown Renderer shall 段落の soft break を空白と同じ折り返し候補として扱い、改行しない位置では空白 1 つとして出力する（直後の内容が次項の改行しない条件に当たる soft break と、直後の text が登録したテキストのエスケープ（10.10）の対象の文字で始まる soft break は改行のまま出力する）
 4. The Markdown Renderer shall 次の行の先頭がブロックの構文を始めうる文字・HTML inline・数字になる位置、連続する空白の位置、および code span・HTML inline・リンク先・title・見出し・コードブロック・HTML block の中では改行しない
 5. When 改行できる位置がないまま行が幅を超える, the Markdown Renderer shall その行を幅を超えたまま出力する
 

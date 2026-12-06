@@ -1635,8 +1635,10 @@ NAOS_TEST(text_escaper_receives_text_offset_and_line_start)
 }
 
 /*
- * 折り返しが有効な段落では、折り返し候補の空白（text の中、前の text の末尾、soft break）の直後は行の内容の先頭に
- * なりうるとして判定関数に渡る。折り返さない段落の空白の直後は行の内容の先頭でない
+ * 折り返しが有効な段落では、折り返し候補の空白（text の中、前の text の末尾）の直後は行の内容の先頭になりうるとして
+ * 判定関数に渡る。登録の対象の文字で始まる text の前の soft break は折り返し候補にせず改行のまま書く（再パースで
+ * text の中の空白になると、直前の出力によっては折り返し候補にならず、判定が変わりうる。冪等性）。折り返さない段落の
+ * 空白の直後は行の内容の先頭でない
  */
 NAOS_TEST(text_escaper_line_start_includes_wrap_positions)
 {
@@ -1660,7 +1662,7 @@ NAOS_TEST(text_escaper_line_start_includes_wrap_positions)
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
     test_escape_init(&escape, TEST_DECIDE_LINE_START);
     NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ":", test_decide, &escape));
-    test_check_render(renderer, doc, "aaaa\n\\:b\n\nc \\:d\n\ne \\:f\n");
+    test_check_render(renderer, doc, "aaaa\n\\:b\n\nc \\:d\n\ne\n\\:f\n");
     NAOS_REQUIRE_UINT_EQ(3, escape.count);
     test_check_call(&escape, 0, "aaaa :b", 5, true);
     test_check_call(&escape, 1, ":d", 0, true);
@@ -1678,6 +1680,64 @@ NAOS_TEST(text_escaper_line_start_includes_wrap_positions)
     amark_markdown_renderer_destroy(renderer);
     amark_markdown_renderer_destroy(plain);
     amark_node_destroy(doc);
+}
+
+/*
+ * 空白 2 つの形式の line break は、直前の出力がフックを持つ葉のノードの出力ならバックスラッシュの形式で書く（フックの
+ * 出力が行の内容として残るとは限らない。GFM のタスクのマーカー `[ ] ` の後の空白は改行を含めてマーカーに読み進め
+ * られる）。フックを持ち子を取りうるインラインの種別の端は強調の端と同じく越えて、行が HTML inline とその端だけなら
+ * バックスラッシュの形式にする（端の出力は生 HTML のタグでありうる）。前が text なら空白 2 つの形式のまま
+ */
+NAOS_TEST(spaces_line_break_after_hook_output_uses_backslash)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *pin = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    test_probe_t pin_probe;
+    test_probe_t span_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+
+    node = test_paragraph(doc, "a");
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "b");
+    node = test_paragraph(doc, "a");
+    (void)test_kind_child(node, pin);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "b");
+    node = test_kind_child(test_paragraph(doc, "a"), span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "c");
+    node = test_kind_child(test_child(doc, AMARK_NODE_PARAGRAPH), span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "c");
+    node = test_child(doc, AMARK_NODE_PARAGRAPH);
+    (void)test_kind_child(node, span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "d");
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_probe_init(&pin_probe);
+    pin_probe.enter_text = "[ ] ";
+    test_probe_init(&span_probe);
+    span_probe.enter_text = "<s>";
+    span_probe.exit_text = "</s>";
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pin, test_probe_hook, &pin_probe));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &span_probe));
+
+    test_check_render(renderer, doc, "a  \nb\n\na[ ] \\\nb\n\na<s>  \nc</s>\n\n<s>\\\nc</s>\n\n<s></s>\\\nd\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
 }
 
 /* user_data の文字列を amark_markdown_context_write_escaped で書くフック */
@@ -2516,6 +2576,7 @@ NAOS_SUITE(markdown_hook,
     NAOS_ADD_TEST(text_escaper_is_not_called_for_builtin_escapes),
     NAOS_ADD_TEST(text_escaper_receives_text_offset_and_line_start),
     NAOS_ADD_TEST(text_escaper_line_start_includes_wrap_positions),
+    NAOS_ADD_TEST(spaces_line_break_after_hook_output_uses_backslash),
     NAOS_ADD_TEST(text_escaper_applies_to_write_escaped),
     NAOS_ADD_TEST(text_escaper_multiple_registrations),
     NAOS_ADD_TEST(text_escaper_rejects_invalid_arguments),

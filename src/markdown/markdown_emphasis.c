@@ -290,9 +290,45 @@ bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_
 }
 
 /*
+ * node の直前の出力がフックを持つ葉のノードの出力か。葉のフックの出力は組み込みから見えず、再パースで行の内容として
+ * 残るとは限らない（GFM のタスクのマーカー `[ ] ` の後の空白は、改行を含めてマーカーに読み進められる）。子を取りうる
+ * 種別のフックの端は only_html_before で扱う（GFM の取り消し線の `<del>` は再パースで HTML inline になるので、
+ * HTML inline の後と同じ判定にしないと 2 回目の出力が変わる）。前の出力を 1 つ探すだけなので、何も出力しない
+ * ノードの並びに比例する
+ */
+static bool hook_output_before(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found;
+
+    if (node == ctx->root)
+    {
+        return false;
+    }
+
+    found = find_output(ctx, amark_node_get_parent(node), amark_node_get_previous(node), NULL, false, &end);
+
+    return (found != NULL) && has_hook(ctx, found) && amark_node_kind_is_leaf(amark_node_get_kind(found));
+}
+
+/*
+ * only_html_before で端を越える inline の container か: emphasis / strong と、フックを持ち子を取りうるインラインの種別
+ * （フックの出力は組み込みから見えず、生 HTML のタグで書かれうる。GFM の取り消し線の `<del>` と `</del>` は再パース
+ * で HTML inline になる）。開きの端はタグとして数え、閉じの端は内容へ下りる
+ */
+static bool html_edge_container(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_kind_t *kind = amark_node_get_kind(node);
+
+    return is_emphasis(node) || (has_hook(ctx, node) && !amark_node_kind_is_leaf(kind) &&
+                                 (amark_node_kind_get_category(kind) == AMARK_NODE_CATEGORY_INLINE));
+}
+
+/*
  * node の前の出力が HTML inline だけでブロックの内容の端に達するか（行が HTML のタグだけになり、空白 2 つの
  * 形式では HTML block の開始になりうる）。前の出力を HTML inline の間だけさかのぼり、emphasis / strong の端は
- * 越えて続ける（フックを持つ強調も、計画と同じく開き・閉じを組み込みに委譲するものとして扱う）。開きの端はタグと
+ * 越えて続ける（フックを持つ強調も、計画と同じく開き・閉じを組み込みに委譲するものとして扱う。フックを持ち子を
+ * 取りうるインラインの種別の端も同じく越える: html_edge_container）。開きの端はタグと
  * して数え（生 HTML で書く強調の開きタグは再パースで HTML inline になる。区切りで書く強調は再パースでも強調の
  * ため同じ判定になる。9.3）、閉じの端は数えずに内容へ下りる（空でない強調の内容は出力を持ち、HTML inline なら
  * タグとして数え、それ以外なら偽になるため、閉じタグを数えるのと同じ判定になる）。line break ごとに直前の HTML
@@ -317,9 +353,9 @@ static bool only_html_before(const amark_markdown_context_t *ctx, const amark_no
         found = find_output(ctx, container, found, NULL, false, &end);
         if (found == NULL)
         {
-            if (is_emphasis(end) && (end != ctx->root))
+            if (html_edge_container(ctx, end) && (end != ctx->root))
             {
-                /* 強調の開きの端（生 HTML なら開きタグ）を越えて、強調の前の兄弟から続ける */
+                /* 強調・フックを持つインラインの開きの端（生 HTML なら開きタグ）を越えて、その前の兄弟から続ける */
                 any = true;
                 container = amark_node_get_parent(end);
                 found = amark_node_get_previous(end);
@@ -329,9 +365,9 @@ static bool only_html_before(const amark_markdown_context_t *ctx, const amark_no
             return any && (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK);
         }
 
-        if (is_emphasis(found))
+        if (html_edge_container(ctx, found))
         {
-            /* 強調の閉じの端を越えて、強調の最後の子から続ける */
+            /* 強調・フックを持つインラインの閉じの端を越えて、その最後の子から続ける */
             container = found;
             found = amark_node_get_last_child(found);
             continue;
@@ -410,13 +446,14 @@ amark_md_line_break_form_t amark_md_line_break_form(const amark_markdown_context
      * 空白 2 つの形式は、行の内容がない位置（段落・見出しの先頭、soft break・line break の直後）では空行になり、
      * 区切りで書く強調の最初の子では開きの直後が空白になって開けず、行が HTML のタグだけなら HTML block の開始に
      * なりうるため、バックスラッシュの形式で書く（再パースは元と同じ）。生 HTML で書く強調の最初の子は開きタグの
-     * 後で、再パースでは HTML inline の後になるため、HTML inline の後と同じに判定する（9.3）
+     * 後で、再パースでは HTML inline の後になるため、HTML inline の後と同じに判定する（9.3）。直前の出力がフックの
+     * 出力なら、その出力が行の内容として残るか分からないため、同じくバックスラッシュの形式で書く
      */
     before = amark_md_neighbor(ctx, node, false);
     if ((before == AMARK_MD_NEIGHBOR_BLOCK_EDGE) ||
         ((before == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE) && !opening_edge_raw(ctx, node)) ||
         (before == AMARK_MD_NEIGHBOR_LINE_BREAK) || (before == AMARK_MD_NEIGHBOR_SOFT_BREAK) ||
-        only_html_before(ctx, node))
+        hook_output_before(ctx, node) || only_html_before(ctx, node))
     {
         return AMARK_MD_LINE_BREAK_FORM_BACKSLASH;
     }

@@ -414,3 +414,13 @@ target_sources(amark_test_support PRIVATE support/test_gfm.c)
 naos_add_executable(amark_gfm_spec_test SOURCES gfm_spec_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_gfm_spec_test)
 target_compile_definitions(amark_gfm_spec_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 往復テスト（要件 9.9）。固定した GFM 仕様の全 672 例を、適合テストと同じ例ごとの方言で「解析 → Markdown →
+# 解析」し、元の木と解析し直した木の HTML（方言の規則の出力を登録し、生 HTML と危険な URL を許可。折り返しでは
+# soft break を空白）のバイト比較と、解析し直した木の再描画の同一性を、markdown-renderer の往復テストと同じ設定 4 組
+# （既定、別記法 A、別記法 B、折り返し幅 20）で確かめる。全規則の GFM 方言で、表・取り消し線・タスクのマーカー・URL を
+# 混ぜた乱択入力（固定の種、件数固定。メールアドレス風のテキストを生む `@` と `&` は字句に含めない）も同じ 4 組で
+# 確かめる。除外の一覧なし、失敗の報告、処理後の生存ブロック数 0
+naos_add_executable(amark_gfm_roundtrip_test SOURCES gfm_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_roundtrip_test)
+target_compile_definitions(amark_gfm_roundtrip_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
