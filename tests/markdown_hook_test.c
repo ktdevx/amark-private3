@@ -2218,7 +2218,8 @@ NAOS_TEST(single_line_breaks_follow_emphasis_plan)
 static amark_error_t test_range_args_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
                                           amark_node_iter_event_t event, void *user_data)
 {
-    static const char invalid[] = {'a', '0', ' ', '\t', '\n', '\0', (char)0x7f, (char)0x80, (char)0xff};
+    /* 文字列リテラルで書く（MSVC は (char)0x80 などの定数の切り詰めを C4310 で警告する）。末尾の NUL は数えない */
+    static const char invalid[] = "a0 \t\n\0\x7f\x80\xff";
     static const char valid[] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
     size_t *failures = (size_t *)user_data;
     size_t i;
@@ -2226,7 +2227,7 @@ static amark_error_t test_range_args_hook(amark_markdown_context_t *ctx, const a
     (void)node;
     (void)event;
 
-    for (i = 0; i < sizeof(invalid); i++)
+    for (i = 0; i < sizeof(invalid) - 1; i++)
     {
         if (amark_markdown_context_push_byte_escape(ctx, invalid[i]) != AMARK_ERROR_INVALID_ARGUMENT)
         {

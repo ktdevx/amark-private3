@@ -119,12 +119,15 @@ static bool test_matches(const char *text)
 /* prefix + name + suffix を buffer に組み立てて NUL 終端する */
 static void test_build(char *buffer, const char *prefix, const char *name, const char *suffix)
 {
-    size_t total = strlen(prefix) + strlen(name) + strlen(suffix);
+    size_t prefix_len = strlen(prefix);
+    size_t name_len = strlen(name);
+    size_t suffix_len = strlen(suffix);
 
-    NAOS_REQUIRE_TRUE(total < TEST_TAG_BUFFER_SIZE);
-    strcpy(buffer, prefix);
-    strcat(buffer, name);
-    strcat(buffer, suffix);
+    NAOS_REQUIRE_TRUE(prefix_len + name_len + suffix_len < TEST_TAG_BUFFER_SIZE);
+    memcpy(buffer, prefix, prefix_len);
+    memcpy(buffer + prefix_len, name, name_len);
+    memcpy(buffer + prefix_len + name_len, suffix, suffix_len);
+    buffer[prefix_len + name_len + suffix_len] = '\0';
 }
 
 /* name を大文字にした文字列を buffer に書く */
