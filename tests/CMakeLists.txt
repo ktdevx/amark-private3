@@ -279,3 +279,46 @@ amark_target_warnings(amark_cmark_pathological_test)
 # あることと、後片付けの後の生存ブロック数 0 を確かめる
 naos_add_executable(amark_cmark_error_test SOURCES cmark_error_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_cmark_error_test)
+
+# markdown-renderer
+# 描画の入口のテスト（引数、設定の検証、追記、区切り、起点の末尾、決定性、フックの登録、巻き戻し、資源）
+naos_add_executable(amark_markdown_render_test SOURCES markdown_render_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_render_test)
+
+# 文脈依存のエスケープのテスト（text のエスケープ表の各行の出力と、commonmark で再パースした text の一致）
+naos_add_executable(amark_markdown_escape_test SOURCES markdown_escape_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_escape_test)
+
+# 標準ブロック種別（リスト以外）の出力のテスト（見出しの形式の選択、区切り線の文字、フェンス、HTML block、
+# ブロック引用のプレフィックスと空行の `>`、空白の保持と除去、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_block_test SOURCES markdown_block_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_block_test)
+
+# 標準インライン種別（強調以外）の出力のテスト（soft break、line break の 2 形式、コードスパン、リンクと画像、
+# オートリンクの形と子の省略、HTML inline、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_inline_test SOURCES markdown_inline_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_inline_test)
+
+# 強調の区切り文字の計画のテスト（単語内、日本語の文、非 ASCII の句読点の隣の置換、入れ子と隣接の区切り、両用の開き、
+# 内容の先頭・末尾の空白、リンクの中の強調、優先記号の設定、commonmark で再パースした HTML の一致）
+naos_add_executable(amark_markdown_emphasis_test SOURCES markdown_emphasis_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_emphasis_test)
+
+# 整形オプションのテスト（各記法の選択の出力、段落の折り返し: 幅 20、行頭がブロックの構文を始めうる位置と連続する
+# 空白で折り返さないこと、プレフィックスを含む桁、長い単語、soft break の詰め直しと保持、見出し・コード・リンク先・
+# title で折り返さないこと、commonmark で再パースした HTML の一致と再描画の同一性）
+naos_add_executable(amark_markdown_options_test SOURCES markdown_options_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_options_test)
+
+# フックのテスト（拡張種別への追加と呼び出しの回数、標準種別の上書き・置き換え・解除、利用者データ、子の省略の後の
+# EXIT とフレーム・プレフィックスの釣り合い、組み込みへの委譲、未登録の拡張種別の透過と区切り、フックのエラーでの
+# 中止と巻き戻し、コンテキストの各操作、プレフィックスの自動の戻しと不正な操作、パーサなしの登録）
+naos_add_executable(amark_markdown_hook_test SOURCES markdown_hook_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_hook_test)
+
+# 往復テストと冪等性テスト（CommonMark 仕様 0.31.2 の全 652 例。設定 4 組: 既定、別記法 A、別記法 B、折り返し幅 20。
+# 各組で、元の木と出力を再パースした木の HTML（生 HTML と危険な URL を許可。折り返しでは soft break を空白）の
+# バイト比較と、再パースした木の再描画の同一性を確かめる。除外一覧（初期は空）、失敗の報告、処理後の生存ブロック数 0）
+naos_add_executable(amark_markdown_roundtrip_test SOURCES markdown_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_markdown_roundtrip_test)
+target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
