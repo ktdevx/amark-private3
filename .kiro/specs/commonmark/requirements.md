@@ -105,6 +105,7 @@
 6. If 閉じ括弧に対応する宛先も定義済みの参照もない, the CommonMark Module shall 開き括弧と閉じ括弧をテキストとして扱い、括弧の中の内容は通常どおり解釈する
 7. The CommonMark Module shall 参照の照合で、ラベルを Unicode の大文字小文字の畳み込みと連続する空白の 1 個のスペースへの置き換えで正規化して比べる
 8. The CommonMark Module shall コードスパン、オートリンク、生 HTML を、強調とリンクの括弧より優先して左から順に解釈する
+9. The CommonMark Module shall 1 の left-flanking / right-flanking と前後の句読点の判定を、規則の層の非公開の共有部品（`syntax_internal.h`）として 1 か所で提供し、強調の規則と gfm の取り消し線の規則が同じ判定を使えるようにする（gfm による改訂。判定の置き場所だけを移し、強調の挙動は変えない。共有部品は公開しない）
 
 ### Requirement 8: 仕様適合
 **Objective:** As a Amark の開発者, I want 固定した版の CommonMark 仕様の例がすべて通ることを自動で確かめたい, so that 仕様からの逸脱を早期に検出できる

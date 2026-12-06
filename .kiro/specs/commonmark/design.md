@@ -156,7 +156,7 @@ src/
 │   ├── syntax_internal.h                # 非公開: 共有部品の宣言、定義の値の型、名前空間、上限の定数
 │   ├── syntax_entity_data.c             # 生成物: 名前付き文字参照の表（名前の昇順）。先頭に出典・SHA-256・ライセンス
 │   ├── syntax_case_fold_data.c          # 生成物: 大文字小文字の畳み込みの表だけ。先頭に出典・版・SHA-256・ライセンス
-│   ├── syntax_chars.c                   # 共有部品: ASCII 句読点の判定、前後の文字の復号（後方は amark_utf8_decode_previous）、畳み込み。Unicode の句読点・空白は unicode_class に委ねる
+│   ├── syntax_chars.c                   # 共有部品: ASCII 句読点の判定、前後の文字の復号（後方は amark_utf8_decode_previous）、flanking の判定（強調と gfm の取り消し線が使う）、畳み込み。Unicode の句読点・空白は unicode_class に委ねる
 │   ├── syntax_entity_decode.c           # 共有部品: 文字参照の照合と復号（名前付き・10 進・16 進）、エスケープと文字参照の解決（unescape）
 │   ├── syntax_link_scan.c               # 共有部品: ラベルの走査と正規化、リンクの宛先・title の走査
 │   ├── syntax_html_scan.c               # 共有部品: HTML の開き・閉じタグ、コメント、処理命令、宣言、CDATA の走査、HTML ブロックの開始・終了条件
@@ -290,6 +290,7 @@ graph TB
 | 6.7 | 生 HTML | HtmlInlineExtension, HtmlScan | インライン構文 `<` | — |
 | 6.8 | オートリンク | AutolinkExtension | インライン構文 `<` | — |
 | 7.1, 7.2 | 強調 | EmphasisExtension, CharClass, UnicodeClass | デリミタ処理器 | — |
+| 7.9 | flanking の共有 | CharClass, EmphasisExtension | `amark_syntax_flanking` | — |
 | 7.3, 7.4, 7.5, 7.6 | リンク・画像 | LinkExtension, LinkScan | ブラケット API | — |
 | 7.7 | ラベルの正規化 | LinkScan, CharClass, UnicodeTables | `amark_syntax_normalize_label` | — |
 | 7.8 | 優先順位 | CodeSpanExtension, AutolinkExtension, HtmlInlineExtension, LinkExtension | 左から順の呼び出しと優先順位 | — |
@@ -317,7 +318,7 @@ graph TB
 | EntityTable | データ | 生成した名前付き文字参照の表 | 10.1, 10.5 | — | State |
 | UnicodeClass | 共有の非公開部品 | 句読点・空白の判定と生成した表（markdown-renderer と共有） | 7.1, 10.2, 10.5 | — | Service, State |
 | UnicodeTables | データ | 生成した畳み込みの表（規則の層の専用） | 10.2, 10.5 | — | State |
-| CharClass | 文字 | ASCII 句読点、前後の文字の復号、畳み込み | 6.1, 7.1, 7.7, 11.4 | UnicodeClass, UnicodeTables, foundation Utf8 (P0) | Service |
+| CharClass | 文字 | ASCII 句読点、前後の文字の復号、flanking、畳み込み | 6.1, 7.1, 7.7, 7.9, 11.4 | UnicodeClass, UnicodeTables, foundation Utf8 (P0) | Service |
 | EntityAndEscape | 文字 | 文字参照の復号、エスケープの解決 | 5.5, 6.2, 6.3, 7.3, 11.4 | EntityTable, CharClass (P0) | Service |
 | LinkScan | 走査 | ラベル、宛先、title | 5.7, 5.8, 7.3, 7.7, 9.5 | CharClass, EntityAndEscape (P0) | Service |
 | HtmlScan | 走査 | HTML の構造と HTML ブロックの条件 | 5.6, 6.7 | CharClass (P0) | Service |
@@ -569,7 +570,7 @@ bool amark_unicode_is_whitespace(uint32_t c);  /* 一般カテゴリ Zs、タブ
 | Field | Detail |
 |-------|--------|
 | Intent | flanking・エスケープ・ラベルの正規化のための文字の判定 |
-| Requirements | 6.1, 7.1, 7.7, 11.4 |
+| Requirements | 6.1, 7.1, 7.7, 7.9, 11.4 |
 
 **Contracts**: Service [x]
 
@@ -579,10 +580,14 @@ bool amark_syntax_is_ascii_punctuation(uint32_t c);   /* !"#$%&'()*+,-./:;<=>?@[
 uint32_t amark_syntax_char_before(amark_slice_t text, size_t offset); /* 直前の 1 文字。先頭なら '\n' */
 uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset);     /* その位置の 1 文字。末尾なら '\n' */
 size_t amark_syntax_case_fold(uint32_t c, uint32_t folded[3]);       /* 畳み込み先の個数（なければ c 自身の 1） */
+/* offset から長さ run_len の並びの left / right-flanking と、直前・直後が句読点か。出力引数は NULL なら書かない */
+void amark_syntax_flanking(amark_slice_t text, size_t offset, size_t run_len, bool *left, bool *right,
+                           bool *before_punct, bool *after_punct);
 ```
 - Unicode の句読点・空白の判定は UnicodeClass の `amark_unicode_is_punctuation` / `amark_unicode_is_whitespace` を `syntax_internal.h` 経由で使い、CharClass は同じ意味の関数を重複して定義しない
 - 畳み込みの表は二分探索で引く（対数時間）。`char_at` は foundation の `amark_utf8_decode`、`char_before` は foundation の `amark_utf8_decode_previous` で復号し、独自の後方の復号を持たない（入力は parser-core が正規化した妥当な UTF-8）。内容の先頭と末尾は CommonMark の規則どおり空白（行末）として扱う
-- Validation: `syntax_data_test.c`
+- flanking（7.1、7.9）: 直前の文字 `before = char_before(offset)`、直後の文字 `after = char_at(offset + run_len)` から、left-flanking（`after` が空白でない、かつ（`after` が句読点でない、または `before` が空白か句読点））と right-flanking（`before` が空白でない、かつ（`before` が句読点でない、または `after` が空白か句読点））を決める。空白と句読点は UnicodeClass の分類。利用者は強調の規則と gfm の取り消し線の規則（gfm による改訂で強調の規則から移した。判定は変えない）
+- Validation: `syntax_data_test.c`（flanking は直前・直後の空白・句読点・英数字の組み合わせ、内容の端、並びの長さ、Unicode の空白と句読点）
 
 #### EntityAndEscape
 
@@ -743,7 +748,7 @@ amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
 - 成立したら、内容の行末をスペースに置き換え、前後の両方がスペースで内容がスペースだけでなければ前後の 1 個ずつを除き、CODE の literal にして `append_node`。不成立なら開きの並びを `append_text` して `n` バイト進める（並びの途中から再び呼ばれないようにする）
 
 #### 強調（EmphasisExtension）
-- 並びの長さ `n`、直前の文字 `before = char_before`、直後の文字 `after = char_at(offset + n)` から left-flanking（`after` が空白でない、かつ（`after` が句読点でない、または `before` が空白か句読点））と right-flanking（対称）を決める。`*` は can_open = left、can_close = right。`_` は can_open = left かつ（right でない、または `before` が句読点）、can_close = right かつ（left でない、または `after` が句読点）（7.1）
+- 並びの長さ `n` を数え、CharClass の `amark_syntax_flanking(content, offset, n, ...)` で left-flanking・right-flanking と直前（`before`）・直後（`after`）が句読点かを求める（7.1、7.9）。`*` は can_open = left、can_close = right。`_` は can_open = left かつ（right でない、または `before` が句読点）、can_close = right かつ（left でない、または `after` が句読点）（7.1）
 - `amark_inline_context_push_delimiter(ctx, &handler, n, can_open, can_close)`
 - デリミタ処理器（静的、7.2）:
   - `match(opener, closer)`: 「どちらかが両用（`closer->can_open` または `opener->can_close`）で、`original_len` の和が 3 の倍数、かつ `closer->original_len` が 3 の倍数でない」なら 0。それ以外は両方の `len ≥ 2` なら 2、そうでなければ 1

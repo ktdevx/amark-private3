@@ -13,6 +13,8 @@
  * - 句読点の範囲・Zs・畳み込みの表が昇順で重複がない（要件 10.2）
  * - 内容の位置の直前・直後の文字の復号（多バイト文字の直後を含む）と、先頭・末尾の行末の扱い
  * - `ẞ` の畳み込みが `ss`（要件 7.7、10.2）
+ * - flanking（amark_syntax_flanking）: 直前・直後の空白・句読点・英数字の組み合わせごとの left / right と句読点の
+ *   判定、内容の先頭・末尾、並びの長さ、Unicode の空白と句読点（要件 7.1。gfm の取り消し線も使う）
  * - 2 つの生成物の先頭に出典の URL・版・SHA-256・ライセンスの記録がある（ソースを読む検査、要件 10.3、10.5）
  * - 名前付き文字参照の表（src/syntax/syntax_entity_data.c）が名前の昇順で重複がなく、`amp`・2 コードポイントの
  *   `ngE`・最長の `CounterClockwiseContourIntegral` を持ち、`;` で終わる名前だけ（2125 項目）からなる。生成物の
@@ -382,6 +384,122 @@ NAOS_TEST(char_before_and_at_empty_text)
     NAOS_CHECK_UINT_EQ('\n', amark_syntax_char_at(empty, 0));
 }
 
+/* ---- flanking ---- */
+
+/* flanking の 1 つの場合: text の位置 offset から長さ run_len の並びについての期待値 */
+typedef struct test_flanking_case
+{
+    const char *text;
+    size_t offset;
+    size_t run_len;
+    bool left;
+    bool right;
+    bool before_punct;
+    bool after_punct;
+} test_flanking_case_t;
+
+static void test_check_flanking_cases(const test_flanking_case_t *cases, size_t count)
+{
+    size_t i;
+
+    for (i = 0; i < count; i++)
+    {
+        const test_flanking_case_t *c = &cases[i];
+        amark_slice_t text = amark_slice_make(c->text, strlen(c->text));
+        /* 書かれたことを確かめるため、期待値の否定で初期化する */
+        bool left = !c->left;
+        bool right = !c->right;
+        bool before_punct = !c->before_punct;
+        bool after_punct = !c->after_punct;
+
+        amark_syntax_flanking(text, c->offset, c->run_len, &left, &right, &before_punct, &after_punct);
+        NAOS_CHECK_INT_EQ(c->left, left);
+        NAOS_CHECK_INT_EQ(c->right, right);
+        NAOS_CHECK_INT_EQ(c->before_punct, before_punct);
+        NAOS_CHECK_INT_EQ(c->after_punct, after_punct);
+    }
+}
+
+NAOS_TEST(flanking_ascii_combinations)
+{
+    /* 直前と直後の分類（空白・句読点・英数字）の 9 通り。内容の端は行末（空白）とみなす */
+    static const test_flanking_case_t cases[] = {
+        /* text, offset, run_len, left, right, before_punct, after_punct */
+        {"a*b", 1, 1, true, true, false, false},     /* 英数字 | 英数字 */
+        {"a*.", 1, 1, false, true, false, true},     /* 英数字 | 句読点 */
+        {"a* ", 1, 1, false, true, false, false},    /* 英数字 | 空白 */
+        {".*b", 1, 1, true, false, true, false},     /* 句読点 | 英数字 */
+        {".*.", 1, 1, true, true, true, true},       /* 句読点 | 句読点 */
+        {".* ", 1, 1, false, true, true, false},     /* 句読点 | 空白 */
+        {" *b", 1, 1, true, false, false, false},    /* 空白 | 英数字 */
+        {" *.", 1, 1, true, false, false, true},     /* 空白 | 句読点 */
+        {" * ", 1, 1, false, false, false, false},   /* 空白 | 空白 */
+        {"\t*\n", 1, 1, false, false, false, false}, /* タブと行末も空白 */
+        /* 仕様の例の形: a**"foo"** の開き（right だけ）、"**foo** の形の閉じ */
+        {"a**\"foo\"", 1, 2, false, true, false, true},
+        {"\"**a", 1, 2, true, false, true, false},
+    };
+
+    test_check_flanking_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+NAOS_TEST(flanking_content_edges)
+{
+    /* 内容の先頭の直前と末尾の直後は行末（空白）とみなす */
+    static const test_flanking_case_t cases[] = {
+        {"*a", 0, 1, true, false, false, false},  {"*.", 0, 1, true, false, false, true},
+        {"* ", 0, 1, false, false, false, false}, {"a*", 1, 1, false, true, false, false},
+        {".*", 1, 1, false, true, true, false},   {"**", 0, 2, false, false, false, false},
+        {"*", 0, 1, false, false, false, false},
+    };
+
+    test_check_flanking_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+NAOS_TEST(flanking_uses_run_length)
+{
+    /* 直後の文字は並びの終わり（offset + run_len）の文字。長さ 1 として読むと直後が `*`（句読点）になる */
+    static const test_flanking_case_t cases[] = {
+        {"a**b", 1, 2, true, true, false, false},
+        {"a***b", 1, 3, true, true, false, false},
+        {"a**b", 1, 1, false, true, false, true},
+        {"x a__ b", 3, 2, false, true, false, false},
+    };
+
+    test_check_flanking_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+NAOS_TEST(flanking_unicode)
+{
+    static const test_flanking_case_t cases[] = {
+        /* Unicode の空白（U+3000 全角スペース、U+00A0 ノーブレークスペース） */
+        {"\xE3\x80\x80*a", 3, 1, true, false, false, false},
+        {"a*\xE3\x80\x80", 1, 1, false, true, false, false},
+        {"\xC2\xA0*a\xC2\xA0", 2, 1, true, false, false, false},
+        /* Unicode の句読点（`£` は Sc、`、` は Po）。仕様の例 354 の形: a*£ は開けない */
+        {"a*\xC2\xA3", 1, 1, false, true, false, true},
+        {"\xC2\xA3*a", 2, 1, true, false, true, false},
+        {"\xE3\x80\x81*\xE3\x80\x81", 3, 1, true, true, true, true},
+        /* 多バイトの英字（あ、é）は英数字と同じ */
+        {"\xE3\x81\x82*\xC3\xA9", 3, 1, true, true, false, false},
+        {"\xE3\x81\x82**", 3, 2, false, true, false, false},
+    };
+
+    test_check_flanking_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+NAOS_TEST(flanking_optional_outputs)
+{
+    amark_slice_t text = SLICE(".*a");
+    bool left = false;
+    bool right = true;
+
+    /* 句読点の出力は NULL なら書かない */
+    amark_syntax_flanking(text, 1, 1, &left, &right, NULL, NULL);
+    NAOS_CHECK_TRUE(left);
+    NAOS_CHECK_FALSE(right);
+}
+
 /* ---- 生成物の記録 ---- */
 
 /* src_dir からの相対パス path のファイルの先頭を head に読み、読んだバイト数を返す（失敗なら 0） */
@@ -491,6 +609,11 @@ NAOS_SUITE(syntax_data,
     NAOS_ADD_TEST(entity_table_longest_name),
     NAOS_ADD_TEST(char_before_and_at),
     NAOS_ADD_TEST(char_before_and_at_empty_text),
+    NAOS_ADD_TEST(flanking_ascii_combinations),
+    NAOS_ADD_TEST(flanking_content_edges),
+    NAOS_ADD_TEST(flanking_uses_run_length),
+    NAOS_ADD_TEST(flanking_unicode),
+    NAOS_ADD_TEST(flanking_optional_outputs),
     NAOS_ADD_TEST(generated_files_record_provenance),
     NAOS_ADD_TEST(entity_table_records_provenance)
 )

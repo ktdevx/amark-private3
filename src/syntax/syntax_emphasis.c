@@ -8,10 +8,10 @@
  * 記述子は本ソースの静的な定数であり、新しいノード種別を宣言せず、user_data を使わない。
  *
  * 現在の位置の `*` または `_` の並び（長さ n）について、直前の文字と直後の文字（内容の端は行末とみなす）から
- * left-flanking と right-flanking を決め、開けるか・閉じられるかを parser-core のデリミタスタックに登録する
- * （要件 7.1）。照合のスタックの走査（openers_bottom による線形性を含む）は parser-core が行い、本規則の
- * デリミタ処理器は照合（rule of 3）、閉じ側の分類、ノードの生成だけを受け持つ（要件 7.2）。
- * 再帰を使わず、解析状態を持たない。
+ * 共有部品 amark_syntax_flanking（syntax_chars.c）で left-flanking と right-flanking を決め、開けるか・
+ * 閉じられるかを parser-core のデリミタスタックに登録する（要件 7.1）。照合のスタックの走査（openers_bottom
+ * による線形性を含む）は parser-core が行い、本規則のデリミタ処理器は照合（rule of 3）、閉じ側の分類、
+ * ノードの生成だけを受け持つ（要件 7.2）。再帰を使わず、解析状態を持たない。
  */
 #include "syntax/syntax_internal.h"
 
@@ -25,7 +25,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 
 /*
  * 照合（rule of 3）: どちらかが両用（閉じ側が開ける、または開き側が閉じられる）で、積んだときの長さの和が
@@ -78,9 +77,8 @@ static const amark_delimiter_handler_t emphasis_handler = {
 };
 
 /*
- * インラインの解析。並びの長さ n、直前の文字 before、直後の文字 after から:
- * - left-flanking: after が空白でなく、かつ（after が句読点でない、または before が空白か句読点）
- * - right-flanking: before が空白でなく、かつ（before が句読点でない、または after が空白か句読点）
+ * インラインの解析。並びの長さ n について、amark_syntax_flanking で left-flanking（left）と right-flanking
+ * （right）、直前・直後が句読点か（before_punct、after_punct）を求める（内容の端は行末とみなす）。
  * `*` は can_open = left、can_close = right。`_` は単語内で開閉しないよう、can_open = left かつ（right でない、
  * または before が句読点）、can_close = right かつ（left でない、または after が句読点）
  */
@@ -90,11 +88,7 @@ static amark_error_t emphasis_parse(amark_inline_context_t *ctx, void *user_data
     size_t offset = amark_inline_context_get_offset(ctx);
     char delimiter;
     size_t n = 0;
-    uint32_t before;
-    uint32_t after;
-    bool before_space;
     bool before_punct;
-    bool after_space;
     bool after_punct;
     bool left;
     bool right;
@@ -112,15 +106,7 @@ static amark_error_t emphasis_parse(amark_inline_context_t *ctx, void *user_data
         n++;
     }
 
-    before = amark_syntax_char_before(content, offset);
-    after = amark_syntax_char_at(content, offset + n);
-    before_space = amark_unicode_is_whitespace(before);
-    before_punct = amark_unicode_is_punctuation(before);
-    after_space = amark_unicode_is_whitespace(after);
-    after_punct = amark_unicode_is_punctuation(after);
-
-    left = !after_space && (!after_punct || before_space || before_punct);
-    right = !before_space && (!before_punct || after_space || after_punct);
+    amark_syntax_flanking(content, offset, n, &left, &right, &before_punct, &after_punct);
 
     if (delimiter == '_')
     {

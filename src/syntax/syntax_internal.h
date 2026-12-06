@@ -93,6 +93,20 @@ uint32_t amark_syntax_char_before(amark_slice_t text, size_t offset);
 uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset);
 
 /*
+ * text の位置 offset から長さ run_len のデリミタの並び（強調の `*` `_`、取り消し線の `~~`）の flanking を
+ * 判定する（CommonMark 0.31.2 の 6.2）。直前の文字は amark_syntax_char_before(text, offset)、直後の文字は
+ * amark_syntax_char_at(text, offset + run_len) で、内容の端は行末（空白）とみなす。空白と句読点は Unicode の
+ * 分類（amark_unicode_is_whitespace / amark_unicode_is_punctuation）に従う。
+ * - *left（left-flanking）: 直後が空白でなく、かつ（直後が句読点でない、または直前が空白か句読点）
+ * - *right（right-flanking）: 直前が空白でなく、かつ（直前が句読点でない、または直後が空白か句読点）
+ * - *before_punct / *after_punct: 直前 / 直後が句読点か（`_` の単語内の制限に使う）
+ * 出力引数は NULL なら書かない。text は妥当な UTF-8 で、offset と offset + run_len は文字の境界かつ text.len
+ * 以下とする。利用者は強調（syntax_emphasis.c）と gfm の取り消し線
+ */
+void amark_syntax_flanking(amark_slice_t text, size_t offset, size_t run_len, bool *left, bool *right,
+                           bool *before_punct, bool *after_punct);
+
+/*
  * c の大文字小文字の畳み込み（状態 C と F）を folded に書き、その個数（1〜AMARK_SYNTAX_CASE_FOLD_MAX）を返す。
  * 表になければ c 自身を folded[0] に書いて 1 を返す。表は二分探索で引く
  */
