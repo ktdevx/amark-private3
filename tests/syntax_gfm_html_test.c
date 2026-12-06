@@ -24,9 +24,9 @@
  * - どちらか（または両方）を足した CommonMark 方言の解析結果が、生 HTML・HTML ブロック・入れ子の strong を含む
  *   さまざまな入力で CommonMark 方言と同じ木であること（一括と 1 バイトずつの供給）
  *
- * スイート syntax_gfm_html は、HTML の登録関数
- * amark_syntax_html_register（src/syntax/syntax_html.c）と、表・取り消し線・ タスクのマーカーのフックを公開 API
- * で確かめる（要件 1.6、8.1〜8.6、8.9、8.10）:
+ * スイート syntax_gfm_html は、HTML の登録関数 amark_syntax_html_register（src/syntax/syntax_html.c）と、表・
+ * 取り消し線・タスクのマーカー・tagfilter・入れ子の strong のフックを公開 API で確かめる（要件 1.6、7.1、7.3、7.4、
+ * 8.1〜8.10）:
  * - 手組みの木から: 揃えのある表、データ行のない表（<tbody> なし）、行のない表（<table>\n</table>\n）、セルのない行、
  *   リスト項目と引用の中の表の前後の改行、取り消し線、tight と loose のリストのチェックボックス（仕様の解釈の記録:
  *   チェックボックスの HTML、loose なリストのチェックボックス）
@@ -34,10 +34,16 @@
  * - 登録の後に利用者が同じ種別のフックを上書き・解除でき、登録し直すと規則の出力に戻ること
  * - 方言に入っていない規則のフックは登録しないこと、NULL の引数、確保の失敗（失敗の位置を 1 つずつずらし、漏れが
  *   なく、同じレンダラに登録し直せること）、同じレンダラで描画を繰り返しても出力が変わらないこと
- * - GFM 仕様（AMARK_GFM_SPEC_PATH）の table の 8 例、strikethrough の 2 例、task list items の 2 例を、CommonMark
- * 方言に その規則を足した方言で解析し、生 HTML と危険な URL を許可した設定で描画した結果が期待 HTML と一致すること
- *
- * tagfilter と strong_merge の HTML のフックのテストは、それらの出力を実装するタスクが追記する。
+ * - GFM 仕様（AMARK_GFM_SPEC_PATH）の table の 8 例、strikethrough の 2 例、task list items の 2 例、tagfilter の 1 例
+ *   を、CommonMark 方言にその規則を足した方言で解析し、生 HTML と危険な URL を許可した設定で描画した結果が期待 HTML と
+ *   一致すること
+ * - tagfilter（要件 7.1、7.3、7.4）: GFM 仕様の tagfilter の例、閉じタグ・自己終了・大文字、インラインの生 HTML は
+ *   先頭だけ・HTML ブロックは中のすべての '<' を照合すること、入力の最後の末尾の改行のない `<iframe`、対象外のタグと
+ *   生 HTML でない内容が変わらないこと、HTML ブロックの前後の改行、生 HTML を許可しない設定では既定の出力と一致すること
+ * - strong_merge（要件 8.7、8.8）: `****foo****` と `**a **b** c**` が strong 1 つになり、間に em やリンクがあれば
+ *   タグを出すこと、手組みの木と部分木の根の strong、GFM 仕様の拡張でない例のうち strong_merge で出力が変わる 9 例が
+ *   期待 HTML と一致すること
+ * - どちらの規則も含まない方言では既定の出力と一致すること、登録の後に利用者が標準種別のフックを上書き・解除できること
  */
 #include "syntax/syntax_internal.h"
 
@@ -461,7 +467,11 @@ NAOS_TEST(rules_do_not_change_tree)
 #define TEST_RULE_TABLE 0x1u
 #define TEST_RULE_STRIKETHROUGH 0x2u
 #define TEST_RULE_TASK_LIST_ITEM 0x4u
-#define TEST_RULE_ALL (TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST_ITEM)
+#define TEST_RULE_TAGFILTER 0x8u
+#define TEST_RULE_STRONG_MERGE 0x10u
+#define TEST_RULE_ALL                                                                             \
+    (TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST_ITEM | TEST_RULE_TAGFILTER | \
+     TEST_RULE_STRONG_MERGE)
 
 /* CommonMark 方言に、rules で指定した GFM の規則を足す */
 static amark_dialect_t *test_rule_dialect(unsigned int rules)
@@ -483,6 +493,16 @@ static amark_dialect_t *test_rule_dialect(unsigned int rules)
     if ((rules & TEST_RULE_TASK_LIST_ITEM) != 0)
     {
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_item_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+    if ((rules & TEST_RULE_TAGFILTER) != 0)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_tagfilter_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+    if ((rules & TEST_RULE_STRONG_MERGE) != 0)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strong_merge_create(&ext));
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
     }
 
@@ -945,6 +965,289 @@ NAOS_TEST(hooks_have_no_render_state)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- tagfilter と strong_merge のフック ---- */
+
+/* 入力と、規則を足した方言で解析し生 HTML を許可して描画した期待 HTML */
+typedef struct test_html_case
+{
+    const char *markdown;
+    const char *html;
+} test_html_case_t;
+
+/* dialect で markdown を解析した木。amark_node_destroy で解放する */
+static amark_node_t *test_parse(amark_dialect_t *dialect, const char *markdown)
+{
+    amark_node_t *doc = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, markdown, strlen(markdown), NULL, &doc));
+
+    return doc;
+}
+
+/* 生 HTML を許可するかを指定してレンダラを作り、dialect の規則の HTML のフックを登録する */
+static amark_html_renderer_t *test_renderer_raw(const amark_dialect_t *dialect, bool allow_raw_html)
+{
+    amark_html_renderer_t *renderer = NULL;
+    amark_html_options_t opts;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = allow_raw_html;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(&opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(renderer, dialect));
+
+    return renderer;
+}
+
+/* renderer で root を描画した結果が、フックを使わない同じ設定の描画（既定の出力）と等しい */
+static void test_expect_default(const amark_html_renderer_t *renderer, const amark_node_t *root, bool allow_raw_html)
+{
+    amark_html_options_t opts;
+    amark_buffer_t expected;
+
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = allow_raw_html;
+    amark_buffer_init(&expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(root, &opts, &expected));
+    NAOS_REQUIRE_NOT_NULL(expected.data);
+    test_expect_html(renderer, root, expected.data);
+    amark_buffer_deinit(&expected);
+}
+
+/*
+ * rules の方言で cases を解析し、生 HTML を許可して描画すると期待 HTML になる。生 HTML を許可しない設定では、
+ * safe_is_default なら既定の出力と等しく、そうでなければ期待 HTML と等しい（生 HTML を含まない入力）
+ */
+static void test_expect_cases(unsigned int rules, const test_html_case_t *cases, size_t count, bool safe_is_default)
+{
+    amark_dialect_t *dialect = test_rule_dialect(rules);
+    amark_html_renderer_t *raw = test_renderer_raw(dialect, true);
+    amark_html_renderer_t *safe = test_renderer_raw(dialect, false);
+    size_t i;
+
+    for (i = 0; i < count; i++)
+    {
+        amark_node_t *doc = test_parse(dialect, cases[i].markdown);
+
+        NAOS_TRACE_PUSH("case %u", (unsigned int)i);
+        test_expect_html(raw, doc, cases[i].html);
+        if (safe_is_default)
+        {
+            test_expect_default(safe, doc, false);
+        }
+        else
+        {
+            test_expect_html(safe, doc, cases[i].html);
+        }
+        NAOS_TRACE_POP();
+        amark_node_destroy(doc);
+    }
+
+    amark_html_renderer_destroy(safe);
+    amark_html_renderer_destroy(raw);
+    amark_dialect_destroy(dialect);
+}
+
+/* tagfilter の対象のタグの先頭の '<' だけを置き換える（要件 7.1、7.3、7.4。仕様の解釈の記録: tagfilter のタグ） */
+static const test_html_case_t test_tagfilter_cases[] = {
+    /* GFM 仕様の tagfilter の例 */
+    {"<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n"
+     "</blockquote>\n",
+     "<p><strong> &lt;title> &lt;style> <em></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also "
+     "disallowed.\n</blockquote>\n"},
+    /* 閉じタグ、自己終了、大文字、名前の後の空白 */
+    {"x <TITLE/> y </style > z <NoScript>\n", "<p>x &lt;TITLE/> y &lt;/style > z <NoScript></p>\n"},
+    /* インラインの生 HTML は先頭だけを照合する（属性値の中の '<' は変えない） */
+    {"a <a title=\"<script>\"> b\n", "<p>a <a title=\"<script>\"> b</p>\n"},
+    /* HTML ブロックは中のすべての '<' を照合する（コメントの中も） */
+    {"<!-- <script> -->\n", "<!-- &lt;script> -->\n"},
+    {"<div>\n<plaintext></div>\n", "<div>\n&lt;plaintext></div>\n"},
+    /* 入力の最後の、末尾の改行のない `<iframe`（HTML ブロックの literal は改行で終わるので照合される） */
+    {"<iframe", "&lt;iframe\n"},
+    /* 対象外のタグと、名前が続く・途中で終わるタグは変えない */
+    {"<strong> <titlex> <em> <noembe>\n", "<p><strong> <titlex> <em> <noembe></p>\n"},
+    /* 生 HTML でない内容（テキスト、コードスパン、コードブロック）は既定のエスケープのまま */
+    {"\\<title> `<style>`\n\n    <script>\n", "<p>&lt;title&gt; <code>&lt;style&gt;</code></p>\n"
+                                              "<pre><code>&lt;script&gt;\n</code></pre>\n"},
+    /* HTML ブロックの前後の改行は既定と同じ */
+    {"para\n<script>\n</script>\nnext\n", "<p>para</p>\n&lt;script>\n&lt;/script>\n<p>next</p>\n"},
+    {"- <script>\n  x\n\n  after\n", "<ul>\n<li>\n&lt;script>\nx\n\nafter\n</li>\n</ul>\n"},
+    {"> <XMP a=\"<style>\">\npara\n", "<blockquote>\n&lt;XMP a=\"&lt;style>\">\n</blockquote>\n<p>para</p>\n"},
+};
+
+NAOS_TEST(tagfilter_html)
+{
+    test_expect_cases(TEST_RULE_TAGFILTER, test_tagfilter_cases,
+                      sizeof(test_tagfilter_cases) / sizeof(test_tagfilter_cases[0]), true);
+}
+
+/* 親が strong である strong のタグを出さない（要件 8.7。仕様の解釈の記録: 入れ子の strong） */
+static const test_html_case_t test_strong_merge_cases[] = {
+    {"****foo****\n", "<p><strong>foo</strong></p>\n"},
+    {"**a **b** c**\n", "<p><strong>a b c</strong></p>\n"},
+    {"__foo__bar__baz__\n", "<p><strong>foo__bar__baz</strong></p>\n"},
+    /* 間に em があればタグを出す */
+    {"**a *b **c** d* e**\n", "<p><strong>a <em>b <strong>c</strong> d</em> e</strong></p>\n"},
+    {"***a*** **_b_** *__c__*\n",
+     "<p><em><strong>a</strong></em> <strong><em>b</em></strong> <em><strong>c</strong></em></p>\n"},
+    {"*****a*****\n", "<p><em><strong>a</strong></em></p>\n"},
+    /* strong の中のリンクの中の strong は親が strong でないのでタグを出す */
+    {"**a [**b**](u) c**\n", "<p><strong>a <a href=\"u\"><strong>b</strong></a> c</strong></p>\n"},
+};
+
+NAOS_TEST(strong_merge_html)
+{
+    test_expect_cases(TEST_RULE_STRONG_MERGE, test_strong_merge_cases,
+                      sizeof(test_strong_merge_cases) / sizeof(test_strong_merge_cases[0]), false);
+}
+
+/* 手組みの木: 親が strong の strong はタグを出さず、子は既定の出力のまま（要件 8.7） */
+NAOS_TEST(strong_merge_built_tree)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRONG_MERGE);
+    amark_html_renderer_t *renderer = test_renderer(dialect);
+    amark_node_t *doc = test_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *paragraph = test_append(doc, test_node(AMARK_NODE_PARAGRAPH));
+    amark_node_t *outer = test_append(paragraph, test_node(AMARK_NODE_STRONG));
+    amark_node_t *middle = test_append(outer, test_node(AMARK_NODE_STRONG));
+    amark_node_t *inner = test_append(middle, test_node(AMARK_NODE_STRONG));
+
+    test_append_text(inner, "<&>");
+    test_expect_html(renderer, doc, "<p><strong>&lt;&amp;&gt;</strong></p>\n");
+
+    /* 部分木の根の strong は親を見て決める（親が strong ならタグを出さない） */
+    test_expect_html(renderer, inner, "&lt;&amp;&gt;");
+    test_expect_html(renderer, outer, "<strong>&lt;&amp;&gt;</strong>");
+
+    amark_node_destroy(doc);
+    amark_html_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* どちらの規則も含まない方言では既定の出力と同じ（要件 7.4、8.8） */
+NAOS_TEST(output_rules_absent_use_default)
+{
+    amark_dialect_t *plain = test_rule_dialect(TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST_ITEM);
+    amark_dialect_t *all = test_rule_dialect(TEST_RULE_ALL);
+    amark_html_renderer_t *raw = test_renderer_raw(plain, true);
+    amark_html_renderer_t *safe = test_renderer_raw(plain, false);
+    amark_html_renderer_t *all_safe = test_renderer_raw(all, false);
+    size_t i;
+
+    for (i = 0; i < sizeof(test_tagfilter_cases) / sizeof(test_tagfilter_cases[0]); i++)
+    {
+        amark_node_t *doc = test_parse(plain, test_tagfilter_cases[i].markdown);
+
+        test_expect_default(raw, doc, true);
+        test_expect_default(safe, doc, false);
+        test_expect_default(all_safe, doc, false);
+        amark_node_destroy(doc);
+    }
+    for (i = 0; i < sizeof(test_strong_merge_cases) / sizeof(test_strong_merge_cases[0]); i++)
+    {
+        amark_node_t *doc = test_parse(plain, test_strong_merge_cases[i].markdown);
+
+        test_expect_default(raw, doc, true);
+        test_expect_default(safe, doc, false);
+        amark_node_destroy(doc);
+    }
+
+    amark_html_renderer_destroy(all_safe);
+    amark_html_renderer_destroy(safe);
+    amark_html_renderer_destroy(raw);
+    amark_dialect_destroy(all);
+    amark_dialect_destroy(plain);
+}
+
+/* 登録の後に利用者が STRONG、HTML_INLINE、HTML_BLOCK のフックを上書きでき、解除すると既定の出力に戻る（要件 8.10） */
+NAOS_TEST(user_can_override_standard_hooks)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_TAGFILTER | TEST_RULE_STRONG_MERGE);
+    amark_html_renderer_t *renderer = test_renderer_raw(dialect, true);
+    amark_node_t *doc = test_parse(dialect, "****a**** <title>\n\n<style>\n");
+    static char strong_text[] = "[s:";
+    static char inline_text[] = "[i:";
+
+    test_expect_html(renderer, doc, "<p><strong>a</strong> &lt;title></p>\n&lt;style>\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_html_renderer_set_hook(renderer, amark_node_kind_get_standard(AMARK_NODE_STRONG),
+                                                     test_user_hook, strong_text));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_html_renderer_set_hook(renderer, amark_node_kind_get_standard(AMARK_NODE_HTML_INLINE),
+                                                     test_user_hook, inline_text));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_set_hook(
+                                      renderer, amark_node_kind_get_standard(AMARK_NODE_HTML_BLOCK), NULL, NULL));
+    test_expect_html(renderer, doc, "<p>[s:[s:a]] [i:</p>\n<style>\n");
+
+    amark_node_destroy(doc);
+    amark_html_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* 出力先の内容。何も書かれていなければ空文字列 */
+static const char *test_buffer_text(const amark_buffer_t *buffer)
+{
+    return (buffer->data != NULL) ? buffer->data : "";
+}
+
+/*
+ * GFM 仕様の例のうち拡張でない例で、strong_merge によって出力が変わる例は、CommonMark 方言に strong_merge を足した
+ * 方言の出力が期待 HTML と一致する（要件 8.7）
+ */
+NAOS_TEST(strong_merge_spec_examples)
+{
+    test_spec_examples_item_t *examples = NULL;
+    size_t count = 0;
+    size_t changed = 0;
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRONG_MERGE);
+    amark_html_renderer_t *renderer = NULL;
+    amark_html_options_t opts;
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(0, test_spec_examples_load(AMARK_GFM_SPEC_PATH, &examples, &count));
+    amark_html_options_init(&opts);
+    opts.allow_raw_html = true;
+    opts.allow_dangerous_urls = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(&opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(renderer, dialect));
+
+    for (i = 0; i < count; i++)
+    {
+        amark_node_t *doc = NULL;
+        amark_buffer_t merged;
+        amark_buffer_t plain;
+
+        if (examples[i].info[0] != '\0')
+        {
+            continue;
+        }
+
+        NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                            amark_parser_parse(dialect, examples[i].markdown, examples[i].markdown_len, NULL, &doc));
+        amark_buffer_init(&merged);
+        amark_buffer_init(&plain);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(renderer, doc, &merged));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_render(doc, &opts, &plain));
+        /* 空の出力では data が NULL のままでありうるので空文字列として比べる */
+        if (strcmp(test_buffer_text(&merged), test_buffer_text(&plain)) != 0)
+        {
+            changed++;
+            NAOS_NOTE("example %d", examples[i].number);
+            NAOS_CHECK_STR_EQ(examples[i].html, test_buffer_text(&merged));
+        }
+        amark_buffer_deinit(&plain);
+        amark_buffer_deinit(&merged);
+        amark_node_destroy(doc);
+    }
+
+    /* strong_merge で出力が変わるのは 9 例（398、426、434、435、436、473、474、475、477） */
+    NAOS_CHECK_UINT_EQ(9u, changed);
+
+    amark_html_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+    test_spec_examples_free(examples, count);
+}
+
 /* 例が対象の拡張の例なら、その例に要る規則（TEST_RULE_*）を返す。対象外なら 0 */
 static unsigned int test_example_rules(const test_spec_examples_item_t *example)
 {
@@ -960,19 +1263,39 @@ static unsigned int test_example_rules(const test_spec_examples_item_t *example)
     {
         return TEST_RULE_TASK_LIST_ITEM;
     }
+    if (strcmp(example->info, "tagfilter") == 0)
+    {
+        return TEST_RULE_TAGFILTER;
+    }
 
     return 0;
 }
 
+/* 例に要る規則の集計の位置（table、strikethrough、task list items、tagfilter の順） */
+static size_t test_rule_index(unsigned int rules)
+{
+    switch (rules)
+    {
+    case TEST_RULE_TABLE:
+        return 0;
+    case TEST_RULE_STRIKETHROUGH:
+        return 1;
+    case TEST_RULE_TASK_LIST_ITEM:
+        return 2;
+    default:
+        return 3;
+    }
+}
+
 /*
- * GFM 仕様の table の 8 例、strikethrough の 2 例、task list items の 2 例を、CommonMark 方言にその規則を足した
- * 方言で解析し、生 HTML と危険な URL を許可した設定で描画すると期待 HTML と一致する
+ * GFM 仕様の table の 8 例、strikethrough の 2 例、task list items の 2 例、tagfilter の 1 例を、CommonMark
+ * 方言にその規則を足した方言で解析し、生 HTML と危険な URL を許可した設定で描画すると期待 HTML と一致する
  */
 NAOS_TEST(spec_examples_render)
 {
     test_spec_examples_item_t *examples = NULL;
     size_t count = 0;
-    size_t counts[3] = {0, 0, 0};
+    size_t counts[4] = {0, 0, 0, 0};
     amark_html_options_t opts;
     size_t i;
 
@@ -993,7 +1316,7 @@ NAOS_TEST(spec_examples_render)
         {
             continue;
         }
-        counts[(rules == TEST_RULE_TABLE) ? 0 : ((rules == TEST_RULE_STRIKETHROUGH) ? 1 : 2)]++;
+        counts[test_rule_index(rules)]++;
 
         dialect = test_rule_dialect(rules);
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(&opts, &renderer));
@@ -1017,6 +1340,7 @@ NAOS_TEST(spec_examples_render)
     NAOS_CHECK_UINT_EQ(8u, counts[0]);
     NAOS_CHECK_UINT_EQ(2u, counts[1]);
     NAOS_CHECK_UINT_EQ(2u, counts[2]);
+    NAOS_CHECK_UINT_EQ(1u, counts[3]);
 
     test_spec_examples_free(examples, count);
 }
@@ -1056,6 +1380,12 @@ NAOS_SUITE(syntax_gfm_html,
     NAOS_ADD_TEST(register_only_rules_in_dialect),
     NAOS_ADD_TEST(register_reports_no_memory),
     NAOS_ADD_TEST(hooks_have_no_render_state),
+    NAOS_ADD_TEST(tagfilter_html),
+    NAOS_ADD_TEST(strong_merge_html),
+    NAOS_ADD_TEST(strong_merge_built_tree),
+    NAOS_ADD_TEST(output_rules_absent_use_default),
+    NAOS_ADD_TEST(user_can_override_standard_hooks),
+    NAOS_ADD_TEST(strong_merge_spec_examples),
     NAOS_ADD_TEST(spec_examples_render)
 )
 
