@@ -4,7 +4,7 @@
 
 Amark は Markdown テキストをパースする C99 ライブラリである。テキストを木（AST）へパースし、木を編集し、HTML および Markdown へレンダリングできる。構文解析は拡張可能で、拡張の組み合わせによって CommonMark や GFM などの方言を表現する。
 
-パーサエンジンは個々の構文を一切知らず、CommonMark の各構文も将来の GFM 構文も同じ登録 API を通じて載せる。方言は「拡張セットのプリセット」として定義する。今回のフェーズでは基盤から CommonMark 方言、HTML / Markdown レンダラまでを対象とし、GFM は次フェーズとする。
+パーサエンジンは個々の構文を一切知らず、CommonMark の各構文も将来の GFM 構文も同じ登録 API を通じて載せる。方言は「拡張セットのプリセット」として定義する。最初のフェーズでは基盤から CommonMark 方言、HTML / Markdown レンダラまでを対象とし（完了）、GFM は Phase 2 とする（下の「Phase 2: GFM」）。
 
 ## Approach Decision
 
@@ -25,7 +25,7 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
   - HTML レンダラ、Markdown レンダラ
 - **Out**:
   - ロスレス（原文の完全復元、ソース位置を保った CST）
-  - GFM（テーブル、取り消し線、タスクリスト、拡張オートリンク、tagfilter）— 次フェーズ。ただし拡張 API とレンダラフックは GFM を載せられる形にしておく
+  - GFM（テーブル、取り消し線、タスクリスト、拡張オートリンク、tagfilter）— Phase 2 で対象にした。最初のフェーズでは、拡張 API とレンダラフックを GFM を載せられる形にするところまで
   - CLI ツール、他言語バインディング
 
 ## Constraints
@@ -72,7 +72,32 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 - [x] html-renderer -- 木から HTML へのレンダリング、ノード種別ごとのレンダラフック. Dependencies: foundation, node-tree
 - [x] commonmark -- CommonMark 構文一式を方言に属さない規則（`src/syntax/`）として実装、規則を集める CommonMark 方言プリセット（`src/cmark/`）、仕様適合テスト. Dependencies: parser-core, html-renderer
 - [x] markdown-renderer -- 木から Markdown へのレンダリング、ノード種別ごとのレンダラフック、往復テスト. Dependencies: node-tree, commonmark, html-renderer
+- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）の規則とノード種別と HTML / Markdown 出力、GFM 方言プリセット（`src/gfm/`）、GFM 仕様適合テスト. Dependencies: commonmark, html-renderer, markdown-renderer
+
+## Phase 2: GFM
+
+2026-12-06 の discovery で着手を決めた。詳細は `.kiro/specs/gfm/brief.md`。
+
+- **Chosen**: GFM 方言 = CommonMark 0.31.2 の既存の規則 + GFM の 5 つの拡張の規則 + 入れ子の strong をまとめる HTML フック。新しい spec は `gfm` の 1 つで、既存モジュールの不足は各 spec の改訂として扱う
+- **Why**: GFM 仕様（0.29-gfm）の例 672 個を今の CommonMark 方言に通したところ、0.29 と 0.31.2 の違いで落ちる例は 0 個だった。拡張以外の不一致 9 個はすべて入れ子の strong の HTML 出力の違いで、フックで対応できる。規則を二重に持たずに全例を通せる見込みである
+- **Rejected alternatives**:
+  - CommonMark 0.29 相当の規則（強調、生 HTML、HTML ブロック）を用意して GFM プリセットで選ぶ: 方言の仕組みには素直に載るが、GFM 仕様の例では検証できず、利点が端の入力に限られる。今回は見送り、Future Phases に残す
+  - 拡張ごと、または規則とプリセットで spec を分ける: 共有部品の変更の調整が増え、適合テストによる不具合の発見が遅れる
+
+### Existing Spec Updates
+
+gfm の設計で要否と形を確定し、確定したものから該当 spec を改訂する。
+
+- [ ] markdown-renderer -- 拡張がエスケープ対象の文字（`~`、セル内の `|`）とデリミタの出力計画を足す公開 API. Dependencies: none
+- [ ] node-tree -- タスクリストのチェック状態を標準の item に持たせる場合の値とアクセサ（拡張のインラインノードで表すなら不要）. Dependencies: none
+- [ ] parser-core -- テーブルを他のブロックの開始で終えるための開始判定の扱い、メールアドレスのオートリンクをインライン構文で作る場合の保留テキストの巻き戻し（回避策を採るなら不要）. Dependencies: none
+- [ ] commonmark -- flanking の判定を共有部品へ移す、規則の層の共有部品を公開するかの判断. Dependencies: none
+
+### Direct Implementation Candidates
+
+- [ ] spec-example-kinds -- `tests/support/test_spec_examples` を種類付きの例（`example table` など）と除外の一覧に対応させる。テスト補助だけの変更で、gfm のタスクの中で行う
 
 ## Future Phases
 
-- gfm -- GFM の規則（テーブル、取り消し線、タスクリスト、拡張オートリンク、tagfilter）を規則の層（`src/syntax/`）に足し、CommonMark の規則と合わせた GFM 方言プリセット（`src/gfm/`）を作る。規則の層の共有部品を外部の拡張の作者に公開するかもここで判断する。拡張 API とレンダラフックが固まった後に着手する. Dependencies: commonmark, html-renderer, markdown-renderer
+- cmark-0.29-rules -- CommonMark 0.29 相当の規則（記号を句読点に含めない強調、0.29 の HTML コメントと宣言、0.29 の HTML ブロックのタグ一覧）を別の規則として足し、cmark-gfm と同じ挙動の方言を組めるようにする。cmark-gfm の出力との突き合わせが要る. Dependencies: gfm
+- github-extras -- GFM 仕様にない github.com の機能（脚注、アラート、数式、絵文字など）. Dependencies: gfm
