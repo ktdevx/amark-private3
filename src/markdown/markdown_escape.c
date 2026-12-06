@@ -335,9 +335,11 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
 
     /*
      * 登録したエスケープに渡す「行の内容の先頭になりうるか」: 行の内容の先頭か、直前の出力が折り返し候補の空白
-     * （前の text・soft break が書いたもの、または text の中の折り返し候補）で、折り返すとその直後が行頭になる
+     * （前の text・soft break が書いたもの、または text の中の折り返し候補）で、折り返すとその直後が行頭になる。1 行に
+     * 収める範囲（11.12）の中では折り返さないので、候補の直後は行頭にならない
      */
-    line_start = at_start || ((w->pending == 0) && (w->break_at != SIZE_MAX) && ((w->break_at + 1) == w->out->len));
+    line_start = at_start || (!w->single_line && (w->pending == 0) && (w->break_at != SIZE_MAX) &&
+                              ((w->break_at + 1) == w->out->len));
 
     /*
      * 直前に組み込みの text が書いた文字（同じ行の出力の末尾）。text の端の `_` と空白の判定を、隣接する text が

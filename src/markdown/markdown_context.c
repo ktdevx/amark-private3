@@ -12,6 +12,10 @@
  * フックの書き込みは組み込みの text ではないため、書いた後に last_text_char を SIZE_MAX にし（強調の計画が
  * フックの出力の文字を置き換えない）、entity_next_text_char を偽に戻す（強調の開きの直後の参照の予約を
  * フックの出力に使わない）。フックの出力に隣接する強調の区切りは再パースの保証の対象外である。
+ *
+ * バイトのエスケープと 1 行に収める範囲（11.11、11.12）は Writer の状態（escape_bytes、single_line）を変えるだけで
+ * 確保しない。範囲の終わり（ENTER 前の状態への復帰）は訪問関数が行う（子を取りうるノードはフレームを降ろすとき、
+ * 葉はフックの呼び出しの後）。
  */
 #include "markdown/markdown_internal.h"
 
@@ -161,4 +165,31 @@ const amark_markdown_options_t *amark_markdown_context_get_options(const amark_m
     }
 
     return &ctx->renderer->opts;
+}
+
+amark_error_t amark_markdown_context_push_byte_escape(amark_markdown_context_t *ctx, char c)
+{
+    unsigned char b = (unsigned char)c;
+
+    if ((ctx == NULL) || !amark_md_ascii_punctuation(b))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    /* 集合に加えるだけで確保しない。ノードの処理の後に訪問関数が ENTER 前の集合へ戻す */
+    ctx->writer.escape_bytes[b >> 6] |= ((uint64_t)1u) << (b & 63u);
+    return AMARK_OK;
+}
+
+amark_error_t amark_markdown_context_push_single_line(amark_markdown_context_t *ctx)
+{
+    if (ctx == NULL)
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    /* 折り返し候補を作らず（wrap_enabled）、既にある候補でも折り返さない（Writer の single_line） */
+    ctx->writer.single_line = true;
+    ctx->wrap_enabled = false;
+    return AMARK_OK;
 }

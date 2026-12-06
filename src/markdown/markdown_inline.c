@@ -358,6 +358,12 @@ static amark_error_t render_line_break(amark_markdown_context_t *ctx, const amar
         return amark_md_writer_entity(&ctx->writer, 0x0Au);
     }
 
+    /* 1 行に収める範囲の中では `\` と改行・空白 2 つと改行の代わりに空白 1 個（11.12。強調の計画も空白として数える） */
+    if (ctx->writer.single_line)
+    {
+        return amark_md_writer_content(&ctx->writer, " ", 1);
+    }
+
     if (form == AMARK_MD_LINE_BREAK_FORM_SPACES)
     {
         err = amark_md_writer_content(&ctx->writer, "  ", 2);
@@ -573,6 +579,12 @@ amark_error_t amark_md_inline_render(amark_markdown_context_t *ctx)
         if (amark_md_softbreak_entity(ctx, node))
         {
             return amark_md_writer_entity(&ctx->writer, 0x0Au);
+        }
+
+        /* 1 行に収める範囲の中では行末処理の代わりに空白 1 個（11.12。強調の計画も空白として数える） */
+        if (ctx->writer.single_line)
+        {
+            return amark_md_writer_content(&ctx->writer, " ", 1);
         }
 
         if (ctx->wrap_enabled && next_line_start_safe(ctx, node) && !previous_text_ends_blank(ctx, node) &&

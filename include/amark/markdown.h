@@ -53,7 +53,9 @@
  *
  * 再パースの保証の範囲: フックが書いた内容と、フックを持つ種別のノードに隣接する強調の区切りは、再パース
  * すると元と同じ文書になること（再パースの正しさ）の保証の対象外である。フックの作者は、自身の出力が周囲の
- * 内容と合わせて意図どおりに解釈されることに責任を持つ。
+ * 内容と合わせて意図どおりに解釈されることに責任を持つ。フックが始めたバイトのエスケープの範囲の出力
+ * （amark_markdown_context_push_byte_escape）も同じで、挿入した '\' を取り除く解釈（GFM の表のセルなど）は
+ * フックの作者の責任である。
  *
  * 並行利用: 描画はレンダラを変更しない。登録が終わったレンダラは、異なる出力先に対してであれば複数の
  * スレッドから同時に描画してよい（同じ読み取り専用の木を共有してもよい）。1 つの出力先を複数のスレッドから
@@ -266,6 +268,29 @@ AMARK_API amark_error_t amark_markdown_context_push_prefix(amark_markdown_contex
  * プレフィックスを変更せず AMARK_ERROR_INVALID_STATE を返す。ctx が NULL なら AMARK_ERROR_INVALID_ARGUMENT
  */
 AMARK_API amark_error_t amark_markdown_context_pop_prefix(amark_markdown_context_t *ctx);
+
+/*
+ * バイトのエスケープの範囲を始める。以後、現在のノードの処理を終えるまで（子を取りうる種別ではそのノードの EXIT の
+ * 呼び出しの後、子を取らない種別ではフックの呼び出しの後）、出力するバイト c のすべての前に '\' を書く。組み込みの
+ * 出力（テキスト、コードスパン、リンク先、title、生 HTML、強調の区切り、エスケープの '\' を含む）とフックの書き込み
+ * （amark_markdown_context_write ほか）の両方に適用する。行頭プレフィックス、ブロックの行頭の印（引用の '>'、
+ * リストの印、ATX 見出しの '#'）と改行には適用しない。範囲の中の出力は、範囲がない場合の出力の c の前に '\' を
+ * 挿入したものになる（c の前の '\' を 1 つずつ取り除くと範囲がない場合の出力に戻る。GFM の表のセルの '|' の
+ * 扱いと同じ）。範囲は入れ子にでき、内側のノードの範囲が終わっても外側のノードの範囲は続く。同じバイトを重ねて
+ * 指定しても '\' は 1 つ。確保しない。ctx が NULL、または c が ASCII の句読点
+ * （!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~）でなければ AMARK_ERROR_INVALID_ARGUMENT を返し何も変えない
+ */
+AMARK_API amark_error_t amark_markdown_context_push_byte_escape(amark_markdown_context_t *ctx, char c);
+
+/*
+ * 1 行に収める範囲を始める。以後、現在のノードの処理を終えるまで（期間は amark_markdown_context_push_byte_escape
+ * と同じ）、組み込みの出力が行末処理で書く soft break と line break をスペース 1 個として書き（数値文字参照
+ * "&#10;" で書く位置と、書かない段落・見出しの末尾の line break はそのまま）、設定の wrap_width によらず折り返さ
+ * ない。範囲は入れ子にでき、内側のノードの範囲が終わっても外側のノードの範囲は続く。フックの書き込みと生の内容
+ * （HTML、コードブロック）に含まれる改行、ブロックの区切りはそのまま書く。確保しない。ctx が NULL なら
+ * AMARK_ERROR_INVALID_ARGUMENT
+ */
+AMARK_API amark_error_t amark_markdown_context_push_single_line(amark_markdown_context_t *ctx);
 
 AMARK_END_DECLS
 

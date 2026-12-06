@@ -839,13 +839,14 @@ static amark_error_t plan_enter(md_plan_state_t *st, const amark_node_t *node, b
         break;
 
     case AMARK_NODE_SOFT_BREAK:
+        /* 1 行に収める範囲（11.12）の中では空白 1 個で、後は行頭でない */
         if (amark_md_softbreak_entity(ctx, node))
         {
             add_atom(st, AMARK_MD_CLASS_PUNCT, AMARK_MD_CLASS_PUNCT, false);
         }
         else
         {
-            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, true);
+            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, !ctx->writer.single_line);
         }
 
         break;
@@ -860,6 +861,13 @@ static amark_error_t plan_enter(md_plan_state_t *st, const amark_node_t *node, b
         ctx->emphasis_plan_limit = st->next_entry;
         form = amark_md_line_break_form(ctx, node);
         ctx->emphasis_plan_limit = SIZE_MAX;
+        if (ctx->writer.single_line && (form != AMARK_MD_LINE_BREAK_FORM_ENTITY))
+        {
+            /* 1 行に収める範囲（11.12）の中では `&#10;` 以外の形式は空白 1 個で、後は行頭でない */
+            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, false);
+            break;
+        }
+
         switch (form)
         {
         case AMARK_MD_LINE_BREAK_FORM_ENTITY:

@@ -12,9 +12,9 @@
  * Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Inline は Block の HTML block の
  * 判定（amark_md_html_block_type、amark_md_softbreak_ends_tag_line）、Context は Escape と Writer、Renderer は
  * Block・Inline・Emphasis・Writer を使う。例外として、Escape は Emphasis の分類（amark_md_classify）、Emphasis は
- * Inline の text の先読み（amark_md_text_flags）、Context は Renderer の組み込み出力（amark_md_standard_render）を
- * 参照する（いずれも内部関数で、循環は宣言だけ）。各ファイルの内部関数の宣言はそのファイルを追加するときにここへ
- * 加える。
+ * Inline の text の先読み（amark_md_text_flags）、Context は Renderer の組み込み出力（amark_md_standard_render）と
+ * ASCII の句読点の判定（amark_md_ascii_punctuation）を参照する（いずれも内部関数で、循環は宣言だけ）。各ファイルの
+ * 内部関数の宣言はそのファイルを追加するときにここへ加える。
  */
 #ifndef AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
 #define AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
@@ -79,6 +79,8 @@ typedef struct amark_md_frame
     char last_child_mark;
     bool saved_atx_heading; /* ENTER 前のコンテキストの in_atx_heading（降ろすときに戻す） */
     bool saved_wrap;        /* ENTER 前のコンテキストの wrap_enabled（降ろすときに戻す） */
+    uint64_t saved_escape[2]; /* ENTER 前の Writer の escape_bytes（降ろすときに戻す。11.11 の範囲の寿命） */
+    bool saved_single_line; /* ENTER 前の Writer の single_line（降ろすときに戻す。11.12 の範囲の寿命） */
 } amark_md_frame_t;
 
 /* 現在の行の状態: 行頭（何も書いていない）、印（プレフィックス・記号）だけ、内容あり */
@@ -116,6 +118,8 @@ typedef struct amark_md_writer
     bool after_underscore; /* last_text_char の文字の直前が組み込みの text が前置せずに書いた `_` か */
     bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
+    uint64_t escape_bytes[2]; /* 内容の書き込みで '\' を前置するバイトの集合（c は [c >> 6] のビット c & 63） */
+    bool single_line; /* 1 行に収める範囲の中（折り返さない。soft break・line break は空白） */
 } amark_md_writer_t;
 
 /*
@@ -227,6 +231,10 @@ typedef enum amark_md_line_break_form
  * 書き込みの関数は失敗を戻り値で返す（AMARK_ERROR_NO_MEMORY / AMARK_ERROR_OVERFLOW）。失敗時は出力に
  * 途中まで書いた内容が残りうる。呼び出し側（描画の入口）が出力を start へ切り詰め、作業領域を
  * amark_md_writer_deinit で解放する。失敗後も状態は解放と切り詰めに対して安全である。
+ *
+ * 内容の書き込み（content・text・break_space・raw・entity と、置換で書き直す内容）は、escape_bytes のバイトの前に
+ * '\' を挿入して書く（11.11）。プレフィックス・印（marker）・改行には挿入しない。single_line の間は折り返さない
+ * （11.12）。どちらもコンテキストの範囲の操作が設定し、訪問関数がノードの処理の後に戻す。
  *
  * last_text_char は組み込みの text（amark_md_writer_text / amark_md_writer_break_space）だけが設定し、
  * それ以外の書き込みは SIZE_MAX に戻す。entity_next_text_char は text・記号・生・参照の書き込みで偽に
@@ -510,5 +518,8 @@ unsigned amark_md_text_flags(const amark_markdown_context_t *ctx, const amark_no
  * ブロックなら ENTER で区切りだけを行い、インラインなら何もしない（11.8）。render_default が使う
  */
 amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx);
+
+/* ASCII の句読点（CommonMark の ASCII punctuation character の 32 文字）か */
+bool amark_md_ascii_punctuation(unsigned char c);
 
 #endif /* AMARK_MARKDOWN_MARKDOWN_INTERNAL_H */

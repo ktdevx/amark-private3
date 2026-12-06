@@ -205,6 +205,7 @@ stateDiagram-v2
 | 10.10–10.13 | テキストのエスケープの追加 | MarkdownRenderer, MarkdownEscape | `amark_markdown_renderer_add_text_escaper`、`amark_markdown_text_escape_fn_t` | — |
 | 11.1–11.4, 11.8, 11.9 | 呼び出しと制御 | MarkdownRenderer, MarkdownContext, node-tree NodeWalk | `amark_markdown_render_fn_t`、`_skip_children`、`_render_default` | 1 イベント |
 | 11.5, 11.6, 11.7 | コンテキスト操作とプレフィックス | MarkdownContext, MarkdownWriter | `amark_markdown_context_*` | 1 イベント |
+| 11.11–11.14 | バイトのエスケープと 1 行に収める範囲 | MarkdownContext, MarkdownWriter, MarkdownRenderer, MarkdownInline, MarkdownEmphasis | `amark_markdown_context_push_byte_escape`、`amark_markdown_context_push_single_line` | 1 イベント |
 | 11.10 | 利用者の義務 | MarkdownPublicHeader | ヘッダのコメント | — |
 | 12.1–12.6 | エラーと資源 | 全コンポーネント | 共通 API 規約、巻き戻し、作業領域の解放 | 1 イベント |
 | 13.1–13.4 | 深い木、線形、スレッド、グローバル状態なし | MarkdownRenderer, node-tree NodeWalk, MarkdownWriter, MarkdownEmphasis | 反復走査、フレーム、償却定数の判定、決定的な計数による線形性の検査 | — |
@@ -216,13 +217,13 @@ stateDiagram-v2
 |-----------|--------------|--------|--------------|--------------------------|-----------|
 | MarkdownPublicHeader | 公開 API | 型・関数・利用者の義務の宣言 | 7.1, 10.8, 11.5, 11.10, 12.1 | foundation, node-tree (P0) | Service |
 | MarkdownInternal | 非公開 | 構造体と内部関数の共有定義 | 全体の前提 | node-tree NodeWalk, commonmark UnicodeClass (P0) | State |
-| MarkdownWriter | 行の管理 | 区切り・プレフィックス・行末・折り返し・置換 | 1.7–1.9, 2.2, 2.14, 2.15, 3.9, 8.1–8.5, 11.6, 11.7 | Buffer, Utf8 `amark_utf8_decode_previous` (P0) | Service, State |
+| MarkdownWriter | 行の管理 | 区切り・プレフィックス・行末・折り返し・置換 | 1.7–1.9, 2.2, 2.14, 2.15, 3.9, 8.1–8.5, 11.6, 11.7, 11.11, 11.12 | Buffer, Utf8 `amark_utf8_decode_previous` (P0) | Service, State |
 | MarkdownEscape | 符号化 | エスケープ、リンク先・title・info、コード計算 | 2.11, 2.12, 4.5, 4.6, 4.10, 5.1–5.11, 10.10, 10.11, 10.13 | MarkdownWriter (P0) | Service |
 | MarkdownEmphasis | 強調 | 分類・先読み・区切り文字の計画 | 4.7, 6.1–6.6 | MarkdownEscape, commonmark UnicodeClass (P0), Utf8 (P0) | Service |
 | MarkdownBlock | 出力規則 | 標準ブロック種別 | 1.2, 2.1–2.15, 3.1–3.9, 9.6 | MarkdownWriter, MarkdownEscape (P0) | Service |
 | MarkdownInline | 出力規則 | 標準インライン種別 | 4.1–4.11, 8.3, 9.6 | MarkdownEmphasis, MarkdownEscape (P0) | Service |
-| MarkdownContext | フック操作 | フックに渡す出力・制御・参照 | 11.3–11.7 | MarkdownBlock, MarkdownInline, MarkdownWriter (P0) | Service |
-| MarkdownRenderer | 入口 | 設定、レンダラ、フック登録、テキストのエスケープの登録、訪問関数、描画、巻き戻し | 1.1–1.6, 7.1–7.4, 10.1–10.13, 11.1–11.4, 11.8, 11.9, 12.2–12.6, 13.1–13.4 | node-tree NodeWalk (P0), MarkdownContext (P0) | Service, State |
+| MarkdownContext | フック操作 | フックに渡す出力・制御・参照・範囲 | 11.3–11.7, 11.11–11.14 | MarkdownBlock, MarkdownInline, MarkdownWriter (P0) | Service |
+| MarkdownRenderer | 入口 | 設定、レンダラ、フック登録、テキストのエスケープの登録、訪問関数、描画、巻き戻し | 1.1–1.6, 7.1–7.4, 10.1–10.13, 11.1–11.4, 11.8, 11.9, 11.11–11.13, 12.2–12.6, 13.1–13.4 | node-tree NodeWalk (P0), MarkdownContext (P0) | Service, State |
 | RoundTripTest | テスト | 全例の往復と冪等性 | 9.1–9.3, 14.1–14.6 | commonmark, html-renderer, SpecExamples (P0) | Batch |
 | UnitTests | テスト | 手組みの木による単体・失敗注入・性能 | 14.7 ほか各要件 | TestTreeSupport, test_allocator (P0) | Batch |
 | MarkdownIntegration | ビルド・テスト登録 | 包括ヘッダ、ビルド、テスト、C++ 検査 | 12.1, 12.2 | foundation BuildSystem (P0) | Batch |
@@ -322,6 +323,8 @@ AMARK_API amark_error_t amark_markdown_context_write_title(amark_markdown_contex
 AMARK_API amark_error_t amark_markdown_context_ensure_blank_line(amark_markdown_context_t *ctx);
 AMARK_API amark_error_t amark_markdown_context_push_prefix(amark_markdown_context_t *ctx, amark_slice_t prefix);
 AMARK_API amark_error_t amark_markdown_context_pop_prefix(amark_markdown_context_t *ctx);
+AMARK_API amark_error_t amark_markdown_context_push_byte_escape(amark_markdown_context_t *ctx, char c);
+AMARK_API amark_error_t amark_markdown_context_push_single_line(amark_markdown_context_t *ctx);
 ```
 - ヘッダ冒頭のコメントに記す利用者の義務と注意（11.10）: フックとフックから呼ぶ処理は描画中の木を変更してはならない。`amark_markdown_context_t *` はフックの呼び出し中だけ有効。描画中に同じレンダラへ `set_hook` / `add_text_escaper` / `destroy` を行ってはならない。テキストのエスケープの判定関数とその利用者データはレンダラより長く生き、判定関数は状態を持たない。フックの種別ハンドルの出所（node-tree のレジストリ、または parser-core の拡張。方言に追加済みならその拡張を所有する方言）はレンダラより長く生きなければならない。登録が終わったレンダラは異なる出力先へ複数スレッドから同時に描画してよい（13.3）。フックが書いた内容と、フックを持つ種別に隣接する強調の区切りは、再パースの正しさ（要件 9）の保証の対象外である
 - フックの登録は種別ハンドルだけで行う（10.8）。標準は `amark_node_kind_get_standard(type)`、拡張は node-tree の `amark_node_registry_add` / `amark_node_registry_find` の結果、または parser-core の `amark_extension_find_kind` / `amark_extension_get_kind_at` / `amark_dialect_find_kind` の結果（後者は拡張パッケージの側が呼ぶ。本仕様のコードは parser-core のヘッダを include しない。html-renderer の Cross-Spec Contract と同じ結び付け方）
@@ -386,6 +389,8 @@ typedef struct amark_md_frame
     char last_child_mark;
     bool saved_atx_heading;         /* ENTER 前のコンテキストの in_atx_heading（フレームを降ろすときに戻す） */
     bool saved_wrap;                /* ENTER 前のコンテキストの wrap_enabled（フレームを降ろすときに戻す） */
+    uint64_t saved_escape[2];       /* ENTER 前の Writer の escape_bytes（フレームを降ろすときに戻す。11.11、11.13） */
+    bool saved_single_line;         /* ENTER 前の Writer の single_line（フレームを降ろすときに戻す。11.12、11.13） */
 } amark_md_frame_t;
 
 typedef enum amark_md_line_state { AMARK_MD_LINE_START, AMARK_MD_LINE_MARKERS, AMARK_MD_LINE_CONTENT } amark_md_line_state_t;
@@ -411,6 +416,8 @@ typedef struct amark_md_writer
     bool after_underscore;      /* last_text_char の直前の文字が前置せずに書いた `_` か（置換時に `\_` へ書き直す） */
     bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
+    uint64_t escape_bytes[2];   /* 内容の書き込みで `\` を前置するバイトの集合（範囲のエスケープ。11.11） */
+    bool single_line;           /* 1 行に収める範囲の中（11.12） */
 } amark_md_writer_t;
 
 struct amark_markdown_context
@@ -423,7 +430,7 @@ struct amark_markdown_context
     const amark_node_t *root;
     size_t node_prefix_depth; /* 現在のノードの ENTER 時のプレフィックスの段数（葉の pop_prefix の下限） */
     bool in_atx_heading; /* ATX 見出しの内容の中 */
-    bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 */
+    bool wrap_enabled;   /* 段落の中で、かつ wrap_width > 0 で、1 行に収める範囲の外 */
     const amark_node_t *break_run_next; /* 末尾を判定済みの line break の並びの次（なければ NULL） */
     bool break_run_trailing;            /* その並びが段落・見出しの末尾か（amark_md_line_break_trailing が使う） */
     amark_md_emphasis_plan_t *emphasis_plan; /* スコープごとに積む強調の事前計画（6.7）: ノード、記号、raw、開き・閉じの置換 */
@@ -443,7 +450,7 @@ struct amark_markdown_context
 | Field | Detail |
 |-------|--------|
 | Intent | 遅延区切り、行頭プレフィックス、行末の空白の除去、桁と折り返し、直前の文字の置換 |
-| Requirements | 1.7, 1.8, 1.9, 2.2, 2.14, 2.15, 3.9, 8.1, 8.2, 8.3, 8.4, 8.5, 11.6, 11.7 |
+| Requirements | 1.7, 1.8, 1.9, 2.2, 2.14, 2.15, 3.9, 8.1, 8.2, 8.3, 8.4, 8.5, 11.6, 11.7, 11.11, 11.12 |
 
 **Contracts**: Service [x] / State [x]
 
@@ -460,6 +467,8 @@ struct amark_markdown_context
 - **直前の文字の置換**（`replace_last_text_char`）: `last_text_char != SIZE_MAX` のとき、その位置の 1 文字を `amark_utf8_decode` で復号し、出力をその位置へ切り詰めて `entity` で書き直す。強調の計画だけが使う
 - **折り返し**（8.2〜8.5）: `wrap_enabled` のとき、組み込みの text が折り返し候補の空白を書いたら `break_at` に位置を記録する。内容の書き込みで `column > wrap_width` かつ `break_at` があれば、`break_at` の後ろを `scratch` へ移し、`break_at` まで切り詰めて行末処理、プレフィックス、`scratch` の内容の順に書き直す（空白は消える）。候補の後ろには候補がないため各バイトは高々 1 回だけ移され、線形時間を保つ。候補がなければ幅を超えたまま書く（8.5）
 - 桁は UTF-8 の先頭バイトの数で数える
+- **範囲のエスケープ**（11.11）: 内容の書き込み（`content`、`text`、`break_space`、`raw` の各行、`entity`、置換で書き直す内容）は、`escape_bytes` に含まれるバイトの前に `\` を挿入して書く。集合が空なら挿入の走査をしない。プレフィックス・`marker`・改行には挿入しない。桁、行の内容の先頭、`last_text_char` と `_` の判定は挿入後の実際のバイト列で行う（`_` を範囲が前置した場合は前置せずに書いた `_` として扱わない）。範囲の出力は、範囲がない場合の出力の各 `c` の前に `\` を挿入したものになる（コードスパンの中も同じ。GFM の表のセルの `\|` は、セルの分割が `|` の前の `\` を 1 つ取り除いてからインラインを解析するので、元のコードスパン・リンク先・title・生 HTML に戻る）
+- **1 行に収める範囲**（11.12）: `single_line` の間は折り返しの判定（`column > wrap_width`）を行わない（範囲の前に記録した候補でも折り返さない）
 
 ### 符号化
 
@@ -494,7 +503,7 @@ struct amark_markdown_context
 
 **テキストのエスケープの追加**（`amark_markdown_renderer_add_text_escaper` で登録したもの。10.10、10.11、10.13）
 - 上の表で「そのまま」になる文字（`\` の前置・数値文字参照・折り返し候補の空白にならない文字）のうち、いずれかの登録の対象の文字について、登録順に判定関数を呼び、判定関数のない登録か真を返す登録があれば `\` を前置する。表が既に前置・参照にする文字では判定関数を呼ばない（二重にエスケープしない）。強調の計画が最初の文字を参照にした（`entity_next_text_char`）text の最初の文字も呼ばない
-- 判定関数に渡す `text` は `amark_md_escape_text` に渡した内容全体（組み込みの text では text のノードの内容、`write_escaped` ではフックが渡した text）、`offset` はその中の位置。`at_line_start` は、行の内容の先頭（表の「行の内容の先頭」と同じ）であるか、直前の出力が折り返し候補の空白（同じ text の中の候補、前の text の末尾の候補、soft break を書いた候補。Writer の `break_at` が出力の末尾の 1 つ前）であるとき真
+- 判定関数に渡す `text` は `amark_md_escape_text` に渡した内容全体（組み込みの text では text のノードの内容、`write_escaped` ではフックが渡した text）、`offset` はその中の位置。`at_line_start` は、行の内容の先頭（表の「行の内容の先頭」と同じ）であるか、直前の出力が折り返し候補の空白（同じ text の中の候補、前の text の末尾の候補、soft break を書いた候補。Writer の `break_at` が出力の末尾の 1 つ前）であるとき真。1 行に収める範囲（`single_line`）の中では折り返さないので、候補の空白の直後は行の内容の先頭として扱わない
 - 登録の対象の文字は ASCII の句読点だけなので、前置してもしなくても出力の最初と最後の文字の分類は句読点のままである。強調の計画の隙間の要約（`amark_md_escape_text_edges`）は変わらず、区切りの計画は登録の影響を受けない
 - 登録がなければ（`escaper_count == 0`）和集合が空で、出力は登録の機能がない場合と同じ（10.13）
 
@@ -692,7 +701,7 @@ struct amark_markdown_context
 | Field | Detail |
 |-------|--------|
 | Intent | フックに渡す出力・制御・参照の手段 |
-| Requirements | 11.3, 11.4, 11.5, 11.6, 11.7 |
+| Requirements | 11.3, 11.4, 11.5, 11.6, 11.7, 11.11, 11.12, 11.13, 11.14 |
 
 **Contracts**: Service [x]
 
@@ -704,6 +713,9 @@ struct amark_markdown_context
 - `skip_children(ctx)`: `amark_node_walk_skip_children`。ENTER で葉でないときだけ効果。`NULL` は何もしない（11.3）
 - `render_default(ctx)`: `amark_md_standard_render`。現在の (ノード, イベント) の組み込み出力（拡張種別は区切りだけ）（11.4）
 - `get_options(ctx)`: 描画に使っている設定。`NULL` は `NULL`
+- `push_byte_escape(ctx, c)`（11.11、11.14）: `c` が ASCII の句読点（32 文字）でなければ `AMARK_ERROR_INVALID_ARGUMENT` で何も変えない。Writer の `escape_bytes` に `c` を加える。同じバイトを重ねても `\` は 1 つ。EXIT の呼び出しの書き込みにも適用され（範囲が終わるのは EXIT の処理の後）、範囲を始める前の書き込みには適用されない
+- `push_single_line(ctx)`（11.12）: Writer の `single_line` を立て、`wrap_enabled` を偽にする。範囲の中では、組み込みの soft break と line break のうち行末処理で書くもの（soft break の改行、line break のバックスラッシュの形式・空白 2 つの形式）を空白 1 個（`content`）で書く。`&#10;` で書く位置（ATX 見出しの中、強調の端など。`amark_md_softbreak_entity`、`amark_md_line_break_form` が ENTITY）と書かない末尾の line break はそのまま。段落の ENTER は `single_line` の間 `wrap_enabled` を立てない。強調の計画は範囲の中の soft break・line break を空白（後は行頭でない）として数え、出力と一致させる（範囲をスコープのノード、すなわちブロック・link・image の ENTER で始めれば、スコープの計画は範囲を始めた後に作られる。スコープでないノードで始めた範囲の中の改行と強調の区切りの組み合わせは、フックの出力に隣接する区切りと同じく再パースの保証の対象外）。フックの書き込み・生の内容（HTML、コードブロック）の改行とブロックの区切りはそのまま書く
+- 範囲の寿命（11.13）: 範囲の状態は Writer の値だけで、確保しない（NO_MEMORY を返さない）。子を取りうるノードではフレームを積むときに ENTER 前の値を `saved_escape` / `saved_single_line` に記録し、降ろすとき（EXIT の処理の後）に戻す。葉の種別では訪問関数がフックの呼び出しの前の値を覚え、呼び出しの後に戻す（`wrap_enabled` も）。内側のノードの範囲が終わっても外側のノードの範囲は続く。範囲は描画をまたがない（Writer の初期化で空にする）
 - `ctx == NULL` は `AMARK_ERROR_INVALID_ARGUMENT`（`void` / ポインタを返すものを除く）。書き込みの失敗は戻り値で返し、フックがそれを返せば描画が中止され巻き戻される
 
 ### 入口
@@ -730,7 +742,7 @@ struct amark_markdown_context
   4. 作業領域（フレーム、プレフィックス、`scratch`）を解放する（12.6）
   5. 2・3 が失敗なら `amark_buffer_truncate(out, start)` してその結果を返す（12.3）
 - `amark_markdown_render(root, opts, out)`: 引数と設定の検証は同上。空のフック表とテキストのエスケープの登録のないスタック上の一時レンダラで同じ手順（1.1）
-- 訪問関数 `visit(ctx, walk, hook)`（`static`）: 「1 イベントの処理」の図どおり。フレームの積み増しの確保失敗は `AMARK_ERROR_NO_MEMORY`。フックがあれば `((amark_markdown_render_fn_t)hook->fn)(ctx, walk->node, walk->event, hook->user_data)`、なければ `amark_md_standard_render(ctx)`。フックのない拡張種別は、ブロックなら区切りだけを行い、インラインなら何もしない（11.8）。エラーは直ちに返す（11.9）
+- 訪問関数 `visit(ctx, walk, hook)`（`static`）: 「1 イベントの処理」の図どおり。フレームの積み増しの確保失敗は `AMARK_ERROR_NO_MEMORY`。フックがあれば `((amark_markdown_render_fn_t)hook->fn)(ctx, walk->node, walk->event, hook->user_data)`、なければ `amark_md_standard_render(ctx)`。フックのない拡張種別は、ブロックなら区切りだけを行い、インラインなら何もしない（11.8）。エラーは直ちに返す（11.9）。葉の種別では呼び出しの後に範囲の状態（`escape_bytes`、`single_line`、`wrap_enabled`）を呼び出し前の値に戻す（11.13）
 - 決定性（1.6）: 出力は木・設定・フックだけで決まる
 
 ##### State Management
@@ -756,7 +768,7 @@ struct amark_markdown_context
 
 | エラー | 返す操作と条件 |
 |---|---|
-| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数の `NULL`、種別の `NULL`、設定の未定義値、スライスの不変条件違反、`\n` を含むプレフィックス、空または ASCII の句読点でない文字を含むテキストのエスケープの対象 |
+| `AMARK_ERROR_INVALID_ARGUMENT` | 必須引数の `NULL`、種別の `NULL`、設定の未定義値、スライスの不変条件違反、`\n` を含むプレフィックス、空または ASCII の句読点でない文字を含むテキストのエスケープの対象、ASCII の句読点でないバイトのエスケープの範囲 |
 | `AMARK_ERROR_INVALID_STATE`（foundation 設計のエラーコード一覧表が正本で、本仕様はそれを使う） | そのノードで積んでいないプレフィックスの pop |
 | `AMARK_ERROR_NO_MEMORY` | レンダラ、フック表、テキストのエスケープの登録、フレーム、プレフィックス、一時領域、出力先の伸長 |
 | `AMARK_ERROR_OVERFLOW` | 容量計算のあふれ（`amark_buffer_reserve`、フレームの配列、テキストのエスケープの配列） |
@@ -772,7 +784,7 @@ struct amark_markdown_context
 - `markdown_inline_test.c`: 各インライン種別、line break の 2 形式、オートリンクの子の省略、近似規則の表の各行（再パースした結果も確認）（4.1〜4.11、9.6）。soft break・line break の後の行頭の HTML inline（`a\n    <!-->`、`a\n    <div>`、`b\\\n<!b>` の形）が字下げされ、段落が分かれないこと（9.1）
 - `markdown_emphasis_test.c`: `*a*`、単語内 `a*b*c`、日本語 `これは*強調*です` と `本*「強調」*` が置換なしと置換ありの期待どおりになること、`***a***` → `*__a__*`、隣接する兄弟の強調 3 つ、`*foo**bar***`、`foo***bar***baz`、`foo-*(bar)*`、同記号同長の祖先がある両用の開き、内容の先頭・末尾の空白、リンクの中の強調、優先記号 `_` の設定。各ケースを commonmark で再パースして同じ HTML になること（6.1〜6.6）。区切りで表現できない木（`**_*(*_*`、`_b_a*b*_` の兄弟が絡む形など）が生 HTML で書かれ同じ HTML になること、表現できる木では生 HTML を使わないこと、画像の説明の中では内容だけになること、生 HTML の開きタグが HTML ブロックを始めないこと（6.7）
 - `markdown_options_test.c`: 既定値、各記法の選択の出力、未定義値で `INVALID_ARGUMENT`、折り返し（幅 20 での段落、行頭が `-` `#` `1` になる位置で折り返さない、連続する空白、ブロック引用内の桁、長い単語、soft break の詰め直しと直後が HTML inline の soft break の保持、見出し・コード・リンク先で折り返さない）（7.1〜7.4、8.1〜8.5）
-- `markdown_hook_test.c`: 拡張種別への追加（ENTER / EXIT の 2 回、葉は 1 回）、標準種別の上書き、置き換え、解除、`kind == NULL`、利用者データ、子の省略の後に EXIT が呼ばれること、`render_default` への委譲（item と emphasis）、未登録の拡張ブロック・インラインの透過と区切り、フックのエラーで中止・巻き戻し、各コンテキスト操作、`push_prefix` の自動の戻し、積んでいない pop で `INVALID_STATE`、`\n` を含むプレフィックス、パーサなしの登録（10.1〜10.9、11.1〜11.9）。テキストのエスケープの追加: 判定関数のない登録の常の前置、組み込みが前置する位置（行頭の `~`、数字の後の `.`、`*`、ATX 見出しの `#`）で二重にならず判定関数も呼ばれないこと、判定関数の引数（text 全体、位置、soft break・引用・項目の印の後と折り返し候補の空白の後の行頭の判定、利用者データ）、`write_escaped` への適用、複数の登録の順序、引数の検査、確保失敗で登録が変わらないこと、偽を返す登録・対象の文字のない登録で出力が変わらないこと（10.10〜10.13、12.4）
+- `markdown_hook_test.c`: 拡張種別への追加（ENTER / EXIT の 2 回、葉は 1 回）、標準種別の上書き、置き換え、解除、`kind == NULL`、利用者データ、子の省略の後に EXIT が呼ばれること、`render_default` への委譲（item と emphasis）、未登録の拡張ブロック・インラインの透過と区切り、フックのエラーで中止・巻き戻し、各コンテキスト操作、`push_prefix` の自動の戻し、積んでいない pop で `INVALID_STATE`、`\n` を含むプレフィックス、パーサなしの登録（10.1〜10.9、11.1〜11.9）。テキストのエスケープの追加: 判定関数のない登録の常の前置、組み込みが前置する位置（行頭の `~`、数字の後の `.`、`*`、ATX 見出しの `#`）で二重にならず判定関数も呼ばれないこと、判定関数の引数（text 全体、位置、soft break・引用・項目の印の後と折り返し候補の空白の後の行頭の判定、利用者データ）、`write_escaped` への適用、複数の登録の順序、引数の検査、確保失敗で登録が変わらないこと、偽を返す登録・対象の文字のない登録で出力が変わらないこと（10.10〜10.13、12.4）。バイトのエスケープと 1 行に収める範囲: 範囲の中のテキスト・コードスパン・リンクのテキスト・リンク先・title・生 HTML・エスケープの `\` の後・フックの書き込み（範囲の開始後と EXIT）の `|` がすべて `\|` になり、範囲を始める前の書き込みと範囲の外は変わらないこと、入れ子の範囲（別のバイト、同じバイト）で外側が保たれること、葉の範囲が呼び出しの後に終わること、soft break と line break（2 形式）が空白になり折り返し幅を指定しても範囲の中（範囲の中の段落を含む）は折り返さず範囲の後は折り返すこと、強調の計画との整合（最初の子の line break が空白になる強調は生 HTML、強調の末尾の soft break は `&#10;`）、引数の検査（`NULL`、句読点でないバイト）、確保の失敗を予約しても成功すること、確保失敗の巻き戻しと描画をまたがないこと（11.11〜11.14）
 - `markdown_render_test.c`: 追記（既存内容が改行で終わらなくても先頭に改行を足さない）、ブロックの起点の末尾の改行 1 つ、インラインの起点の改行なし、引数エラー、同一出力の再現、描画前後で木が不変（1.1〜1.9）、レンダラ生成・フック登録・描画の失敗注入の網羅パターン（各回で出力先・表が不変、後片付け後 `live == 0`）（12.2〜12.6）、深さ 10 万段のブロック引用・リスト・強調（13.1）、10 万個の隣接するリストと強調・10 万ノードの文書での決定的な計数による線形性（13.2、Performance 参照）
 
 ### Integration Tests

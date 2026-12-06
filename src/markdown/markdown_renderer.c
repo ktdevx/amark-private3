@@ -167,8 +167,7 @@ amark_error_t amark_markdown_renderer_set_hook(amark_markdown_renderer_t *render
     return amark_node_walk_table_set(&renderer->hooks, kind, (amark_node_walk_hook_fn_t)render, user_data);
 }
 
-/* ASCII の句読点（CommonMark の ASCII punctuation character）か */
-static bool is_ascii_punctuation(unsigned char c)
+bool amark_md_ascii_punctuation(unsigned char c)
 {
     return ((c >= 0x21u) && (c <= 0x2Fu)) || ((c >= 0x3Au) && (c <= 0x40u)) || ((c >= 0x5Bu) && (c <= 0x60u)) ||
            ((c >= 0x7Bu) && (c <= 0x7Eu));
@@ -196,7 +195,7 @@ amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t
     entry.user_data = user_data;
     for (p = (const unsigned char *)chars; *p != 0; ++p)
     {
-        if (!is_ascii_punctuation(*p))
+        if (!amark_md_ascii_punctuation(*p))
         {
             return AMARK_ERROR_INVALID_ARGUMENT;
         }
@@ -299,6 +298,9 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
     frame->last_child = NULL;
     frame->saved_atx_heading = ctx->in_atx_heading;
     frame->saved_wrap = ctx->wrap_enabled;
+    frame->saved_escape[0] = ctx->writer.escape_bytes[0];
+    frame->saved_escape[1] = ctx->writer.escape_bytes[1];
+    frame->saved_single_line = ctx->writer.single_line;
 
     if (node != NULL)
     {
@@ -327,7 +329,8 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
  * スコープのフレームなら、そのスコープで積んだ強調の計画を下ろす。
  *
  * 組み込みが ENTER で設定するノード単位の状態（ATX 見出しの中、折り返しの有効）は、フックが ENTER だけを組み込みに
- * 委譲した場合も、ここで ENTER 前の値に戻す（ノードの外へ漏らさない）
+ * 委譲した場合も、ここで ENTER 前の値に戻す（ノードの外へ漏らさない）。フックが始めたバイトのエスケープと 1 行に
+ * 収める範囲（11.11、11.12）も ENTER 前の値に戻す（そのノードで始めた範囲だけが終わり、外側の範囲は続く）
  */
 static void pop_frame(amark_markdown_context_t *ctx)
 {
@@ -339,6 +342,9 @@ static void pop_frame(amark_markdown_context_t *ctx)
 
     ctx->in_atx_heading = frame->saved_atx_heading;
     ctx->wrap_enabled = frame->saved_wrap;
+    ctx->writer.escape_bytes[0] = frame->saved_escape[0];
+    ctx->writer.escape_bytes[1] = frame->saved_escape[1];
+    ctx->writer.single_line = frame->saved_single_line;
     if (frame->scope == ctx->frame_count)
     {
         ctx->emphasis_plan_count = frame->plan_begin;
@@ -364,6 +370,9 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
     bool leaf = amark_node_kind_is_leaf(amark_node_get_kind(walk->node));
     amark_node_type_t type;
     amark_error_t err;
+    uint64_t leaf_escape[2];
+    bool leaf_single_line;
+    bool leaf_wrap;
 
     if (!leaf && (walk->event == AMARK_NODE_ITER_ENTER))
     {
@@ -383,6 +392,12 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
 
     ctx->node_prefix_depth = leaf ? ctx->writer.prefix_depth : ctx->frames[ctx->frame_count - 1].prefix_depth;
 
+    /* 葉はフレームを積まないので、フックが始めた範囲（11.11、11.12）を呼び出しの後に戻すためここで覚える */
+    leaf_escape[0] = ctx->writer.escape_bytes[0];
+    leaf_escape[1] = ctx->writer.escape_bytes[1];
+    leaf_single_line = ctx->writer.single_line;
+    leaf_wrap = ctx->wrap_enabled;
+
     if (hook != NULL)
     {
         err = ((amark_markdown_render_fn_t)hook->fn)(ctx, walk->node, walk->event, hook->user_data);
@@ -395,6 +410,14 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
     if (err != AMARK_OK)
     {
         return err;
+    }
+
+    if (leaf)
+    {
+        ctx->writer.escape_bytes[0] = leaf_escape[0];
+        ctx->writer.escape_bytes[1] = leaf_escape[1];
+        ctx->writer.single_line = leaf_single_line;
+        ctx->wrap_enabled = leaf_wrap;
     }
 
     /*
