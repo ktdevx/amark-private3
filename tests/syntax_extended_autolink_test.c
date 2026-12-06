@@ -32,6 +32,11 @@
  *   作らないこと。どの入力も 1 バイトずつ供給して同じ木になり、
  *   規則を足さない CommonMark 方言では拡張オートリンクを作らないこと
  * - 開始位置ごとに URL を試す入力（`www._` の繰り返しなど）を、実際の解析で入力長に比例する時間で処理できること
+ * - メールアドレスの後処理（要件 6.8〜6.10、6.12、10.9）: GFM 仕様の autolink の例のうちメールアドレスの 3 例、
+ *   リンクのテキストの中（`[www.a.b x](c)`、`[a@b.c](d)`）・コードスパン・生 HTML・`<` `>` のオートリンクの中の
+ *   アドレスがそのままであること（画像の説明は対象）、連続する `@`（`a@b.c@d.e`）、1 つの段落の複数のアドレス、
+ *   エスケープと文字参照の後のアドレス。木に空のテキストと隣接するテキストが残らないこと。1 つのテキストの多数の
+ *   アドレスと多数の `@` を入力長に比例する時間で処理できること。確保の失敗で漏れず、解析は失敗するか完全な木になること
  */
 #include "syntax/syntax_internal.h"
 
@@ -1069,6 +1074,177 @@ NAOS_TEST(rule_allocation_failure)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 規則: メールアドレスの後処理 ---- */
+
+/* node の部分木に、内容が空の TEXT も、兄弟として隣接する TEXT もない */
+static void test_check_texts(const amark_node_t *node)
+{
+    const amark_node_t *child;
+    bool previous_is_text = false;
+
+    for (child = amark_node_get_first_child(node); child != NULL; child = amark_node_get_next(child))
+    {
+        bool is_text = (amark_node_get_type(child) == AMARK_NODE_TEXT);
+
+        if (is_text)
+        {
+            NAOS_CHECK_UINT_NE(0u, amark_node_get_literal(child).len);
+            NAOS_CHECK_FALSE(previous_is_text);
+        }
+
+        previous_is_text = is_text;
+        test_check_texts(child);
+    }
+}
+
+/* test_expect に加え、規則を足した方言の木に空のテキストと隣接するテキストがない */
+static void test_expect_email(const char *input, const char *expected, const char *without)
+{
+    amark_dialect_t *dialect = test_dialect(true);
+    amark_node_t *doc = test_parse(dialect, input, strlen(input), false);
+
+    test_check_texts(doc);
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+
+    test_expect(input, expected, without);
+}
+
+/* GFM 仕様の autolink の例のうちメールアドレスの 3 例（spec-0.29.0.gfm.14.txt の 6.9 Autolinks (extension)） */
+NAOS_TEST(rule_spec_email_examples)
+{
+    test_expect_email("foo@bar.baz\n",
+                      "(document (paragraph (link url=\"mailto:foo@bar.baz\" (text \"foo@bar.baz\"))))",
+                      "(document (paragraph (text \"foo@bar.baz\")))");
+
+    test_expect_email("hello@mail+xyz.example isn't valid, but hello+xyz@mail.example is.\n",
+                      "(document (paragraph (text \"hello@mail+xyz.example isn't valid, but \") "
+                      "(link url=\"mailto:hello+xyz@mail.example\" (text \"hello+xyz@mail.example\")) "
+                      "(text \" is.\")))",
+                      "(document (paragraph (text \"hello@mail+xyz.example isn't valid, but "
+                      "hello+xyz@mail.example is.\")))");
+
+    test_expect_email("a.b-c_d@a.b\n\na.b-c_d@a.b.\n\na.b-c_d@a.b-\n\na.b-c_d@a.b_\n",
+                      "(document (paragraph (link url=\"mailto:a.b-c_d@a.b\" (text \"a.b-c_d@a.b\"))) "
+                      "(paragraph (link url=\"mailto:a.b-c_d@a.b\" (text \"a.b-c_d@a.b\")) (text \".\")) "
+                      "(paragraph (text \"a.b-c_d@a.b-\")) (paragraph (text \"a.b-c_d@a.b_\")))",
+                      "(document (paragraph (text \"a.b-c_d@a.b\")) (paragraph (text \"a.b-c_d@a.b.\")) "
+                      "(paragraph (text \"a.b-c_d@a.b-\")) (paragraph (text \"a.b-c_d@a.b_\")))");
+}
+
+/*
+ * リンクのテキストの中（LINK の子孫）、コードスパン、生 HTML、`<` `>` のオートリンクの中のアドレスはそのまま
+ * （要件 6.12）。画像の説明は LINK の子孫でないので対象になる（cmark-gfm -e autolink と同じ木）
+ */
+NAOS_TEST(rule_email_not_inside_links_code_or_raw_html)
+{
+    test_expect_email("[www.a.b x](c)\n", "(document (paragraph (link url=\"c\" (text \"www.a.b x\"))))", NULL);
+    test_expect_email("[a@b.c](d)\n", "(document (paragraph (link url=\"d\" (text \"a@b.c\"))))", NULL);
+    test_expect_email("[x *a@b.c* y](d)\n",
+                      "(document (paragraph (link url=\"d\" (text \"x \") (emphasis (text \"a@b.c\")) (text \" y\"))))",
+                      NULL);
+    test_expect_email("www.a.b/a@b.c\n",
+                      "(document (paragraph (link url=\"http://www.a.b/a@b.c\" (text \"www.a.b/a@b.c\"))))",
+                      "(document (paragraph (text \"www.a.b/a@b.c\")))");
+    test_expect_email("`a@b.c` <span x=\"a@b.c\">\n",
+                      "(document (paragraph (code \"a@b.c\") (text \" \") (html_inline \"<span x=\\\"a@b.c\\\">\")))",
+                      NULL);
+    test_expect_email("<a@b.c>\n", "(document (paragraph (link url=\"mailto:a@b.c\" (text \"a@b.c\"))))", NULL);
+    test_expect_email("![a@b.c](d)\n",
+                      "(document (paragraph (image url=\"d\" (link url=\"mailto:a@b.c\" (text \"a@b.c\")))))",
+                      "(document (paragraph (image url=\"d\" (text \"a@b.c\"))))");
+}
+
+/* 連続する `@`、1 つの段落の複数のアドレス、強調・URL との並び、エスケープと文字参照の後のアドレス */
+NAOS_TEST(rule_email_consecutive_and_multiple_addresses)
+{
+    test_expect_email("a@b.c@d.e\n",
+                      "(document (paragraph (text \"a@\") (link url=\"mailto:b.c@d.e\" (text \"b.c@d.e\"))))",
+                      "(document (paragraph (text \"a@b.c@d.e\")))");
+    test_expect_email("x a@b.c y d@e.f z\n",
+                      "(document (paragraph (text \"x \") (link url=\"mailto:a@b.c\" (text \"a@b.c\")) (text \" y \") "
+                      "(link url=\"mailto:d@e.f\" (text \"d@e.f\")) (text \" z\")))",
+                      "(document (paragraph (text \"x a@b.c y d@e.f z\")))");
+    test_expect_email("a@b.c+d@e.f\n",
+                      "(document (paragraph (link url=\"mailto:a@b.c\" (text \"a@b.c\")) "
+                      "(link url=\"mailto:+d@e.f\" (text \"+d@e.f\"))))",
+                      "(document (paragraph (text \"a@b.c+d@e.f\")))");
+    test_expect_email("*a@b.c*x@y.z\n",
+                      "(document (paragraph (emphasis (link url=\"mailto:a@b.c\" (text \"a@b.c\"))) "
+                      "(link url=\"mailto:x@y.z\" (text \"x@y.z\"))))",
+                      "(document (paragraph (emphasis (text \"a@b.c\")) (text \"x@y.z\")))");
+    test_expect_email("a@b.c www.x.y d@e.f\n",
+                      "(document (paragraph (link url=\"mailto:a@b.c\" (text \"a@b.c\")) (text \" \") "
+                      "(link url=\"http://www.x.y\" (text \"www.x.y\")) (text \" \") "
+                      "(link url=\"mailto:d@e.f\" (text \"d@e.f\"))))",
+                      "(document (paragraph (text \"a@b.c www.x.y d@e.f\")))");
+    test_expect_email("a@b.c\nd@e.f\n",
+                      "(document (paragraph (link url=\"mailto:a@b.c\" (text \"a@b.c\")) (soft_break) "
+                      "(link url=\"mailto:d@e.f\" (text \"d@e.f\"))))",
+                      "(document (paragraph (text \"a@b.c\") (soft_break) (text \"d@e.f\")))");
+    test_expect_email("a\\@b.c x&#64;b.c\n",
+                      "(document (paragraph (link url=\"mailto:a@b.c\" (text \"a@b.c\")) (text \" \") "
+                      "(link url=\"mailto:x@b.c\" (text \"x@b.c\"))))",
+                      "(document (paragraph (text \"a@b.c x@b.c\")))");
+    test_expect_email("# a@b.c\n\n> x a@b.c\n",
+                      "(document (heading level=1 (link url=\"mailto:a@b.c\" (text \"a@b.c\"))) "
+                      "(block_quote (paragraph (text \"x \") (link url=\"mailto:a@b.c\" (text \"a@b.c\")))))",
+                      "(document (heading level=1 (text \"a@b.c\")) (block_quote (paragraph (text \"x a@b.c\"))))");
+    test_expect_email("a@b @c.d a@.b\n", "(document (paragraph (text \"a@b @c.d a@.b\")))", NULL);
+
+    /*
+     * 成立しなかった `@` の右で読んだ文字も次のアドレスのローカル部に入る（仕様の解釈の記録: 成立しなかった `@` の後の
+     * メールアドレスの始まり。cmark-gfm は `.@c.d`、`..c@d.e` をリンクにする）
+     */
+    test_expect_email("a@b.@c.d\n",
+                      "(document (paragraph (text \"a@\") (link url=\"mailto:b.@c.d\" (text \"b.@c.d\"))))",
+                      "(document (paragraph (text \"a@b.@c.d\")))");
+    test_expect_email("a@b..c@d.e\n",
+                      "(document (paragraph (text \"a@\") (link url=\"mailto:b..c@d.e\" (text \"b..c@d.e\"))))",
+                      "(document (paragraph (text \"a@b..c@d.e\")))");
+}
+
+/* 後処理の確保の失敗は AMARK_ERROR_NO_MEMORY になり、漏れない。成功すれば木は完全 */
+NAOS_TEST(rule_email_allocation_failure)
+{
+    static const char input[] = "x a@b.c y *d@e.f* g@h.i\n";
+    static const char expected[] =
+        "(document (paragraph (text \"x \") (link url=\"mailto:a@b.c\" (text \"a@b.c\")) (text \" y \") "
+        "(emphasis (link url=\"mailto:d@e.f\" (text \"d@e.f\"))) (text \" \") "
+        "(link url=\"mailto:g@h.i\" (text \"g@h.i\"))))";
+    amark_dialect_t *dialect = test_dialect(true);
+    amark_node_t *doc = NULL;
+    size_t fail_at;
+    bool succeeded = false;
+
+    for (fail_at = 0; !succeeded; fail_at++)
+    {
+        amark_error_t err;
+
+        doc = NULL;
+        test_allocator_fail_after(fail_at);
+        err = amark_parser_parse(dialect, input, sizeof(input) - 1, NULL, &doc);
+        test_allocator_never_fail();
+        if (err == AMARK_OK)
+        {
+            char *dump = test_tree_dump_create(doc);
+
+            succeeded = true;
+            NAOS_REQUIRE_NOT_NULL(dump);
+            NAOS_CHECK_STR_EQ(expected, dump);
+            test_tree_dump_free(dump);
+            amark_node_destroy(doc);
+        }
+        else
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_NULL(doc);
+        }
+    }
+
+    amark_dialect_destroy(dialect);
+}
+
 /* 実際の解析で長い入力を処理する時間の上限（秒）。線形なら十分に小さい */
 #define TEST_RULE_SECONDS_LIMIT 5.0
 
@@ -1140,6 +1316,57 @@ NAOS_TEST(rule_long_inputs_every_start_position)
     NAOS_CHECK_UINT_EQ(0u, test_parse_long(len));
 }
 
+/* 1 つのテキストの多数のアドレスと多数の `@` を、実際の解析で入力長に比例する時間で処理する（要件 12.1） */
+NAOS_TEST(rule_email_long_inputs)
+{
+    const size_t n = 100000u;
+    size_t len;
+    size_t i;
+
+    /* 1 つのテキストの多数のアドレス */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "a@b.c ");
+    }
+    NAOS_CHECK_UINT_EQ(n, test_parse_long(len));
+
+    /* `@` の並び */
+    len = test_put_repeat(0, '@', n / 2u);
+    NAOS_CHECK_UINT_EQ(0u, test_parse_long(len));
+
+    /* `a@` の繰り返しと `.b` の繰り返し: どの `@` も成立しない */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "a@");
+    }
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, ".b");
+    }
+    NAOS_CHECK_UINT_EQ(0u, test_parse_long(len));
+
+    /* `a@b.` の繰り返し: どれも次の `@` に譲り、最後だけ成立する */
+    len = 0;
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "a@b.");
+    }
+    len = test_put(len, "c");
+    NAOS_CHECK_UINT_EQ(1u, test_parse_long(len));
+
+    /* 長い左と長い右 */
+    len = test_put_repeat(0, 'a', n);
+    len = test_put(len, "@");
+    for (i = 0; i < n; i++)
+    {
+        len = test_put(len, "b.");
+    }
+    len = test_put(len, "c");
+    NAOS_CHECK_UINT_EQ(1u, test_parse_long(len));
+}
+
 /* clang-format off */
 NAOS_SUITE(syntax_extended_autolink_scan,
     NAOS_SET_SETUP(install_allocator),
@@ -1180,7 +1407,12 @@ NAOS_SUITE(syntax_extended_autolink_rule,
     NAOS_ADD_TEST(rule_not_inside_code_spans_autolinks_or_raw_html),
     NAOS_ADD_TEST(rule_not_inside_brackets),
     NAOS_ADD_TEST(rule_allocation_failure),
-    NAOS_ADD_TEST(rule_long_inputs_every_start_position)
+    NAOS_ADD_TEST(rule_long_inputs_every_start_position),
+    NAOS_ADD_TEST(rule_spec_email_examples),
+    NAOS_ADD_TEST(rule_email_not_inside_links_code_or_raw_html),
+    NAOS_ADD_TEST(rule_email_consecutive_and_multiple_addresses),
+    NAOS_ADD_TEST(rule_email_allocation_failure),
+    NAOS_ADD_TEST(rule_email_long_inputs)
 )
 
 NAOS_MAIN(
