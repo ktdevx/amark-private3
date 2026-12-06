@@ -347,3 +347,10 @@ amark_target_warnings(amark_syntax_table_test)
 naos_add_executable(amark_syntax_strikethrough_test SOURCES syntax_strikethrough_test.c
     LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_syntax_strikethrough_test)
+
+# gfm: タスクリスト項目の規則のテスト。生成関数とノード種別、タスクリスト項目だけを足した CommonMark 方言での
+# インライン構文（GFM 仕様の task list items の 2 例、番号付き・入れ子・引用の中のリスト、リンクの規則より先の解釈、
+# マーカーの後の空白、テキストのままの入力、1 バイトずつの供給）と、マーカー・項目の状態のアクセサ
+naos_add_executable(amark_syntax_task_list_item_test SOURCES syntax_task_list_item_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_task_list_item_test)

@@ -403,6 +403,34 @@ NAOS_TEST(calls_public_api)
             amark_node_destroy(strike);
             amark_extension_destroy(strike_ext);
         }
+
+        /* タスクリスト項目の規則: 生成関数と、マーカー・項目の状態のアクセサ */
+        {
+            amark_extension_t *task_ext = nullptr;
+            amark_node_t *item = nullptr;
+            amark_node_t *paragraph = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_task_list_item_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_item_create(&task_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_ITEM, &item));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_append_child(item, paragraph));
+
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TASK_NONE, amark_syntax_task_list_item_get_state(item));
+            NAOS_CHECK_INT_EQ(
+                AMARK_OK,
+                amark_syntax_task_list_item_set_state(
+                    item,
+                    amark_extension_find_kind(task_ext, amark_slice_from_cstr(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME)),
+                    AMARK_SYNTAX_TASK_UNCHECKED));
+            NAOS_CHECK_FALSE(amark_syntax_task_list_marker_is_checked(amark_node_get_first_child(paragraph)));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_syntax_task_list_marker_set_checked(amark_node_get_first_child(paragraph), true));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TASK_CHECKED, amark_syntax_task_list_item_get_state(item));
+
+            amark_node_destroy(item);
+            amark_extension_destroy(task_ext);
+        }
     }
 }
 
