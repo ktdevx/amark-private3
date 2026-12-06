@@ -1794,6 +1794,17 @@ NAOS_TEST(autolink_escape_outside_text)
                           "`www.a.b` [x](http://a.b \"www.c.d\") [http\\://g.h](www.e.f) <a href=\"http://i.j\">\n");
     amark_node_destroy(doc);
 
+    /*
+     * エスケープは 1 つのテキストの内容だけで判定するので、API で組んだ隣り合うテキストにまたがる URL 風の文字列は
+     * エスケープしない（仕様の解釈の記録: URL 風のテキストとテキストの境界。要件 9.7 の範囲外として受け入れる）
+     */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "ww");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "w.a.b http");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "://c.d");
+    test_expect_md(renderer, doc, "www.a.b http://c.d\n");
+    amark_node_destroy(doc);
+
     amark_markdown_renderer_destroy(renderer);
     amark_dialect_destroy(dialect);
 }

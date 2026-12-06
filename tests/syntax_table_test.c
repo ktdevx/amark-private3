@@ -30,10 +30,11 @@
  * テーブルのブロック構文は、テーブルだけを足した CommonMark 方言で解析した木で確かめる（要件 1.4、1.7、3.1、3.2、
  * 3.5、3.7〜3.10、10.9、12.3、12.4）:
  * - GFM 仕様の table の 8 例と、設計の「仕様の解釈の記録」のテーブルの各項目（段落の直後の表、Setext 見出しと
- *   リストの優先、字下げ 4 以上、遅延継続の位置、`\\|`、`|` のない 1 列の表、表の後の字下げコード）と、`|` だけの
- *   行がデータ行になること。どの入力も 1 バイトずつ供給して同じ木になり、テーブルを外した方言では段落になること
+ *   リストの優先、字下げ 4 以上、遅延継続の位置、`\\|`、`|` のない 1 列の表、表の後の字下げコード、段落の先頭の
+ *   リンク参照定義、段落の中の表の再判定）と、`|` だけの行がデータ行になること。どの入力も 1 バイトずつ供給して
+ *   同じ木になり、テーブルを外した方言では段落になること
  * - 空セルの補完の予算（解析ごとに max(65536, 表の行として読んだバイト数)）を超える行から表が終わり、残りが
- *   通常のブロックになること
+ *   通常のブロックになること。列数に上限がないこと（65536 列の表）
  *
  * 静的リンクでは、この実行ファイルが直接コンパイルした TableScan の定義でライブラリの syntax_table.c の参照が
  * 解決されるため、アーカイブの syntax_table_scan.c のオブジェクトは取り込まれず二重定義にならない。動的リンクでは
@@ -331,6 +332,9 @@ NAOS_TEST(delimiter_alignments)
     test_expect_delimiter("-|", "N");
     test_expect_delimiter("  |  :--  |  --:  |  \t", "LR");
     test_expect_delimiter("| - |\n", "N");
+    /* セルの前後の VT と FF も空白として除く（仕様の解釈の記録: 区切り行のセルの空白） */
+    test_expect_delimiter("|:-:\v|\f-:\f|", "CR");
+    test_expect_delimiter("|\v:-:|:-:\f|", "CC");
 }
 
 NAOS_TEST(delimiter_rejects_non_delimiter_rows)
@@ -971,6 +975,9 @@ NAOS_TEST(table_column_alignment_rejects_invalid_arguments)
 /* 予算の入力の長い行の内容のバイト数（不足のセルの数 299 より多い） */
 #define TEST_LONG_ROW_BYTES 400u
 
+/* 列数に上限がないことを確かめる表の列数（cmark-gfm の上限 65535 より多い） */
+#define TEST_MANY_COLUMNS 65536u
+
 /* CommonMark 方言を作り、with_table ならテーブルの規則を足す */
 static amark_dialect_t *test_block_dialect(bool with_table)
 {
@@ -1205,6 +1212,9 @@ NAOS_TEST(block_table_takes_last_paragraph_line)
     test_expect_table("[x]: /u\na|b\n-|-\n",
                       "(document (table (table_row (table_cell (text \"a\")) (table_cell (text \"b\"))))) [nn]");
 
+    /* 定義だけの段落の直後の区切り行は表を始めず段落になる（仕様の解釈の記録: 段落の先頭のリンク参照定義） */
+    test_expect_no_table("[x]: /u\n:-\n", "(document (paragraph (text \":-\")))");
+
     /* 区切り行は段落を中断する位置でだけ表を始める（段落がなければ段落の行） */
     test_expect_no_table("-|-\na\n", "(document (paragraph (text \"-|-\") (soft_break) (text \"a\")))");
 }
@@ -1426,6 +1436,51 @@ NAOS_TEST(block_autofill_budget_grows_with_input)
     amark_dialect_destroy(dialect);
 }
 
+/*
+ * 列数に上限はない（仕様の解釈の記録: 列数の上限）: TEST_MANY_COLUMNS 列（cmark-gfm の上限 65535 を超える）の
+ * ヘッダ行と区切り行と、すべてのセルを持つデータ行 1 行も表になる
+ */
+NAOS_TEST(block_no_column_limit)
+{
+    amark_dialect_t *dialect = test_block_dialect(true);
+    amark_buffer_t buf;
+    char *input = NULL;
+    size_t len = 0;
+    size_t i;
+    amark_node_t *doc;
+    amark_node_t *table;
+
+    amark_buffer_init(&buf);
+    for (i = 0; i < TEST_MANY_COLUMNS; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|a"));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|\n"));
+    for (i = 0; i < TEST_MANY_COLUMNS; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|-"));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|\n"));
+    for (i = 0; i < TEST_MANY_COLUMNS; i++)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|b"));
+    }
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&buf, "|\n"));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_detach(&buf, &input, &len));
+
+    doc = test_block_parse(dialect, input, len, false);
+    table = amark_node_get_first_child(doc);
+    NAOS_REQUIRE_TRUE(test_node_is(table, AMARK_SYNTAX_TABLE_KIND_NAME));
+    NAOS_CHECK_UINT_EQ(TEST_MANY_COLUMNS, amark_syntax_table_get_column_count(table));
+    NAOS_CHECK_UINT_EQ(2u, test_child_count(table));
+    NAOS_CHECK_TRUE(test_rows_have_cells(table, TEST_MANY_COLUMNS));
+    NAOS_CHECK_NULL(amark_node_get_next(table));
+
+    amark_node_destroy(doc);
+    amark_free(input);
+    amark_dialect_destroy(dialect);
+}
+
 /* 解析ごとの状態: 予算は解析ごとに作り直され、同じ方言の次の解析に持ち越さない */
 NAOS_TEST(block_autofill_budget_is_per_parse)
 {
@@ -1541,6 +1596,7 @@ NAOS_SUITE(syntax_table_block,
     NAOS_ADD_TEST(block_autofill_budget_ends_table),
     NAOS_ADD_TEST(block_autofill_budget_grows_with_input),
     NAOS_ADD_TEST(block_autofill_budget_is_per_parse),
+    NAOS_ADD_TEST(block_no_column_limit),
     NAOS_ADD_TEST(block_allocation_failure)
 )
 

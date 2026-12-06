@@ -72,7 +72,7 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 - [x] html-renderer -- 木から HTML へのレンダリング、ノード種別ごとのレンダラフック. Dependencies: foundation, node-tree
 - [x] commonmark -- CommonMark 構文一式を方言に属さない規則（`src/syntax/`）として実装、規則を集める CommonMark 方言プリセット（`src/cmark/`）、仕様適合テスト. Dependencies: parser-core, html-renderer
 - [x] markdown-renderer -- 木から Markdown へのレンダリング、ノード種別ごとのレンダラフック、往復テスト. Dependencies: node-tree, commonmark, html-renderer
-- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）の規則とノード種別と HTML / Markdown 出力、GFM 方言プリセット（`src/gfm/`）、GFM 仕様適合テスト（cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を除外なしで通す）. Dependencies: commonmark, html-renderer, markdown-renderer
+- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）と入れ子の strong の規則（`src/syntax/`）とノード種別（`amark/syntax_node.h`）、HTML / Markdown 出力の結び付け（`src/syntax/syntax_html.c`、`syntax_markdown.c`、登録関数は `amark/syntax_html.h`、`amark/syntax_markdown.h`）、GFM 方言プリセットと HTML への簡易変換（`src/gfm/`、`amark/gfm.h`、`amark/gfm_html.h`）、GFM 仕様適合テスト（`tests/data/gfm/` に固定した cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を除外なしで通す）. Dependencies: commonmark, html-renderer, markdown-renderer
 
 ## Phase 2: GFM
 
@@ -86,16 +86,16 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 
 ### Existing Spec Updates
 
-gfm の設計（2026-12-06）で要否と形を確定した。詳細は `.kiro/specs/gfm/design.md` の「Cross-Spec Change Note」。
+gfm の設計（2026-12-06）で要否と形を確定し、gfm の実装で行った。詳細は `.kiro/specs/gfm/design.md` の「Cross-Spec Change Note」。各 spec の requirements.md・design.md に反映済み。
 
-- [ ] markdown-renderer -- 公開 API を 3 つ追加する: テキストのエスケープの追加（`~`、URL の接頭辞、区切り行に見える行）、範囲付きのバイトのエスケープ（セルの中の `|`）、出力を 1 行に収める範囲（セル）。区切りの出力計画の公開は行わない. Dependencies: none
-- [ ] commonmark -- flanking の計算を共有部品 `amark_syntax_flanking` へ移す。`amark/syntax.h` と `syntax_internal.h` に GFM の規則と走査を追記する。テスト補助 `test_spec_examples` が例の種類を読む。共有部品は公開しない. Dependencies: none
+- [x] markdown-renderer -- 公開 API を 4 つ追加した: テキストのエスケープの追加（R-M1。`~`、URL の接頭辞、区切り行に見える行）、範囲付きのバイトのエスケープ（R-M2。セルの中の `|`）、出力を 1 行に収める範囲（R-M3。セル）、種別を強調の独立したスコープにする設定（R-M4。取り消し線の中の強調。gfm の 3.4 のレビューで追加）。gfm の往復テスト（5.2）で、組み込みの出力の判定を 2 つ改めた（登録したエスケープの対象の文字で始まる text の前の soft break を折り返し候補にしない。フックを持つ葉の直後の line break をバックスラッシュの形式にし、HTML block の開始を避ける判定でフックを持つインラインの種別の端を越える）。requirements.md の 8.3 の括弧の例外に soft break を足した。区切りの出力計画の公開は行わない. Dependencies: none
+- [x] commonmark -- flanking の計算を共有部品 `amark_syntax_flanking` へ移した。`amark/syntax.h` と `syntax_internal.h` に GFM の規則と走査を追記した。テスト補助 `test_spec_examples` が例の種類を読む。共有部品は公開しない. Dependencies: none
 - [x] node-tree -- 改訂不要（タスクリスト項目は段落の先頭の拡張インラインノードで表す）
-- [x] parser-core -- 改訂不要（テーブルは LAZY なしの INLINE のブロックにして、他のブロックの開始で終える。メールアドレスのオートリンクは後処理で作る）
+- [x] parser-core -- API と挙動の改訂は不要（テーブルは LAZY なしの INLINE のブロックにして、他のブロックの開始で終える。メールアドレスのオートリンクは後処理で作る）。`inline_syntax.h` の先頭のコメントと design.md の線形性の契約の例（取り消し線の分類）を、gfm の取り消し線（長さ 2 だけ、分類 1 つ）と食い違わない一般の例に直した
 
 ### Direct Implementation Candidates
 
-- [ ] spec-example-kinds -- `tests/support/test_spec_examples` を種類付きの例（`example table` など）と `example disabled` の例に対応させる。テスト補助だけの変更で、gfm のタスクの中で行う
+- [x] spec-example-kinds -- `tests/support/test_spec_examples` を種類付きの例（`example table` など）と `example disabled` の例に対応させた。テスト補助だけの変更で、gfm のタスク 1.1 で行った
 
 ## Future Phases
 

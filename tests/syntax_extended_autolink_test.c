@@ -283,6 +283,9 @@ NAOS_TEST(url_domain_non_ascii_characters)
     test_expect_url("http://a\xE3\x80\x80.b", 0, NULL, false);
     test_expect_url("http://a\xE3\x80\x81.b", 0, NULL, false);
     test_expect_www("www.a.b\xE3\x80\x81x", "www.a.b\xE3\x80\x81x");
+    /* 文字単位で読むので、ASCII でない文字の後の `_` も最後の区間に入りドメインを無効にする（仕様の解釈の記録） */
+    test_expect_www("www.a.\xC3\xA9_x", NULL);
+    test_expect_url("http://a.\xC3\xA9_x", 0, NULL, false);
     /* 不正な UTF-8 の並びは区間の文字ではない */
     test_expect_www("www.\xC3.com", NULL);
     test_expect_www("www.\xFF.com", NULL);
@@ -315,6 +318,9 @@ NAOS_TEST(url_prefix_case_and_schemes)
     test_expect_url("hTtPs://a.b", 0, "hTtPs://a.b", false);
     test_expect_url("https://a.b", 0, "https://a.b", false);
     test_expect_url("ftp://a.b", 0, "ftp://a.b", false);
+    /* スキームの直後のドメインの最初の文字は区間の文字なら `_` や `-` でもよい（仕様の解釈の記録） */
+    test_expect_url("http://_x.a.b", 0, "http://_x.a.b", false);
+    test_expect_url("https://-x.a.b", 0, "https://-x.a.b", false);
     test_expect_www("WWW.a.b", NULL);
     test_expect_www("Www.a.b", NULL);
     test_expect_www("wWw.a.b", NULL);
@@ -358,6 +364,7 @@ NAOS_TEST(url_trailing_punctuation)
     test_expect_www("www.a.b*", "www.a.b");
     /* ドメインの直後の `_` はドメインの最後の区間に入るので、除く前にドメインが無効になる */
     test_expect_www("www.a.b_", NULL);
+    test_expect_www("www.a.b_ x", NULL);
     test_expect_www("www.a.b/_", "www.a.b/");
     test_expect_www("www.a.b~", "www.a.b");
     test_expect_www("www.a.b/?!.,:*_~", "www.a.b/");

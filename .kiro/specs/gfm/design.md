@@ -6,7 +6,7 @@
 
 **Users**: ライブラリ利用者は GFM 方言プリセットと簡易変換で GFM を HTML にする。方言を組み立てる利用者は規則を選んで方言を作り（例: CommonMark にテーブルだけ）、登録関数 1 回で出力を揃える。ライブラリ外の拡張の作者は、構文・ノード種別・両レンダラの出力を 1 つにまとめる手本として本仕様を参照する。
 
-**Impact**: 規則 6 つと共有部品を `src/syntax/` に、プリセットを `src/gfm/` に、公開ヘッダ 5 つ（`syntax_node.h`、`syntax_html.h`、`syntax_markdown.h`、`gfm.h`、`gfm_html.h`）を追加し、`amark/syntax.h` に規則を追記する。markdown-renderer に公開 API を 3 つ追加し、commonmark の flanking の計算を共有部品へ移す。parser-core、node-tree、html-renderer は変更しない。
+**Impact**: 規則 6 つと共有部品を `src/syntax/` に、プリセットを `src/gfm/` に、公開ヘッダ 5 つ（`syntax_node.h`、`syntax_html.h`、`syntax_markdown.h`、`gfm.h`、`gfm_html.h`）を追加し、`amark/syntax.h` に規則を追記する。markdown-renderer に公開 API を 4 つ追加し（R-M4 は 3.4 のレビューで追加）、commonmark の flanking の計算を共有部品へ移す。parser-core は文書（`inline_syntax.h` のコメントの例）だけを直し、node-tree、html-renderer は変更しない。
 
 ### Goals
 - cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の全 672 例が、例ごとに仕様が指定する拡張を有効にした方言で、期待 HTML とバイト単位で一致する（除外なし）
@@ -43,7 +43,7 @@
 - エンジンの行処理、デリミタとブラケットの汎用処理、後処理の呼び出し順（parser-core。使うだけ）
 - 標準ノード種別と親子の規則（node-tree。変更しない）
 - HTML のエスケープ、URL の符号化、標準種別の既定の出力（html-renderer。変更しない）
-- Markdown のテキストのエスケープの表、行の書き出し、強調の区切りの計画（markdown-renderer。本仕様は「Cross-Spec Change Note」の 3 つの公開 API の追加を依頼し、使うだけ）
+- Markdown のテキストのエスケープの表、行の書き出し、強調の区切りの計画（markdown-renderer。本仕様は「Cross-Spec Change Note」の 4 つの公開 API の追加（R-M1〜R-M4）と 5.2 の判定の改訂を依頼し、使うだけ）
 - CommonMark の 17 規則の挙動（commonmark。flanking の計算の置き場所だけを移す）
 - エラー列挙、アロケータ、バッファ（foundation）。共有の骨組みのファイルには追記だけを行う
 
@@ -60,10 +60,10 @@
 
 ### Revalidation Triggers
 - 拡張名、ノード種別の名前、値の意味、既定の優先順位、アクセサの契約の変更（方言を組み立てる利用者、ライブラリ外のフック）
-- parser-core の「INLINE のブロックが継続している間の開始判定」「`open_from_paragraph`」「`add_inline_target`」「後処理が隣接テキストの結合の後に呼ばれること」の変更（テーブル、拡張オートリンクを再検証）
+- parser-core の「INLINE のブロックが継続している間の開始判定」「`open_from_paragraph`」「`add_inline_target`」「後処理が隣接テキストの結合の後に呼ばれること」の変更（テーブル、拡張オートリンクを再検証）、デリミタの照合（`match`・`closer_class` の線形性の契約、can_open / can_close を規則が渡すこと）の変更（取り消し線を再検証）
 - commonmark のリンクの規則の優先順位とトリガーの変更（タスクリスト項目は `[` で先に呼ばれることに依存）、強調の flanking の変更
 - html-renderer の標準種別の既定の出力（item、paragraph の tight の扱い、html_block の改行）の変更（タスクリスト項目と tagfilter の出力を再検証）
-- markdown-renderer のエスケープの表、強調の区切りの計画、R-M1〜R-M4 の意味の変更（往復テストを再実行）
+- markdown-renderer のエスケープの表、強調の区切りの計画、R-M1〜R-M4 の意味、soft break の折り返し候補・line break の形式・HTML block の開始を避ける行の判定（5.2 の改訂）の変更（往復テストを再実行）
 - GFM 仕様のテキストの差し替え（cmark-gfm の新しいリリースで `test/spec.txt` が変わったとき。本仕様の改訂として扱う）
 
 ## Architecture
@@ -186,13 +186,15 @@ tests/
 - `include/amark/syntax.h`（commonmark 所有）— 6 つの生成関数と拡張名の定数、先頭の表に行を追記
 - `src/syntax/syntax_internal.h`（commonmark 所有）— `amark_syntax_flanking` と本仕様の共有の走査の宣言を追記
 - `src/syntax/syntax_chars.c`、`src/syntax/syntax_emphasis.c`（commonmark 所有）— flanking の計算を `syntax_chars.c` へ移し、強調はそれを呼ぶ
-- `include/amark/markdown.h`、`src/markdown/markdown_renderer.c`、`markdown_context.c`、`markdown_escape.c`、`markdown_inline.c`、`markdown_writer.c`、`markdown_internal.h`（markdown-renderer 所有）— R-M1〜R-M3。R-M4 は `markdown.h`、`markdown_renderer.c`、`markdown_emphasis.c`、`markdown_internal.h`
-- `tests/markdown_hook_test.c`、`tests/markdown_escape_test.c`（markdown-renderer 所有）— R-M1〜R-M3 のテストを追記。R-M4 のテストは `markdown_hook_test.c` に追記
+- `include/amark/markdown.h`、`src/markdown/markdown_renderer.c`、`markdown_context.c`、`markdown_escape.c`、`markdown_inline.c`、`markdown_writer.c`、`markdown_block.c`、`markdown_emphasis.c`、`markdown_internal.h`（markdown-renderer 所有）— R-M1〜R-M3。R-M4 は `markdown.h`、`markdown_renderer.c`、`markdown_emphasis.c`、`markdown_internal.h`。5.2 の判定の改訂は `markdown_emphasis.c`、`markdown_inline.c`
+- `tests/markdown_hook_test.c`（markdown-renderer 所有）— R-M1〜R-M4 と 5.2 の判定の改訂のテストを追記
+- `tests/syntax_data_test.c`（commonmark 所有）— `amark_syntax_flanking` の単体テストを追記
 - `tests/support/test_spec_examples.{h,c}`、`tests/test_spec_examples_test.c`（commonmark 所有）— 開始行の語（種類）を読む
 - `include/amark/amark.h`、`src/CMakeLists.txt`、`tests/CMakeLists.txt`、`tests/cxx_header_test.cpp`（foundation 所有、追記専用）— `gfm` のブロックを末尾に追記
 - `THIRD_PARTY_NOTICES.md` — 「4. GitHub Flavored Markdown Spec（テストデータ）」を追記
-- `.kiro/steering/structure.md` — `src/gfm/`、出力の結び付け、`tests/data/gfm/` を追記。`.kiro/steering/roadmap.md` — Existing Spec Updates を結果に合わせる
-- `.kiro/specs/markdown-renderer/` と `.kiro/specs/commonmark/` の requirements.md・design.md — 改訂内容を反映
+- `include/amark/inline_syntax.h`（parser-core 所有）— 先頭のコメントの線形性の契約の例を、本仕様の取り消し線と食い違わない一般の例に書き直す（文書だけ）
+- `.kiro/steering/structure.md` — `src/gfm/`、出力の結び付け、`tests/data/gfm/` を追記。`.kiro/steering/tech.md`・`product.md` — GFM 方言と適合テストを追記。`.kiro/steering/roadmap.md` — Existing Spec Updates を結果に合わせる
+- `.kiro/specs/markdown-renderer/` と `.kiro/specs/commonmark/` の requirements.md・design.md — 改訂内容を反映。`.kiro/specs/parser-core/design.md` — 線形性の契約の例を `inline_syntax.h` と同じく直す
 
 ## System Flows
 
@@ -789,6 +791,7 @@ int test_gfm_markdown_renderer_create(const amark_dialect_t *dialect, const amar
 | タスクのマーカーの後 | マーカーの後に、段落の内容として 1 個以上の空白文字と空白以外の内容が要る。段落の行末の空白は内容に含まれないので `- [x]` も `- [x]   ` もタスクではない。改行も空白文字なので `- [x]` / `  b` はタスクになり、改行を含む後続の空白をすべて読み進める | 行末に空白があれば内容がなくてもタスクになる（`- [x]   `）。`- [x]` / `  b` はタスクにならない |
 | マーカーの中の空白文字 | スペース以外の空白文字（タブ、改行など）も未チェックのマーカーになる（`- [\t] b`、`- [` / `  ] b`） | スペースだけ |
 | 項目の最初のブロックが段落でない | `- [x] a` / `  ---`（Setext 見出し）はタスクではない | タスクになり、中身は見出しになる |
+| 区切り行のセルの空白 | 仕様の文章「Spaces between pipes and cell content are trimmed」の Spaces を GFM 仕様の whitespace character（スペース、タブ、LF、VT、FF、CR）と解釈し、セルの前後のどれも除いて揃えを読む（`:-:\v` と `\v:-:` は中央揃え、`\f-:\f` は右揃え） | セルの先頭の VT と FF は除くが、末尾の VT と FF は除かずに残す（実測: `:-:\v` と `:-:\f` は左揃え、`\f-:\f` は揃えなし、`\v:-:` は中央揃え） |
 | 表の後の `\|` だけの行 | 空のセルだけのデータ行（空行でも他のブロックの開始でもないので表は続く。要件 3.10） | 表を終えて段落 |
 | 段落の中の表の再判定 | セルの数が合わない組の後でも、同じ段落の後のヘッダ行と区切り行の組で表を始める | 一度不成立になった段落では表を始めない |
 | 段落の先頭のリンク参照定義 | 定義として消費した後の最後の行をヘッダ行にする。`[x]: /u` / `a\|b` / `-\|-` は定義と表。定義だけの段落の直後の区切り行（`[x]: /u` / `:-`）は表を始めず段落になる（Setext 見出しの例 `[foo]: /url` / `===` と同じ） | 定義が `<p>[x]: /u</p>` として残り解決されない。直後の区切り行では定義の文字列をヘッダ行とする表になる |
@@ -846,5 +849,8 @@ AMARK_API amark_error_t amark_markdown_renderer_set_emphasis_scope(amark_markdow
 - `amark/syntax.h` と `syntax_internal.h` に本仕様の宣言を追記する。共有部品（`syntax_internal.h`）は公開しない（ライブラリ外の拡張の作者に必要な部品は、実際の要望が出てから公開を検討する）
 - テスト補助 `test_spec_examples` に `info` を足す
 
+### parser-core（文書だけ）
+- `include/amark/inline_syntax.h` の先頭のコメントと design.md の線形性の契約の例は「GFM の取り消し線では `closer_class = original_len`、`match` は長さが等しく 1 か 2 なら長さ」と書いていたが、本仕様の取り消し線は長さ 2 の並びだけを積み、分類は 0、`match` は常に 2 である（2.4）。例を「長さの違う並びを積み、長さの等しい組だけを作る構文」の一般の例（`closer_class = original_len` で頭打ち、`match` は両方の `original_len` が等しく `AMARK_DELIMITER_CLASS_COUNT - 1` より小さければその長さ、頭打ちの分類では長さが等しくても 0。頭打ちの分類には長さの違う閉じ側が混ざり、長さの等しい組を作ると分類内で単調でなくなるため）に書き直し、1 つの長さだけを積む構文では分類が 1 つでよいことを足した（5.5）。API と挙動は変えない
+
 ### 変更しない spec
-- parser-core、node-tree、html-renderer、foundation（共有の骨組みへの追記を除く）。roadmap の「Existing Spec Updates」の parser-core と node-tree の項目は不要として閉じる
+- node-tree、html-renderer、foundation（共有の骨組みへの追記を除く）。parser-core は上記の文書だけ。roadmap の「Existing Spec Updates」の parser-core と node-tree の項目は改訂不要（API と挙動の変更なし）として閉じる

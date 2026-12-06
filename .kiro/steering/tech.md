@@ -8,7 +8,7 @@
 - **エンジンは構文を知らない**: エンジン内に特定構文の名前による分岐を持たない。CommonMark の各構文も公開拡張 API だけを使って実装する。エンジンの内部に手を入れたくなったら、裏口を作らず拡張 API を改訂する
 - **方言は拡張セット**: CommonMark などの方言は拡張の集合として定義する
 - **値は木に持つ**: ノードは値を複製して所有する。解析中の一時状態（開いているブロック、デリミタスタックなど）はノードに持たせない
-- **レンダラは表引き**: ノード種別ごとの出力関数を呼び出す。HTML と Markdown のレンダラは同じ形のフック機構を持つ
+- **レンダラは表引き**: ノード種別ごとの出力関数を呼び出す。HTML と Markdown のレンダラは同じ形のフック機構を持つ。拡張の出力は、規則の側の登録関数（`amark_syntax_html_register` / `amark_syntax_markdown_register`）が方言を見てフックを登録する。Markdown レンダラは拡張のための口（テキストのエスケープの追加、範囲付きのバイトのエスケープ、1 行に収める範囲、強調のスコープにする種別）を持つ
 
 ## Core Technologies
 
@@ -128,7 +128,9 @@ amark_error_t amark_buffer_append(amark_buffer_t *buf, const char *data, size_t 
 - テストは公開 API を通して行う
 - モジュールごとに 1 実行ファイル（`naos_add_executable(amark_<module>_test ...)`）。CTest 名は `amark_<module>_test.<suite>.<test>`
 - テスト補助は `tests/support/` の静的ライブラリ `amark_test_support`。計測アロケータ（`test_allocator_*`）で確保失敗の注入、確保・解放の釣り合い、バイト数（生存・累計・最大）を検証する
-- CommonMark 方言は仕様の例を適合テストとして実行する
+- CommonMark 方言は仕様の例を適合テストとして実行する（CommonMark 0.31.2 の 652 例）
+- GFM 方言は cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を、除外なしで、例ごとに仕様が指定する拡張だけを足した方言で実行する。仕様に記述がない挙動は cmark-gfm の実測を参照し、採用した解釈は gfm の design.md の「仕様の解釈の記録」に置き、単体テストの期待値として固定する（参照実装はリポジトリに含めない）
+- Markdown の往復テストは、元の木と解析し直した木の HTML の一致と、2 回目の出力の冪等性を、4 組の設定で確かめる（CommonMark と GFM の両方の例）
 
 ### CI/CD
 
@@ -184,4 +186,4 @@ GitHub Actions で 3 OS すべてについて、静的・動的の両方をビ�
 ---
 _Document standards and patterns, not every dependency_
 
-_updated_at: 2026-11-27 — foundation の実装に同期: Common Commands に `CMAKE_BUILD_TYPE=Release` と利用者確認を追加、`AMARK_BUILD_TESTS` に `BUILD_TESTING` の条件を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。foundation の設計に合わせて命名例（`void amark_buffer_init`、出力引数の `amark_node_create`）とコード例を修正し、エラーコード一覧表の規則、所有権規約、ビルドオプション、検査する規約としない規約、CI とリリースを追記。foundation の設計レビューに合わせ、アロケータの形とサイズ 0 の規則、`AMARK_ERROR_LIST` によるエラーコードの規則、手書きの `version.h` を出所とするリリース手順に更新_
+_updated_at: 2026-12-06 — gfm の実装に同期: 拡張の出力の登録関数と Markdown レンダラの拡張の口、GFM の適合テストの条件と仕様の解釈の記録、往復テストの基準を追記。2026-11-27 — foundation の実装に同期: Common Commands に `CMAKE_BUILD_TYPE=Release` と利用者確認を追加、`AMARK_BUILD_TESTS` に `BUILD_TESTING` の条件を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。foundation の設計に合わせて命名例（`void amark_buffer_init`、出力引数の `amark_node_create`）とコード例を修正し、エラーコード一覧表の規則、所有権規約、ビルドオプション、検査する規約としない規約、CI とリリースを追記。foundation の設計レビューに合わせ、アロケータの形とサイズ 0 の規則、`AMARK_ERROR_LIST` によるエラーコードの規則、手書きの `version.h` を出所とするリリース手順に更新_
