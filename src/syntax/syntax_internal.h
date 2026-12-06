@@ -346,7 +346,7 @@ size_t amark_syntax_scan_extended_url(amark_slice_t text, size_t offset, bool *i
  */
 bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lower_bound, size_t *start, size_t *end);
 
-/* ---- tagfilter のタグの照合（src/syntax/syntax_tagfilter.c） ---- */
+/* ---- tagfilter のタグの照合（src/syntax/syntax_tagfilter_scan.c） ---- */
 
 /*
  * html[offset] が '<' のとき、そこから tagfilter の対象のタグが始まるか（GFM 仕様の 6.11 Disallowed Raw HTML）。

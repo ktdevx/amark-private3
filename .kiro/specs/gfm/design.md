@@ -56,7 +56,7 @@
 - markdown-renderer の `amark/markdown.h`: `syntax_markdown.h`、`syntax_markdown.c`、テストだけが include する
 - 依存方向（左ほど下位。右から左への include のみ）: `上流の公開ヘッダ → syntax_internal.h（共有の走査） → 規則のソース（syntax_table.c など。レンダラのヘッダを include しない） → 出力の結び付け（syntax_html.c は html.h を、syntax_markdown.c は markdown.h を include する。互いを include しない） → gfm_dialect.c（amark/syntax.h だけ） → gfm_convert.c（gfm.h、syntax_html.h、html.h）`
 - プリセットは `syntax_internal.h` を include しない。`src/gfm/` と `src/cmark/` は互いに依存しない（GFM のプリセットは CommonMark の 17 規則を自分の表に並べる）
-- テストは公開ヘッダと `tests/support/` だけを include する。例外として、非公開の部品の単体テスト（flanking は `syntax_data_test.c`、TableScan は `syntax_table_test.c`、AutolinkScan は `syntax_extended_autolink_test.c`、タグの照合は `syntax_gfm_html_test.c`）は、commonmark の既存のテストと同じ方式で、部品のソース（`syntax_chars.c`、`syntax_table_scan.c`、`syntax_extended_autolink_scan.c`、`syntax_tagfilter.c`）をテスト実行ファイルへ直接コンパイルし、`src/` を include パスに加えて `syntax/syntax_internal.h` を include する
+- テストは公開ヘッダと `tests/support/` だけを include する。例外として、非公開の部品の単体テスト（flanking は `syntax_data_test.c`、TableScan は `syntax_table_test.c`、AutolinkScan は `syntax_extended_autolink_test.c`、タグの照合は `syntax_gfm_html_test.c`）は、commonmark の既存のテストと同じ方式で、部品のソース（`syntax_chars.c`、`syntax_table_scan.c`、`syntax_extended_autolink_scan.c`、`syntax_tagfilter_scan.c`）をテスト実行ファイルへ直接コンパイルし、`src/` を include パスに加えて `syntax/syntax_internal.h` を include する
 
 ### Revalidation Triggers
 - 拡張名、ノード種別の名前、値の意味、既定の優先順位、アクセサの契約の変更（方言を組み立てる利用者、ライブラリ外のフック）
@@ -153,12 +153,13 @@ include/amark/
 └── gfm_html.h               # 新規: amark_gfm_convert_to_html
 src/syntax/
 ├── syntax_table.c               # テーブルの規則（種別 3 つ、ブロック構文、解析ごとの状態、アクセサ）
-├── syntax_table_scan.c          # 行のセル分割、区切り行の判定、\| の復元（規則と Markdown の結び付けが使う）
+├── syntax_table_scan.c          # 行のセル分割、区切り行の判定、\| の復元（テーブルの規則が使う）
 ├── syntax_task_list_item.c      # マーカーの種別、インライン構文、アクセサ
 ├── syntax_strikethrough.c       # 取り消し線の種別、デリミタの処理器
 ├── syntax_extended_autolink.c   # URL のインライン構文、メールアドレスの後処理
 ├── syntax_extended_autolink_scan.c # ドメイン、URL の末尾の検証、メールアドレスの走査
-├── syntax_tagfilter.c           # 出力だけの規則 tagfilter と、タグの照合
+├── syntax_tagfilter.c           # 出力だけの規則 tagfilter
+├── syntax_tagfilter_scan.c      # タグの照合（公開関数を定義しない。単体テストへ直接コンパイルする）
 ├── syntax_strong_merge.c        # 出力だけの規則 strong_merge
 ├── syntax_html.c                # HTML のフックと登録関数
 └── syntax_markdown.c            # Markdown のフック、テキストのエスケープ、登録関数
@@ -586,7 +587,7 @@ bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lowe
 - コードスパン、生 HTML、`<` `>` のオートリンクの中は、TEXT でないか LINK の中なので対象にならない
 - スキームの大文字小文字は区別しない。`www.` は小文字だけ（cmark-gfm と同じ）
 
-#### TagfilterRule / StrongMergeRule（`syntax_tagfilter.c`、`syntax_strong_merge.c`）
+#### TagfilterRule / StrongMergeRule（`syntax_tagfilter.c`、`syntax_tagfilter_scan.c`、`syntax_strong_merge.c`）
 
 | Field | Detail |
 |-------|--------|
@@ -624,6 +625,7 @@ bool amark_syntax_tagfilter_matches(amark_slice_t html, size_t offset);
 - セルと取り消し線の子は html-renderer の組み込みの出力がそのまま書く（8.9）
 - フックは `user_data` を使わない。ヘッダ行かどうか、次の兄弟の有無、セルの揃えは木から定数時間で読む
 - データ行がなければ `<tbody>` は出ない（8.2）。行のない表は `<table>\n</table>\n`
+- `<tbody>` の開閉は木の兄弟関係で決まるので、`table` 以外（`table_row` など）を根とする部分木を描画すると `<thead>`・`<tbody>` の開閉が対にならないことがある（ヘッダ行だけの描画は `<tbody>\n` で終わり、最後のデータ行だけの描画は `</tbody>\n` で終わる）。表の HTML は `table` か、それを含む木を根として描画する前提とする
 - tight なリストでは段落のタグが出ないので、`<li><input ...> foo</li>` になる。loose なリストでは `<p>` の中に出る
 
 #### MarkdownBinding（`syntax_markdown.c`）

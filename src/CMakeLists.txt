@@ -167,10 +167,11 @@ target_sources(amark PRIVATE
     syntax/syntax_strong_merge.c
 )
 
-# gfm: 出力だけの規則 tagfilter と、tagfilter のタグの照合（amark_syntax_tagfilter_matches は宣言に AMARK_API を
-# 付けないため動的ライブラリから export しない）
+# gfm: 出力だけの規則 tagfilter（syntax_tagfilter.c）と、tagfilter のタグの照合（syntax_tagfilter_scan.c。
+# amark_syntax_tagfilter_matches は宣言に AMARK_API を付けないため動的ライブラリから export しない）
 target_sources(amark PRIVATE
     syntax/syntax_tagfilter.c
+    syntax/syntax_tagfilter_scan.c
 )
 
 # gfm: 出力の結び付け HtmlBinding（方言に入っている GFM の規則の HTML のフックの登録。公開関数は amark/syntax_html.h で

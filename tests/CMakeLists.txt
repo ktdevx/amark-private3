@@ -356,15 +356,15 @@ naos_add_executable(amark_syntax_extended_autolink_test
 target_include_directories(amark_syntax_extended_autolink_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_extended_autolink_test)
 
-# gfm: HTML 出力に関わるテスト。tagfilter のタグの照合（src/syntax/syntax_tagfilter.c の非公開の部品）の単体テストと、
+# gfm: HTML 出力に関わるテスト。tagfilter のタグの照合（src/syntax/syntax_tagfilter_scan.c の非公開の部品）の単体テストと、
 # 出力だけの規則 tagfilter・strong_merge の生成関数と、それらを足した CommonMark 方言の木が変わらないことのテストと、
 # HTML の登録関数とフックのテスト（手組みの木と、固定した GFM 仕様の table・strikethrough・task list items の例）。
-# 照合は非公開で export しないため、syntax_tagfilter.c をテスト実行ファイルへ直接コンパイルし、src/ を include パスに
-# 加えて syntax/syntax_internal.h を include する。静的リンクでは、直接コンパイルした定義でテストの参照が解決され、
+# 照合は非公開で export しないため、syntax_tagfilter_scan.c（公開関数を定義しない）をテスト実行ファイルへ直接
+# コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。静的リンクでは、直接コンパイルした定義でテストの参照が解決され、
 # アーカイブの同じソースのオブジェクトは取り込まれないため二重定義にならない
 naos_add_executable(amark_syntax_gfm_html_test
     SOURCES syntax_gfm_html_test.c
-        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_tagfilter.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_tagfilter_scan.c
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_gfm_html_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_gfm_html_test)
