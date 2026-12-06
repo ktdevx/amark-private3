@@ -56,7 +56,7 @@
 - markdown-renderer の `amark/markdown.h`: `syntax_markdown.h`、`syntax_markdown.c`、テストだけが include する
 - 依存方向（左ほど下位。右から左への include のみ）: `上流の公開ヘッダ → syntax_internal.h（共有の走査） → 規則のソース（syntax_table.c など。レンダラのヘッダを include しない） → 出力の結び付け（syntax_html.c は html.h を、syntax_markdown.c は markdown.h を include する。互いを include しない） → gfm_dialect.c（amark/syntax.h だけ） → gfm_convert.c（gfm.h、syntax_html.h、html.h）`
 - プリセットは `syntax_internal.h` を include しない。`src/gfm/` と `src/cmark/` は互いに依存しない（GFM のプリセットは CommonMark の 17 規則を自分の表に並べる）
-- テストは公開ヘッダと `tests/support/` だけを include する
+- テストは公開ヘッダと `tests/support/` だけを include する。例外として、非公開の部品の単体テスト（flanking は `syntax_data_test.c`、TableScan は `syntax_table_test.c`、AutolinkScan は `syntax_extended_autolink_test.c`、タグの照合は `syntax_gfm_html_test.c`）は、commonmark の既存のテストと同じ方式で、部品のソース（`syntax_chars.c`、`syntax_table_scan.c`、`syntax_extended_autolink_scan.c`、`syntax_tagfilter.c`）をテスト実行ファイルへ直接コンパイルし、`src/` を include パスに加えて `syntax/syntax_internal.h` を include する
 
 ### Revalidation Triggers
 - 拡張名、ノード種別の名前、値の意味、既定の優先順位、アクセサの契約の変更（方言を組み立てる利用者、ライブラリ外のフック）
