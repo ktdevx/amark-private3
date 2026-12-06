@@ -117,6 +117,7 @@
 5. If ある例が一致しない, the CommonMark Test Suite shall 失敗とし、例の番号、節、入力、期待 HTML、実際の出力を報告する
 6. When 各例の入力を 1 バイトずつ供給して解析する, the CommonMark Module shall 一括で解析した場合と同一の HTML を生成する
 7. The CommonMark Module shall 例の抽出・比較・報告のためのコードをライブラリ本体に含めず、テスト側に置く
+8. The CommonMark Test Suite shall 例の抽出で、開始行の `example` に続く語（例の種類。GFM の仕様の `example table` など）を例ごとに保持し、語のない開始行の例は種類を空として従来どおりに抽出する（gfm の適合テストが同じ抽出を使うための gfm による改訂。CommonMark 0.31.2 の spec.txt には語の付いた開始行がなく、抽出する例は変わらない）
 
 ### Requirement 9: 病的な入力
 **Objective:** As a 信頼できない入力を扱う利用者, I want 悪意ある入力でも解析が入力長に対して線形に近い時間とメモリで終わってほしい, so that 外部から受け取った文書を安全に変換できる

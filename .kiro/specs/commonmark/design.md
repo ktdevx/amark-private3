@@ -191,7 +191,7 @@ tests/
 ├── support/
 │   ├── test_spec_examples.h         # 抽出器の宣言（例の構造体、読み込み、メモリ上の文字列からの抽出、解放）
 │   └── test_spec_examples.c         # spec.txt の読み込みと例の抽出（`→` をタブへ、節名と番号の記録）
-├── test_spec_examples_test.c   # テスト補助: 抽出器（手書きの 2 例の抽出とタブの復元、固定した spec の 652 例）
+├── test_spec_examples_test.c   # テスト補助: 抽出器（手書きの 2 例の抽出とタブの復元、開始行の語、固定した spec の 652 例。gfm の改訂で固定した GFM 仕様の 672 例と SHA-256）
 ├── syntax_rule_test.c          # 規則: 17 規則の生成と名前、外した規則の記法、標準種別だけ、自作の拡張との混在と優先順位
 ├── syntax_block_test.c         # 規則: ブロック構文の境界（仕様の例にない上限と組み合わせ）
 ├── syntax_inline_test.c        # 規則: インライン構文の境界（数値参照の範囲、ラベル長、括弧 32 段、展開量）
@@ -293,7 +293,7 @@ graph TB
 | 7.3, 7.4, 7.5, 7.6 | リンク・画像 | LinkExtension, LinkScan | ブラケット API | — |
 | 7.7 | ラベルの正規化 | LinkScan, CharClass, UnicodeTables | `amark_syntax_normalize_label` | — |
 | 7.8 | 優先順位 | CodeSpanExtension, AutolinkExtension, HtmlInlineExtension, LinkExtension | 左から順の呼び出しと優先順位 | — |
-| 8.1, 8.2, 8.5, 8.7 | spec.txt と抽出・報告 | SpecFixture, SpecExamples | `test_spec_examples_load` | — |
+| 8.1, 8.2, 8.5, 8.7, 8.8 | spec.txt と抽出・報告 | SpecFixture, SpecExamples | `test_spec_examples_load` | — |
 | 8.3, 8.4, 8.6 | バイト比較と分割供給 | ConformanceTest | html-renderer の設定 | — |
 | 9.1, 9.6 | 線形時間とメモリ | 全構文の拡張, CodeSpanExtension, HtmlInlineExtension, LinkScan | 計算量の規則 | — |
 | 9.2, 9.3 | 病的入力の類型と上限 | PathologicalTest | parser-core の上限 | — |
@@ -328,7 +328,7 @@ graph TB
 | CommonmarkConvert | 変換 | HTML への簡易変換 | 3.2–3.5 | CommonmarkDialect, html-renderer (P0) | Service |
 | EntityGenerator, UnicodeGenerator | ツール | 表の生成 | 10.1–10.3 | Python 3 (P1) | Batch |
 | ThirdPartyNotices | ライセンス | 第三者の表記 | 8.1, 10.5 | — | — |
-| SpecFixture, SpecExamples | テスト補助 | spec.txt の固定と抽出 | 8.1, 8.2, 8.7 | — | Service |
+| SpecFixture, SpecExamples | テスト補助 | spec.txt の固定と抽出 | 8.1, 8.2, 8.7, 8.8 | — | Service |
 | ConformanceTest | テスト | 全例のバイト比較 | 8.3–8.6 | CommonmarkConvert (P0) | Batch |
 | PathologicalTest | テスト | 病的入力 | 9.1–9.6 | CommonmarkConvert (P0) | Batch |
 | RuleTest | テスト | 規則の生成・名前・組み合わせ | 1.1, 1.2, 1.3–1.6 | SyntaxPublicHeader (P0) | Batch |
@@ -830,6 +830,7 @@ typedef struct test_spec_example
     size_t markdown_len;
     char *html;
     size_t html_len;
+    char *info;     /* 開始行の " example" に続く語の並び（なければ空文字列。gfm による改訂） */
 } test_spec_examples_item_t;
 
 int test_spec_examples_parse(const char *data, size_t len, test_spec_examples_item_t **examples, size_t *count); /* メモリ上の文字列から */
@@ -837,6 +838,7 @@ int test_spec_examples_load(const char *path, test_spec_examples_item_t **exampl
 void test_spec_examples_free(test_spec_examples_item_t *examples, size_t count);
 ```
 - 32 個の `` ` `` と ` example` の行で例を開始し、`.` だけの行で入力と期待 HTML を分け、32 個の `` ` `` だけの行で終える。例の中の `→`（U+2192）をタブに戻す（8.2）。`#` で始まる行（例の外）で節名を更新する
+- 開始行は ` example` の後に空白と語が 0 個以上続いてもよく、前後の空白を除いた語の並びを `info` に保持する（語がなければ空文字列。` example` の直後が空白でも行末でもない行は開始行ではない）。例の中に開始行が現れたら書式の誤りとする（8.8。gfm の適合テストが GFM 仕様の `example table` などの種類で方言を選ぶための gfm による改訂）。既存の利用者（`cmark_spec_test.c`、`markdown_roundtrip_test.c`）は `info` を見ず、CommonMark 0.31.2 の spec.txt には語の付いた開始行がないため、抽出する例は 652 個のまま変わらない
 - テスト補助のため `malloc` 系を直接使ってよい（ライブラリのアロケータの計測に混ざらないように）
 
 #### ConformanceTest（`cmark_spec_test.c`）

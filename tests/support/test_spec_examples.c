@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 例の開始行と終了行（行末の LF を含まない） */
+/* 例の開始行の先頭（この後に空白と語が 0 個以上続く）と終了行（行末の LF を含まない） */
 static const char test_spec_open_line[] = "```````````````````````````````` example";
 static const char test_spec_close_line[] = "````````````````````````````````";
 
@@ -51,6 +51,7 @@ typedef struct test_spec_parser
     size_t count;
     size_t cap;
     char *section; /* 現在の節名（malloc で確保した NUL 終端の文字列） */
+    char *info;    /* 読んでいる例の開始行の語の並び（malloc で確保。例の外では NULL） */
     test_spec_text_t markdown;
     test_spec_text_t html;
 } test_spec_parser_t;
@@ -146,6 +147,56 @@ static bool test_spec_line_is(const char *line, size_t len, const char *expected
     return (len == expected_len) && (memcmp(line, expected, len) == 0);
 }
 
+/* c が空白（スペースかタブ）か */
+static bool test_spec_is_blank(char c)
+{
+    return (c == ' ') || (c == '\t');
+}
+
+/*
+ * line（len バイト、LF を含まない）が例の開始行（test_spec_open_line に空白と語が 0 個以上続く）か。開始行なら
+ * 語の並び（前後の空白を除いた残り）の位置と長さを *info と *info_len に書く
+ */
+static bool test_spec_open_info(const char *line, size_t len, const char **info, size_t *info_len)
+{
+    size_t open_len = sizeof(test_spec_open_line) - 1;
+    size_t start = open_len;
+    size_t end = len;
+
+    if ((len < open_len) || (memcmp(line, test_spec_open_line, open_len) != 0))
+    {
+        return false;
+    }
+
+    if ((len > open_len) && !test_spec_is_blank(line[open_len]))
+    {
+        return false;
+    }
+
+    while ((start < end) && test_spec_is_blank(line[start]))
+    {
+        start++;
+    }
+    while ((end > start) && test_spec_is_blank(line[end - 1]))
+    {
+        end--;
+    }
+
+    *info = line + start;
+    *info_len = end - start;
+
+    return true;
+}
+
+/* line（len バイト、LF を含まない）が例の開始行か */
+static bool test_spec_line_is_open(const char *line, size_t len)
+{
+    const char *info;
+    size_t info_len;
+
+    return test_spec_open_info(line, len, &info, &info_len);
+}
+
 /* data（len バイト）の複製を NUL 終端の文字列で返す。失敗すると NULL */
 static char *test_spec_strndup(const char *data, size_t len)
 {
@@ -229,11 +280,13 @@ static bool test_spec_finish_example(test_spec_parser_t *parser)
     item->section = test_spec_strndup(parser->section, strlen(parser->section));
     item->markdown = test_spec_text_take(&parser->markdown, &item->markdown_len);
     item->html = test_spec_text_take(&parser->html, &item->html_len);
+    item->info = parser->info;
+    parser->info = NULL;
 
     /* 確保に失敗した項目も数に入れ、後片付けで解放する（free(NULL) は何もしない） */
     parser->count++;
 
-    return (item->section != NULL) && (item->markdown != NULL) && (item->html != NULL);
+    return (item->section != NULL) && (item->markdown != NULL) && (item->html != NULL) && (item->info != NULL);
 }
 
 /* 1 行（line は len バイト、LF を含まない。has_newline は行末に LF があるか）を処理する。失敗で false */
@@ -241,14 +294,17 @@ static bool test_spec_process_line(test_spec_parser_t *parser, test_spec_state_t
                                    bool has_newline)
 {
     size_t full_len = len + (has_newline ? 1 : 0);
+    const char *info;
+    size_t info_len;
 
     switch (*state)
     {
     case TEST_SPEC_STATE_PROSE:
-        if (test_spec_line_is(line, len, test_spec_open_line))
+        if (test_spec_open_info(line, len, &info, &info_len))
         {
+            parser->info = test_spec_strndup(info, info_len);
             *state = TEST_SPEC_STATE_MARKDOWN;
-            return true;
+            return (parser->info != NULL);
         }
 
         return test_spec_update_section(parser, line, len);
@@ -260,7 +316,7 @@ static bool test_spec_process_line(test_spec_parser_t *parser, test_spec_state_t
             return true;
         }
 
-        if (test_spec_line_is(line, len, test_spec_close_line) || test_spec_line_is(line, len, test_spec_open_line))
+        if (test_spec_line_is(line, len, test_spec_close_line) || test_spec_line_is_open(line, len))
         {
             return false;
         }
@@ -274,7 +330,7 @@ static bool test_spec_process_line(test_spec_parser_t *parser, test_spec_state_t
             return test_spec_finish_example(parser);
         }
 
-        if (test_spec_line_is(line, len, ".") || test_spec_line_is(line, len, test_spec_open_line))
+        if (test_spec_line_is(line, len, ".") || test_spec_line_is_open(line, len))
         {
             return false;
         }
@@ -318,6 +374,7 @@ int test_spec_examples_parse(const char *data, size_t len, test_spec_examples_it
     }
 
     free(parser.section);
+    free(parser.info);
     free(parser.markdown.data);
     free(parser.html.data);
 
@@ -391,6 +448,7 @@ void test_spec_examples_free(test_spec_examples_item_t *examples, size_t count)
         free(examples[i].section);
         free(examples[i].markdown);
         free(examples[i].html);
+        free(examples[i].info);
     }
 
     free(examples);

@@ -322,3 +322,8 @@ amark_target_warnings(amark_markdown_hook_test)
 naos_add_executable(amark_markdown_roundtrip_test SOURCES markdown_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_roundtrip_test)
 target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# gfm: 固定した GFM 仕様（tests/data/gfm/spec-0.29.0.gfm.14.txt。cmark-gfm 0.29.0.gfm.14 の test/spec.txt）の
+# パスをコンパイル定義 AMARK_GFM_SPEC_PATH で渡す。抽出器のテストは固定したファイルの SHA-256 と例の数を確かめる
+set(amark_gfm_spec_path "${PROJECT_SOURCE_DIR}/tests/data/gfm/spec-0.29.0.gfm.14.txt")
+target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
