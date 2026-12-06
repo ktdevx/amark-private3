@@ -173,7 +173,13 @@ target_sources(amark PRIVATE
     syntax/syntax_tagfilter.c
 )
 
-# commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
+# gfm: 出力の結び付け HtmlBinding（方言に入っている GFM の規則の HTML のフックの登録。公開関数は amark/syntax_html.h で
+# 宣言する。amark/html.h を include する）
+target_sources(amark PRIVATE
+    syntax/syntax_html.c
+)
+
+# commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c
 )

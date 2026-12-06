@@ -458,6 +458,40 @@ NAOS_TEST(calls_public_api)
             amark_extension_destroy(strong_merge_ext);
             amark_extension_destroy(tagfilter_ext);
         }
+
+        /* HTML の登録関数: 取り消し線を足した方言のフックを登録し、取り消し線が <del> で出力される */
+        {
+            amark_dialect_t *strike_dialect = nullptr;
+            amark_extension_t *strike_ext = nullptr;
+            amark_html_renderer_t *gfm_renderer = nullptr;
+            amark_node_t *strike_doc = nullptr;
+            amark_node_t *strike_para = nullptr;
+            amark_node_t *strike = nullptr;
+            amark_buffer_t strike_out;
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&strike_dialect));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strikethrough_create(&strike_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(strike_dialect, strike_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(nullptr, &gfm_renderer));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_html_register(nullptr, strike_dialect));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_html_register(gfm_renderer, nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(gfm_renderer, strike_dialect));
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(strike_dialect, "~~a~~", 5, nullptr, &strike_doc));
+            strike_para = amark_node_get_first_child(strike_doc);
+            strike = amark_node_get_first_child(strike_para);
+            NAOS_CHECK_TRUE(
+                amark_node_get_kind(strike) ==
+                amark_dialect_find_kind(strike_dialect, amark_slice_from_cstr(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)));
+            amark_buffer_init(&strike_out);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(gfm_renderer, strike_doc, &strike_out));
+            NAOS_CHECK_STR_EQ("<p><del>a</del></p>\n", strike_out.data);
+
+            amark_buffer_deinit(&strike_out);
+            amark_node_destroy(strike_doc);
+            amark_html_renderer_destroy(gfm_renderer);
+            amark_dialect_destroy(strike_dialect);
+        }
     }
 }
 

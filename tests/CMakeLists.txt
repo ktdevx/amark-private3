@@ -357,7 +357,8 @@ target_include_directories(amark_syntax_extended_autolink_test PRIVATE ${PROJECT
 amark_target_warnings(amark_syntax_extended_autolink_test)
 
 # gfm: HTML 出力に関わるテスト。tagfilter のタグの照合（src/syntax/syntax_tagfilter.c の非公開の部品）の単体テストと、
-# 出力だけの規則 tagfilter・strong_merge の生成関数と、それらを足した CommonMark 方言の木が変わらないことのテスト。
+# 出力だけの規則 tagfilter・strong_merge の生成関数と、それらを足した CommonMark 方言の木が変わらないことのテストと、
+# HTML の登録関数とフックのテスト（手組みの木と、固定した GFM 仕様の table・strikethrough・task list items の例）。
 # 照合は非公開で export しないため、syntax_tagfilter.c をテスト実行ファイルへ直接コンパイルし、src/ を include パスに
 # 加えて syntax/syntax_internal.h を include する。静的リンクでは、直接コンパイルした定義でテストの参照が解決され、
 # アーカイブの同じソースのオブジェクトは取り込まれないため二重定義にならない
@@ -367,6 +368,7 @@ naos_add_executable(amark_syntax_gfm_html_test
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_gfm_html_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_gfm_html_test)
+target_compile_definitions(amark_syntax_gfm_html_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
 
 # gfm: 取り消し線の規則のテスト。生成関数とノード種別、API での木の組み立てと、取り消し線だけを足した CommonMark
 # 方言でのインライン構文（GFM 仕様の strikethrough の 2 例、長さ 2 以外の並び、flanking、強調・リンクとの入れ子、
