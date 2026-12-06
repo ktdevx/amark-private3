@@ -34,6 +34,7 @@
 5. The CommonMark Module shall 各規則の拡張名を、方言の名前を含まない固定の名前（例: `emphasis`、`html_block`）として公開ヘッダの定数で提供し、利用者がその名前で方言から取り外せるようにする
 6. The CommonMark Module shall 各構文を、ライブラリ外の拡張と同じ公開拡張 API だけで提供し、利用者が CommonMark の拡張と自作の拡張を同じ方言に混在させ、優先順位を変更できるようにする
 7. The CommonMark Module shall 規則を方言プリセットに依存させず、CommonMark 方言プリセットを規則の公開 API だけで組み立てる（将来の GFM などのプリセットと利用者が、同じ規則を再利用できるようにする）
+8. The CommonMark Module shall 規則の公開ヘッダに、gfm の規則（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter、入れ子の strong をまとめる出力）の生成関数と拡張名の定数が 17 の規則と同じ命名で併記されることを許し、17 の規則の宣言・拡張名・挙動を変えない（gfm による改訂。gfm の規則の定義と契約は gfm の仕様が所有する）
 
 ### Requirement 2: CommonMark 方言プリセット
 **Objective:** As a ライブラリ利用者, I want 1 回の呼び出しで CommonMark 方言を得たい, so that 規則の一覧を知らなくても仕様どおりにパースできる

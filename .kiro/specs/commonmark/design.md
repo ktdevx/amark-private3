@@ -29,7 +29,7 @@
 ## Boundary Commitments
 
 ### This Spec Owns
-- 公開ヘッダ `amark/syntax.h`: 17 個の規則の生成関数と拡張名の定数（プリセットとレンダラのヘッダを include しない）
+- 公開ヘッダ `amark/syntax.h`: 17 個の規則の生成関数と拡張名の定数（プリセットとレンダラのヘッダを include しない）。gfm の改訂で、gfm が所有する 6 つの規則の生成関数と拡張名の定数を同じヘッダに併記する（1.8）
 - 公開ヘッダ `amark/cmark.h`: CommonMark 方言プリセットの生成、簡易パース（`amark/syntax.h` を include し、レンダラのヘッダを include しない）
 - 公開ヘッダ `amark/cmark_html.h`: HTML への簡易変換（`amark/cmark.h` と `amark/html.h` を include する）
 - CommonMark 0.31.2 の各構文の規則（開始・継続・終了・flanking・rule of 3・リンクの宛先と title・ラベルの正規化・HTML ブロックの 7 種類・文字参照・コードスパンの規則）と、その拡張の記述子・名前・既定の優先順位
@@ -144,7 +144,7 @@ graph TB
 ### Directory Structure
 ```
 include/amark/
-├── syntax.h                    # 規則: 17 個の生成関数と拡張名の定数（プリセットとレンダラのヘッダを含まない）
+├── syntax.h                    # 規則: 17 個の生成関数と拡張名の定数（プリセットとレンダラのヘッダを含まない。gfm の 6 規則も併記）
 ├── cmark.h                     # CommonMark プリセット: 方言の生成、簡易パース（syntax.h を include、レンダラのヘッダを含まない）
 └── cmark_html.h                # HTML への簡易変換（cmark.h と html.h を include）
 src/
@@ -269,6 +269,7 @@ graph TB
 | 1.3 | 外した構文の記法 | 全規則（相互に依存しない） | 規則のソースの独立 | 開始判定 |
 | 1.5 | 拡張名 | SyntaxPublicHeader | `AMARK_SYNTAX_<RULE>_NAME` | — |
 | 1.7 | 規則とプリセットの分離 | SyntaxPublicHeader, CommonmarkDialect | 規則の公開 API だけを使う表 | 方言の生成 |
+| 1.8 | gfm の規則の併記 | SyntaxPublicHeader | `amark/syntax.h` の追記 | — |
 | 2.1, 2.3, 2.4 | プリセット、未凍結、失敗時の解放 | CommonmarkDialect | `amark_cmark_dialect_create` | 方言の生成 |
 | 2.2 | 取り外しによる部分集合 | CommonmarkDialect, SyntaxPublicHeader | `amark_dialect_remove_extension` と `AMARK_SYNTAX_<RULE>_NAME` | — |
 | 3.1, 3.3, 3.4, 3.5, 3.6 | 簡易パース | CommonmarkDialect | `amark_cmark_parse` | 方言の生成と簡易 API |
@@ -348,7 +349,7 @@ graph TB
 | Field | Detail |
 |-------|--------|
 | Intent | `amark/syntax.h` に規則の生成関数と拡張名の定数を宣言する（プリセットとレンダラに依存しない） |
-| Requirements | 1.1, 1.5, 1.6, 1.7 |
+| Requirements | 1.1, 1.5, 1.6, 1.7, 1.8 |
 
 **Contracts**: Service [x]
 
@@ -400,7 +401,7 @@ AMARK_API amark_error_t amark_syntax_line_break_create(amark_extension_t **ext);
 - 各関数は `ext == NULL` なら `AMARK_ERROR_INVALID_ARGUMENT`（1.2）。それ以外は自分のソースの静的な記述子で `amark_extension_create(desc, ext)` を呼び、その結果を返す（1.1）
 - 規則ごとに生成関数を各規則のソースに置くため、静的リンクでは利用者が呼んだ規則（と共有部品）だけがリンクされる
 - ヘッダ冒頭のコメントに記す利用者向けの事項: 規則は方言に属さないこと、各規則が従う仕様（CommonMark 0.31.2 の該当節）、拡張名の一覧、規則の間の前提（参照リンクは `link_reference_definition` がなければ成立しない、など）、既定の優先順位は `amark_dialect_set_priority` で方言ごとに上書きできること、規則だけからなる方言で作った文書は方言の破棄後も有効なこと（parser-core の C1）
-- 将来の GFM の規則も本ヘッダに追記する（同じ命名 `amark_syntax_<rule>_create`、`AMARK_SYNTAX_<RULE>_NAME`）
+- GFM の規則も本ヘッダに追記する（同じ命名 `amark_syntax_<rule>_create`、`AMARK_SYNTAX_<RULE>_NAME`）。gfm の改訂で、`table`、`task_list_item`、`strikethrough`、`extended_autolink`、`tagfilter`、`strong_merge` の 6 つの生成関数と拡張名の定数、冒頭の表の行（GFM 仕様の節）、規則の間の前提と寿命（拡張のノード種別を定義する規則を含む方言の文書は方言より先に破棄する）の記述を追記した。17 の規則の宣言は変えない。追記した規則の契約は gfm の設計の SyntaxPublicHeader が正本である（1.8）
 
 #### CommonmarkPublicHeader
 

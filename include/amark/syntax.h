@@ -4,13 +4,14 @@
  */
 
 /*
- * 構文の規則: CommonMark の各構文を、規則ごとに独立した拡張（parser-core の amark_extension_t）として
- * 生成する。規則はどの方言にも属さない。CommonMark 方言プリセット（amark/cmark.h）も、将来の GFM などの
- * プリセットも、利用者が組み立てる方言も、同じ規則を本ヘッダの生成関数で作って
+ * 構文の規則: CommonMark の各構文と GFM の各拡張を、規則ごとに独立した拡張（parser-core の
+ * amark_extension_t）として生成する。規則はどの方言にも属さない。CommonMark 方言プリセット（amark/cmark.h）も、
+ * GFM 方言プリセット（amark/gfm.h）も、利用者が組み立てる方言も、同じ規則を本ヘッダの生成関数で作って
  * amark_dialect_add_extension で方言に加える。本ヘッダはプリセットのヘッダとレンダラのヘッダに依存しない。
  *
- * 従う仕様: CommonMark 0.31.2。各規則が従う節と拡張名（amark_dialect_remove_extension で方言から取り外す
- * ときの名前。方言の接頭辞を付けない）は次のとおり。
+ * 従う仕様: CommonMark の規則は CommonMark 0.31.2、GFM の規則は GitHub Flavored Markdown Spec 0.29-gfm
+ * （cmark-gfm 0.29.0.gfm.14 の test/spec.txt）。各規則が従う節と拡張名（amark_dialect_remove_extension で
+ * 方言から取り外すときの名前。方言の接頭辞を付けない）は次のとおり。
  *
  *   生成関数                                        拡張名                      仕様の節
  *   amark_syntax_thematic_break_create              thematic_break              4.1 Thematic breaks
@@ -33,8 +34,22 @@
  *   amark_syntax_line_break_create                  line_break                  6.7 Hard line breaks、
  *                                                                               6.8 Soft line breaks
  *
- * 段落（4.8）、空行（4.9）、テキスト（6.9）は parser-core が扱い、規則を持たない。どの規則も新しいノード
- * 種別を定義せず、node-tree の標準ノード種別だけで木を作る。
+ *   GFM の規則（節は GFM 仕様の番号）
+ *   amark_syntax_table_create                       table                       4.10 Tables (extension)
+ *   amark_syntax_task_list_item_create              task_list_item              5.3 Task list items (extension)
+ *   amark_syntax_strikethrough_create               strikethrough               6.5 Strikethrough (extension)
+ *   amark_syntax_extended_autolink_create           extended_autolink           6.9 Autolinks (extension)
+ *   amark_syntax_tagfilter_create                   tagfilter                   6.11 Disallowed Raw HTML
+ *                                                                               (extension)
+ *   amark_syntax_strong_merge_create                strong_merge                （仕様の節なし。入れ子の
+ *                                                                               strong をまとめる HTML 出力）
+ *
+ * 段落（4.8）、空行（4.9）、テキスト（6.9）は parser-core が扱い、規則を持たない。CommonMark の規則は新しい
+ * ノード種別を定義せず、node-tree の標準ノード種別だけで木を作る。GFM の規則のうち table、task_list_item、
+ * strikethrough は拡張のノード種別（名前と値のアクセサは amark/syntax_node.h）を定義する。
+ * extended_autolink は標準の link を作り、tagfilter と strong_merge は構文もノード種別も持たない出力だけの
+ * 規則である（方言に入っていることで、amark/syntax_html.h の登録関数が HTML の出力を変える）。GFM の規則の
+ * HTML と Markdown の出力は、amark/syntax_html.h と amark/syntax_markdown.h の登録関数でレンダラに登録する。
  *
  * 規則の間の前提:
  * - 参照リンク・参照画像（link の完全・省略・ショートカットの参照）は、link_reference_definition が定義を
@@ -43,13 +58,17 @@
  * - 含まれない規則の記法は、その構文が存在しない場合の残りの規則で解釈する（例: html_block がなければ
  *   <div> の行は段落のテキストになる）
  * - 規則を 1 つずつ方言に加えるとき、同じ拡張名の規則を 2 度加えることはできない（方言の名前の衝突）
+ * - task_list_item はリスト項目の中だけで認識するため、list を含まない方言では何も認識しない
+ * - tagfilter は html_inline と html_block の出力だけを変えるため、それらを含まない方言では効果がない
  *
  * 優先順位: 各規則は CommonMark の開始判定の順を満たす既定の優先順位を記述子に持つ。方言ごとに
  * amark_dialect_set_priority（構文・段落の内容の処理器の部品名を指定する）で上書きでき、自作の拡張の
  * 構文を規則の間に挟むこともできる。
  *
- * 寿命: 本ヘッダの規則だけからなる方言で作った文書は標準種別のノードだけからなるため、方言の破棄の後も
- * 有効である（parser-core の規約）。
+ * 寿命: CommonMark の規則（と extended_autolink、tagfilter、strong_merge）だけからなる方言で作った文書は
+ * 標準種別のノードだけからなるため、方言の破棄の後も有効である（parser-core の規約）。table、task_list_item、
+ * strikethrough を含む方言で作った文書は拡張のノード種別を含みうるため、方言より先に破棄すること。
+ * amark/syntax_html.h、amark/syntax_markdown.h の登録関数でフックを登録したレンダラも、方言より先に破棄する。
  *
  * エラー: 各生成関数は ext が NULL なら AMARK_ERROR_INVALID_ARGUMENT、確保に失敗すれば
  * AMARK_ERROR_NO_MEMORY を返し、*ext を変更しない。成功すれば、方言に追加されていない拡張を *ext に書く
@@ -58,8 +77,8 @@
  * 並行利用: 規則の記述子は静的な定数であり、生成関数は可変のグローバル状態を持たない。複数のスレッドから
  * 同時に呼んでよい。
  *
- * 将来の GFM の規則も、同じ命名（amark_syntax_<rule>_create、AMARK_SYNTAX_<RULE>_NAME）で本ヘッダに
- * 追記する。
+ * GFM の規則も、CommonMark の規則と同じ命名（amark_syntax_<rule>_create、AMARK_SYNTAX_<RULE>_NAME）で
+ * 本ヘッダに置く。
  */
 #ifndef AMARK_SYNTAX_H
 #define AMARK_SYNTAX_H
@@ -86,6 +105,14 @@
 #define AMARK_SYNTAX_AUTOLINK_NAME "autolink"
 #define AMARK_SYNTAX_HTML_INLINE_NAME "html_inline"
 #define AMARK_SYNTAX_LINE_BREAK_NAME "line_break"
+
+/* GFM の規則の拡張名 */
+#define AMARK_SYNTAX_TABLE_NAME "table"
+#define AMARK_SYNTAX_TASK_LIST_ITEM_NAME "task_list_item"
+#define AMARK_SYNTAX_STRIKETHROUGH_NAME "strikethrough"
+#define AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME "extended_autolink"
+#define AMARK_SYNTAX_TAGFILTER_NAME "tagfilter"
+#define AMARK_SYNTAX_STRONG_MERGE_NAME "strong_merge"
 
 AMARK_BEGIN_DECLS
 
@@ -143,6 +170,38 @@ AMARK_API amark_error_t amark_syntax_html_inline_create(amark_extension_t **ext)
 
 /* ハード改行とソフト改行（6.7、6.8） */
 AMARK_API amark_error_t amark_syntax_line_break_create(amark_extension_t **ext);
+
+/* GFM の規則 */
+
+/*
+ * テーブル（GFM 4.10）。ブロック構文 table（優先順位 90、開始文字 "|-:"）と、ノード種別 table、table_row、
+ * table_cell を持つ
+ */
+AMARK_API amark_error_t amark_syntax_table_create(amark_extension_t **ext);
+
+/*
+ * タスクリスト項目（GFM 5.3）。インライン構文 task_list_item（優先順位 5、トリガー "["。同じトリガーの link
+ * より先に呼ばれる）と、ノード種別 task_list_marker を持つ
+ */
+AMARK_API amark_error_t amark_syntax_task_list_item_create(amark_extension_t **ext);
+
+/*
+ * 取り消し線（GFM 6.5）。インライン構文 strikethrough（優先順位 10、トリガー "~"）と、ノード種別
+ * strikethrough を持つ
+ */
+AMARK_API amark_error_t amark_syntax_strikethrough_create(amark_extension_t **ext);
+
+/*
+ * 拡張オートリンク（GFM 6.9）。インライン構文 extended_autolink（優先順位 10、トリガー "whHfF"）と、
+ * メールアドレスの後処理 extended_autolink_email（優先順位 100）を持ち、標準の link を作る
+ */
+AMARK_API amark_error_t amark_syntax_extended_autolink_create(amark_extension_t **ext);
+
+/* tagfilter（GFM 6.11）。拡張名だけを持つ出力だけの規則 */
+AMARK_API amark_error_t amark_syntax_tagfilter_create(amark_extension_t **ext);
+
+/* 入れ子の strong をまとめる HTML 出力。拡張名だけを持つ出力だけの規則 */
+AMARK_API amark_error_t amark_syntax_strong_merge_create(amark_extension_t **ext);
 
 AMARK_END_DECLS
 

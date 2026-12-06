@@ -326,6 +326,31 @@ NAOS_TEST(calls_public_api)
         amark_markdown_renderer_destroy(renderer);
         amark_node_destroy(doc);
     }
+
+    /*
+     * gfm: 規則の拡張名（amark/syntax.h）、拡張のノード種別の名前と列挙（amark/syntax_node.h）、仕様の版
+     * （amark/gfm.h）が C++ から使えること。関数の呼び出しは、定義を足すタスクがこのブロックに追記する
+     */
+    {
+        amark_syntax_table_alignment_t alignment = AMARK_SYNTAX_TABLE_ALIGN_CENTER;
+        amark_syntax_task_state_t state = AMARK_SYNTAX_TASK_CHECKED;
+
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_NAME, "table") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TASK_LIST_ITEM_NAME, "task_list_item") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRIKETHROUGH_NAME, "strikethrough") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME, "extended_autolink") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TAGFILTER_NAME, "tagfilter") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRONG_MERGE_NAME, "strong_merge") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_KIND_NAME, "table") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_ROW_KIND_NAME, "table_row") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_CELL_KIND_NAME, "table_cell") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME, "strikethrough") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME, "task_list_marker") == 0);
+        NAOS_CHECK_INT_EQ(3, static_cast<int>(alignment));
+        NAOS_CHECK_INT_EQ(2, static_cast<int>(state));
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_SPEC_VERSION, "0.29-gfm") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_REFERENCE_VERSION, "0.29.0.gfm.14") == 0);
+    }
 }
 
 /* clang-format off */
