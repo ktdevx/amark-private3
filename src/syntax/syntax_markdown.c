@@ -53,9 +53,18 @@
  * 規則が既にエスケープするものは除く）。段落の先頭のマーカー風の文字列（"[ ] foo"）は、組み込みの規則が '[' と ']' を
  * エスケープするので追加の処理は要らない（要件 9.7）。
  *
+ * テキストのエスケープ（要件 9.7、9.8）: 方言に拡張オートリンクがあるとき、テキストの "www." の '.' と、"http://"・
+ * "https://"・"ftp://"（スキームは大文字小文字を区別しない）の ':' を、"www" かスキームの先頭が拡張オートリンクを始め
+ * られる位置（amark_syntax_autolink_can_start。テキストの先頭は始められるとみなす）にあればエスケープする。"www" と
+ * スキームと ':' の直後の "//" は同じテキストの中にそろう場合だけを見る（仕様の解釈の記録: URL 風のテキストと
+ * テキストの境界）。メールアドレス風のテキストは対象外（要件
+ * 9.7）。拡張オートリンクが作ったリンクは標準の link なので、markdown-renderer の既定の出力（"<url>" か
+ * "[text](url)"）で書かれ、解析し直すと同じリンクになる（"[" の後とオートリンクの中では拡張オートリンクは作られない）。
+ *
  * フックと判定関数は静的な関数で user_data を使わず、描画ごとの状態を持たない。ヘッダ行かどうか、セルの揃え、取り消し線
  * の隣、マーカーのチェック状態は木から読む。本モジュールは可変のグローバル状態を持たない。取り消し線の flanking の判定
- * だけは、解析と同じ判定を使うために非公開の共有部品（syntax/syntax_internal.h）を使い、他は公開 API だけを使う。
+ * と拡張オートリンクを始められる位置の判定だけは、解析と同じ判定を使うために非公開の共有部品
+ * （syntax/syntax_internal.h）を使い、他は公開 API だけを使う。
  */
 #include "syntax/syntax_internal.h"
 
@@ -655,6 +664,100 @@ static amark_error_t md_task_list_marker(amark_markdown_context_t *ctx, const am
     return amark_syntax_task_list_marker_is_checked(node) ? MD_WRITE(ctx, "[x] ") : MD_WRITE(ctx, "[ ] ");
 }
 
+/* ---- 拡張オートリンクの URL 風のテキストのエスケープ ---- */
+
+/* "www." の "www" の長さ */
+#define MD_WWW_LEN 3u
+
+/* ASCII の英大文字を小文字にする（それ以外はそのまま） */
+static char md_ascii_lower(char c)
+{
+    return ((c >= 'A') && (c <= 'Z')) ? (char)(c - 'A' + 'a') : c;
+}
+
+/* text の start から len バイトが、小文字の並び lower と ASCII の大文字小文字を区別せずに一致するか */
+static bool md_matches_ignoring_case(amark_slice_t text, size_t start, const char *lower, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++)
+    {
+        if (md_ascii_lower(text.data[start + i]) != lower[i])
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
+ * '.' の判定: 直前が "www"（小文字だけ）で、その先頭の 'w' が拡張オートリンクを始められる位置
+ * （amark_syntax_autolink_can_start。テキストの先頭は始められるとみなす）。テキストの前の出力は読めないので、テキストの
+ * 中に "www" がそろう場合だけを見る（解析した木では、テキストの直前の出力は記法の記号か別のテキストでない
+ * ノードの出力なので、"www" がテキストの境界にまたがることはない）。判定は定数時間
+ */
+static bool md_autolink_dot_escape(amark_slice_t text, size_t offset, bool at_line_start, void *user_data)
+{
+    size_t start;
+
+    (void)at_line_start;
+    (void)user_data;
+
+    if (offset < MD_WWW_LEN)
+    {
+        return false;
+    }
+    start = offset - MD_WWW_LEN;
+
+    return (memcmp(text.data + start, "www", MD_WWW_LEN) == 0) && amark_syntax_autolink_can_start(text, start);
+}
+
+/* スキーム（小文字）とその長さ */
+typedef struct md_autolink_scheme
+{
+    const char *name;
+    size_t len;
+} md_autolink_scheme_t;
+
+/*
+ * ':' の判定: 直前が "http"、"https"、"ftp"（大文字小文字を区別しない）で、そのスキームの先頭が拡張オートリンクを
+ * 始められる位置で、直後の "//" が同じテキストの中にある。テキストの終わりで途切れる場合（"http:" や "http:/" で
+ * 終わる）は偽とする: 折り返しでは空白とテキストの終わり（ソフト改行）が入れ替わりうるので、空白の場合と同じ結果に
+ * しないと 2 回目の出力が変わる（冪等性）。解析した木では "//" がテキストの境界にまたがることはない。判定は定数時間
+ */
+static bool md_autolink_colon_escape(amark_slice_t text, size_t offset, bool at_line_start, void *user_data)
+{
+    static const md_autolink_scheme_t schemes[] = {
+        {MD_NAME("http")},
+        {MD_NAME("https")},
+        {MD_NAME("ftp")},
+    };
+    size_t i;
+
+    (void)at_line_start;
+    (void)user_data;
+
+    /* 直後の "//" が同じテキストの中にある */
+    if ((text.len - offset < 3u) || (text.data[offset + 1] != '/') || (text.data[offset + 2] != '/'))
+    {
+        return false;
+    }
+
+    for (i = 0; i < MD_COUNT(schemes); i++)
+    {
+        size_t len = schemes[i].len;
+
+        if ((offset >= len) && md_matches_ignoring_case(text, offset - len, schemes[i].name, len) &&
+            amark_syntax_autolink_can_start(text, offset - len))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* ---- 登録 ---- */
 
 /*
@@ -711,12 +814,20 @@ static const md_kind_hook_t md_task_list_item_hooks[] = {
     {MD_NAME(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME), md_task_list_marker, false},
 };
 
+/* テキストの "www." の '.' と "http://"・"https://"・"ftp://" の ':' を、始められる位置でエスケープする */
+static const md_text_escaper_t md_extended_autolink_escapers[] = {
+    {".", md_autolink_dot_escape},
+    {":", md_autolink_colon_escape},
+};
+
 static const md_rule_outputs_t md_rules[] = {
     {MD_NAME(AMARK_SYNTAX_TABLE_NAME), md_table_hooks, MD_COUNT(md_table_hooks), md_table_escapers,
      MD_COUNT(md_table_escapers)},
     {MD_NAME(AMARK_SYNTAX_STRIKETHROUGH_NAME), md_strikethrough_hooks, MD_COUNT(md_strikethrough_hooks),
      md_strikethrough_escapers, MD_COUNT(md_strikethrough_escapers)},
     {MD_NAME(AMARK_SYNTAX_TASK_LIST_ITEM_NAME), md_task_list_item_hooks, MD_COUNT(md_task_list_item_hooks), NULL, 0},
+    {MD_NAME(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME), NULL, 0, md_extended_autolink_escapers,
+     MD_COUNT(md_extended_autolink_escapers)},
 };
 
 amark_error_t amark_syntax_markdown_register(amark_markdown_renderer_t *renderer, const amark_dialect_t *dialect)

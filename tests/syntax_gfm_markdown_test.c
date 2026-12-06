@@ -32,6 +32,13 @@
  *   タスクリスト項目を足した方言で解析し直すと同じ木（チェック状態を含む）になること。段落の先頭の "[ ] foo" という
  *   テキストが解析し直してもタスクにならないこと
  * - 取り消し線とマーカーのフックの上書き、GFM 仕様の strikethrough の 2 例とタスクリスト項目の 2 例（disabled）の往復
+ * - 拡張オートリンクのテキストのエスケープ（要件 9.7、9.8）: テキストの "www."、"http://"、"https://"、"ftp://" が、
+ *   始められる位置（内容の先頭、空白・'*'・'_'・'~'・'(' の後、折り返しで行頭になる位置）では '.' か ':' のエスケープで
+ *   解析し直してもテキストのままになり、始められない位置（"xwww.a.b" など）では出力が変わらないこと。メールアドレス風の
+ *   テキスト、コードスパン、リンク先と title、生 HTML はエスケープしないこと。拡張オートリンクのない方言では登録しない
+ *   こと。拡張オートリンクが作った 3 種類のリンク（"www."、スキーム付き、メールアドレス）を解析・出力・解析し直すと同じ
+ *   木になること（オートリンクを使わない設定と折り返し幅の指定を含む）。材料の多い字句から作った入力の往復と、GFM
+ *   仕様の autolink の 11 例の往復
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
@@ -83,6 +90,7 @@ NAOS_TEARDOWN(restore_default)
 #define TEST_RULE_TABLE 0x1u
 #define TEST_RULE_STRIKETHROUGH 0x2u
 #define TEST_RULE_TASK_LIST 0x4u
+#define TEST_RULE_AUTOLINK 0x8u
 #define TEST_RULE_ALL (TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST)
 
 /* CommonMark 方言に rules の規則を足した方言 */
@@ -105,6 +113,11 @@ static amark_dialect_t *test_rule_dialect(unsigned int rules)
     if ((rules & TEST_RULE_TASK_LIST) != 0)
     {
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_item_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+    if ((rules & TEST_RULE_AUTOLINK) != 0)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_extended_autolink_create(&ext));
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
     }
 
@@ -1649,6 +1662,330 @@ NAOS_TEST(task_marker_like_text_stays_text)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 拡張オートリンク ---- */
+
+/* 段落 1 つにテキスト text だけを持つ文書 */
+static amark_node_t *test_text_doc(const char *text)
+{
+    amark_node_t *paragraph;
+    amark_node_t *doc = test_paragraph_doc(&paragraph);
+
+    test_append_literal(paragraph, AMARK_NODE_TEXT, text);
+
+    return doc;
+}
+
+/* テキスト text の段落の出力が expected で、dialect で解析し直すと同じ木になる */
+static void test_expect_text_roundtrip(amark_dialect_t *dialect, const amark_markdown_renderer_t *renderer,
+                                       const char *text, const char *expected)
+{
+    amark_node_t *doc = test_text_doc(text);
+
+    NAOS_NOTE("text: %s", text);
+    test_expect_roundtrip(dialect, renderer, doc, expected);
+    amark_node_destroy(doc);
+}
+
+/*
+ * テキストの URL 風の文字列（"www." と "http://"・"https://"・"ftp://"）は、拡張オートリンクを始められる位置にあれば
+ * '.' か ':' をエスケープし、解析し直してもテキストのままになる。始められない位置ではエスケープしない（要件 9.7）
+ */
+NAOS_TEST(autolink_like_text_stays_text)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_AUTOLINK);
+    amark_dialect_t *all = test_rule_dialect(TEST_RULE_ALL | TEST_RULE_AUTOLINK);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *all_renderer = test_md_renderer(all, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 3);
+    amark_markdown_renderer_t *wide = test_md_renderer(dialect, 20);
+    amark_node_t *doc;
+
+    /* 始められる位置: 内容の先頭、空白、'*'、'_'、'~'、'(' の後 */
+    test_expect_text_roundtrip(dialect, renderer, "www.a.b", "www\\.a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "http://a.b", "http\\://a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "(https://a.b)", "(https\\://a.b)\n");
+    test_expect_text_roundtrip(dialect, renderer, "ftp://a.b", "ftp\\://a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "x www.a.b\thttp://c.d", "x www\\.a.b\thttp\\://c.d\n");
+    test_expect_text_roundtrip(dialect, renderer, "*www.a.b _http://c.d ~ftp://e.f",
+                               "\\*www\\.a.b \\_http\\://c.d ~ftp\\://e.f\n");
+    test_expect_text_roundtrip(all, all_renderer, "~www.a.b ~HTTPS://c.d", "\\~www\\.a.b \\~HTTPS\\://c.d\n");
+
+    /* スキームの大文字小文字は区別しない。"www." は小文字だけ */
+    test_expect_text_roundtrip(dialect, renderer, "HTTP://a.b Ftp://c.d", "HTTP\\://a.b Ftp\\://c.d\n");
+    test_expect_text_roundtrip(dialect, renderer, "WWW.a.b Www.c.d", "WWW.a.b Www.c.d\n");
+
+    /* 始められない位置と、URL の接頭辞にならない並びはエスケープしない */
+    test_expect_text_roundtrip(dialect, renderer, "xwww.a.b", "xwww.a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "xhttp://a.b ahttps://c.d 1ftp://e.f",
+                               "xhttp://a.b ahttps://c.d 1ftp://e.f\n");
+    test_expect_text_roundtrip(dialect, renderer, ".www.a.b /http://a.b", ".www.a.b /http://a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "ww.a.b wwww.a.b", "ww.a.b wwww.a.b\n");
+    test_expect_text_roundtrip(dialect, renderer, "http:a http:/a httpx://a sftp://a htp://a",
+                               "http:a http:/a httpx://a sftp://a htp://a\n");
+    test_expect_text_roundtrip(dialect, renderer, "a: b. www", "a: b. www\n");
+
+    /* "www." の後の文字や、解析し直して有効な URL にならない並びでも、始められる位置なら控えめにエスケープする */
+    test_expect_text_roundtrip(dialect, renderer, "www. http://", "www\\. http\\://\n");
+
+    /*
+     * テキストの末尾の "http:" と "https:/" はエスケープしない（直後の "//" が同じテキストの中にある場合だけ。空白と
+     * テキストの終わりで同じ結果にしないと、折り返しで 2 回目の出力が変わる）
+     */
+    test_expect_text_roundtrip(dialect, renderer, "http:", "http:\n");
+    test_expect_text_roundtrip(dialect, renderer, "a https:/", "a https:/\n");
+
+    /* メールアドレス風のテキストは対象外（解析し直すとリンクになる。要件 9.7） */
+    doc = test_text_doc("a@b.c");
+    test_expect_md(renderer, doc, "a@b.c\n");
+    amark_node_destroy(doc);
+
+    /* 折り返しで行頭になる位置（空白の後）も始められる位置で、解析し直してもテキストのまま */
+    doc = test_text_doc("aa www.a.b http://c.d x");
+    test_expect_roundtrip_with(dialect, narrow, doc, "aa\nwww\\.a.b\nhttp\\://c.d\nx\n", false);
+    amark_node_destroy(doc);
+
+    /* 折り返し幅 20: 空白とテキストの終わりの入れ替わりで 2 回目の出力が変わらない（冪等性、要件 9.9） */
+    doc = test_text_doc("Use the scheme http: for plain links.");
+    test_expect_roundtrip_with(dialect, wide, doc, NULL, false);
+    amark_node_destroy(doc);
+    doc = test_parse(dialect, "Use the scheme https:/\nfor plain links, or www. and http:// alone.\n");
+    test_expect_roundtrip_with(dialect, wide, doc, NULL, false);
+    amark_node_destroy(doc);
+
+    /* 拡張オートリンクのない方言ではエスケープしない */
+    {
+        amark_dialect_t *plain = test_rule_dialect(TEST_RULE_ALL);
+        amark_markdown_renderer_t *plain_renderer = test_md_renderer(plain, 0);
+
+        doc = test_text_doc("www.a.b http://c.d");
+        test_expect_md(plain_renderer, doc, "www.a.b http://c.d\n");
+        amark_node_destroy(doc);
+        amark_markdown_renderer_destroy(plain_renderer);
+        amark_dialect_destroy(plain);
+    }
+
+    amark_markdown_renderer_destroy(wide);
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(all_renderer);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(all);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * コードスパン、リンク先、リンクの title、生 HTML はテキストのエスケープの対象ではないので変わらない。リンクの
+ * テキストの URL 風の文字列は、テキストの先頭を始められる位置とみなすのでエスケープする（解析し直すと同じテキスト）
+ */
+NAOS_TEST(autolink_escape_outside_text)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_AUTOLINK);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *paragraph;
+    amark_node_t *doc = test_paragraph_doc(&paragraph);
+
+    test_append_literal(paragraph, AMARK_NODE_CODE, "www.a.b");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " ");
+    test_append_link(paragraph, "http://a.b", "www.c.d", "x");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " ");
+    test_append_link(paragraph, "www.e.f", "", "http://g.h");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " ");
+    test_append_literal(paragraph, AMARK_NODE_HTML_INLINE, "<a href=\"http://i.j\">");
+    test_expect_roundtrip(dialect, renderer, doc,
+                          "`www.a.b` [x](http://a.b \"www.c.d\") [http\\://g.h](www.e.f) <a href=\"http://i.j\">\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* text を dialect で解析し、renderer で出力した結果が expected（NULL なら比べない）で、解析し直すと同じ木になる */
+static void test_expect_parsed_roundtrip(amark_dialect_t *dialect, const amark_markdown_renderer_t *renderer,
+                                         const char *text, const char *expected)
+{
+    amark_node_t *doc = test_parse(dialect, text);
+
+    NAOS_NOTE("input: %s", text);
+    test_expect_roundtrip(dialect, renderer, doc, expected);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 拡張オートリンクが作ったリンク（"www."、スキーム付き、メールアドレス）は、Markdown レンダラの既定の出力（"<url>" か
+ * "[text](url)"）で書かれ、解析し直すと同じ宛先と子を持つリンクになる（要件 9.8）。リンクの外のテキストは要件 9.7 の
+ * エスケープで、リンクの中は "[" の後なので、解析し直しても新しいリンクにならない
+ */
+NAOS_TEST(autolink_links_roundtrip)
+{
+    static const char *const inputs[] = {
+        "x www.a.b/c?d=e&f y\n",
+        "(http://a.b/(c)d)) *https://a.b* _www.a.b_ ~ftp://a.b\n",
+        "www.a.b_ x www.a.b. y www.a.b/c_ http://a.b/&amp;c; http://a.b/&c;\n",
+        "http://a.b/>x http://a.b/`c` www.a.b/\\_ http://a.b/\"c\" www.a.b/[c]\n",
+        "www.\xc3\xa4.b ftp://\xc3\xa4.b/\xc3\xa4\n",
+        "a@b.c a.b-c_d+e@f-g.h_i. a@b_c.d a@b.c@d.e a@b-.c x@y.z.\n",
+        "[x www.a.b](c) ![x http://a.b](c) [a@b.c](d) [a [b](c) www.a.b\n",
+        "`www.a.b` <http://a.b> <a@b.c> <span title=\"www.a.b\">\n",
+        "*www.a.b*www.c.d www.a.b*c* http://a.b_c www\\.a.b http\\://a.b\n",
+        "www.a.b\nhttp://a.b  \na@b.c\\\nwww.a.b\n",
+        "> www.a.b\n\n- http://a.b\n- a@b.c\n\n# www.a.b\n",
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_AUTOLINK);
+    amark_dialect_t *all = test_rule_dialect(TEST_RULE_ALL | TEST_RULE_AUTOLINK);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *all_renderer = test_md_renderer(all, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 4);
+    amark_markdown_renderer_t *no_autolinks = NULL;
+    amark_markdown_options_t opts;
+    size_t i;
+
+    amark_markdown_options_init(&opts);
+    opts.use_autolinks = false;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &no_autolinks));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(no_autolinks, dialect));
+
+    /* 3 種類のリンクの出力 */
+    test_expect_parsed_roundtrip(dialect, renderer, "www.a.b\n", "[www\\.a.b](http://www.a.b)\n");
+    test_expect_parsed_roundtrip(dialect, renderer, "http://a.b\n", "<http://a.b>\n");
+    test_expect_parsed_roundtrip(dialect, renderer, "a@b.c\n", "<a@b.c>\n");
+    test_expect_parsed_roundtrip(dialect, no_autolinks, "http://a.b\n", "[http\\://a.b](http://a.b)\n");
+    test_expect_parsed_roundtrip(dialect, no_autolinks, "a@b.c\n", "[a@b.c](mailto:a@b.c)\n");
+
+    /* リンクの後の、始められない位置の URL 風のテキストはエスケープしない */
+    test_expect_parsed_roundtrip(dialect, renderer, "http://a.b/<www.c.d\n", "<http://a.b/>\\<www.c.d\n");
+
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        test_expect_parsed_roundtrip(dialect, renderer, inputs[i], NULL);
+        test_expect_parsed_roundtrip(dialect, no_autolinks, inputs[i], NULL);
+        test_expect_parsed_roundtrip(all, all_renderer, inputs[i], NULL);
+
+        {
+            amark_node_t *doc = test_parse(dialect, inputs[i]);
+
+            test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+            amark_node_destroy(doc);
+        }
+    }
+
+    amark_markdown_renderer_destroy(no_autolinks);
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(all_renderer);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(all);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 拡張オートリンクの材料の多い字句（"www."、"http://"、'@'、'.'、'_'、括弧、'<'、'['、'~'、改行など）から固定した種で
+ * 作った入力を、拡張オートリンク・取り消し線・テーブルを足した方言で解析・出力・解析し直して同じ木になる（折り返しの
+ * ない設定）か同じ HTML になる（折り返し幅 5 の設定）（要件 9.7、9.8）
+ */
+NAOS_TEST(autolink_fuzz_roundtrip)
+{
+    static const char *const tokens[] = {
+        "www.", "http://", "HTTPS://", "ftp://", "a", "b", "w", ".",  ":", "/", "@",  "_", "-", "(", ")", "<",
+        ">",    "[",       "]",        "~",      "*", " ", " ", "\n", "&", ";", "\\", "`", "h", "p", "x", "|",
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_AUTOLINK);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 5);
+    uint32_t state = 20261207u;
+    size_t failures = 0;
+    char text[160];
+    size_t len;
+    size_t count;
+    size_t i;
+    size_t k;
+
+    for (i = 0; (i < 4000u) && (failures < 5u); i++)
+    {
+        amark_node_t *doc;
+        char *md;
+        amark_node_t *reparsed;
+        char *before;
+        char *after;
+
+        len = 0;
+        count = 1u + (test_next_random(&state) % 24u);
+        for (k = 0; k < count; k++)
+        {
+            const char *token = tokens[test_next_random(&state) % (sizeof(tokens) / sizeof(tokens[0]))];
+            size_t token_len = strlen(token);
+
+            memcpy(text + len, token, token_len);
+            len += token_len;
+        }
+        text[len] = '\0';
+
+        /* 同じ木（ダンプ）で比べる */
+        doc = test_parse(dialect, text);
+        md = test_md(renderer, doc);
+        reparsed = test_parse(dialect, md);
+        before = test_dump(doc);
+        after = test_dump(reparsed);
+        if (strcmp(before, after) != 0)
+        {
+            NAOS_NOTE("input: [%s] markdown: [%s]", text, md);
+            failures++;
+        }
+        amark_free(after);
+        amark_free(before);
+        amark_node_destroy(reparsed);
+        amark_free(md);
+        amark_node_destroy(doc);
+
+        if (!test_html_roundtrips(dialect, narrow, text))
+        {
+            failures++;
+        }
+    }
+
+    NAOS_CHECK_UINT_EQ(0u, failures);
+
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* GFM 仕様の autolink の 11 例が、拡張オートリンクを足した方言で解析・出力・解析し直して同じ木になる */
+NAOS_TEST(spec_autolink_examples_roundtrip)
+{
+    test_spec_examples_item_t *examples = NULL;
+    size_t count = 0;
+    size_t autolinks = 0;
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_AUTOLINK);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 4);
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(0, test_spec_examples_load(AMARK_GFM_SPEC_PATH, &examples, &count));
+
+    for (i = 0; i < count; i++)
+    {
+        amark_node_t *doc = NULL;
+
+        if (strcmp(examples[i].info, "autolink") != 0)
+        {
+            continue;
+        }
+        autolinks++;
+
+        NAOS_NOTE("example %d", examples[i].number);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                            amark_parser_parse(dialect, examples[i].markdown, examples[i].markdown_len, NULL, &doc));
+        test_expect_roundtrip(dialect, renderer, doc, NULL);
+        test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+        amark_node_destroy(doc);
+    }
+
+    NAOS_CHECK_UINT_EQ(11u, autolinks);
+
+    test_spec_examples_free(examples, count);
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
 /* ---- 上書きと登録 ---- */
 
 /* 利用者のフック: ENTER で user_data の文字列、EXIT で "]" を書く */
@@ -1965,6 +2302,11 @@ NAOS_SUITE(syntax_gfm_markdown,
     NAOS_ADD_TEST(strikethrough_next_to_unknown_extension),
     NAOS_ADD_TEST(task_list_marker_markdown),
     NAOS_ADD_TEST(task_marker_like_text_stays_text),
+    NAOS_ADD_TEST(autolink_like_text_stays_text),
+    NAOS_ADD_TEST(autolink_escape_outside_text),
+    NAOS_ADD_TEST(autolink_links_roundtrip),
+    NAOS_ADD_TEST(autolink_fuzz_roundtrip),
+    NAOS_ADD_TEST(spec_autolink_examples_roundtrip),
     NAOS_ADD_TEST(user_can_override_hooks),
     NAOS_ADD_TEST(user_can_override_inline_hooks),
     NAOS_ADD_TEST(register_only_rules_in_dialect),

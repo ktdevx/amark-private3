@@ -373,7 +373,9 @@ target_compile_definitions(amark_syntax_gfm_html_test PRIVATE AMARK_GFM_SPEC_PAT
 # gfm: Markdown 出力に関わるテスト。Markdown の登録関数と、表のフック・区切り行に見える行のエスケープ（手組みの表と
 # 段落の出力、テーブルを足した方言で解析し直した木の一致、フックの上書き、確保の失敗、固定した GFM 仕様の table の例の
 # 往復）、取り消し線とタスクのマーカーのフック・'~' のエスケープ（入れ子の往復、"<del>" に切り替わる条件、マーカーの
-# tight と loose の項目、GFM 仕様の strikethrough とタスクリスト項目の例の往復）。公開 API だけを使う
+# tight と loose の項目、GFM 仕様の strikethrough とタスクリスト項目の例の往復）、拡張オートリンクのための URL 風の
+# テキストのエスケープ（始められる位置とそうでない位置の出力、3 種類のリンクの往復、字句の組み合わせの往復、GFM 仕様の
+# autolink の例の往復）。公開 API だけを使う
 naos_add_executable(amark_syntax_gfm_markdown_test SOURCES syntax_gfm_markdown_test.c
     LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_syntax_gfm_markdown_test)
