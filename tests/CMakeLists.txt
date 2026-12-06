@@ -399,9 +399,18 @@ amark_target_warnings(amark_syntax_task_list_item_test)
 # 足した方言、拡張の記法を含まない入力と CommonMark 方言の木と HTML の一致、凍結前の自作の拡張の追加、方言を保持した
 # 通常のパースで拡張のノードを含む文書が得られること、空ポインタの拒否、方言の生成の確保の失敗の注入。HTML への簡易変換
 # （期待の HTML、追記、手順を書いた場合との一致、安全な既定値、引数の誤り、CommonMark の簡易変換との一致、確保の失敗の
-# 注入）。公開 API だけを使う
+# 注入）。GFM の全規則の経路を通る文書での失敗注入（6 規則の生成、一括と断片の供給の解析、HTML と Markdown の
+# レンダラの生成・登録・描画、簡易変換）と、凍結した方言を共有するパーサと簡易変換の複数のスレッドからの同時利用。
+# 公開 API だけを使う。C99 には標準のスレッドの API がないため、POSIX スレッドが使える構成でだけスレッドを作る
+# （AMARK_TEST_HAVE_PTHREAD。それ以外の構成では同じ仕事を順に実行する）
 naos_add_executable(amark_gfm_dialect_test SOURCES gfm_dialect_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_gfm_dialect_test)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads)
+if(CMAKE_USE_PTHREADS_INIT)
+    target_link_libraries(amark_gfm_dialect_test PRIVATE Threads::Threads)
+    target_compile_definitions(amark_gfm_dialect_test PRIVATE AMARK_TEST_HAVE_PTHREAD)
+endif()
 
 # gfm: 適合テスト。例の開始行の語ごとの方言（語なしは GFM 方言から 5 つの拡張を外したもの、種類付きはそれに該当の
 # 規則を足したもの、disabled はタスクリスト項目を足したもの）と、その方言の出力を登録したレンダラを作るテスト補助

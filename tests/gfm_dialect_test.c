@@ -23,6 +23,16 @@
  *   生 HTML と危険な URL を出さないこと、引数の誤りで出力先が変わらないこと、拡張の記法と入れ子の strong を
  *   含まない入力で CommonMark の簡易変換と同じ HTML になること、確保の失敗を 1 回ずつずらして注入し、出力先が
  *   呼び出し前の内容に戻り確保したものが残らないこと
+ * - 失敗注入と資源（要件 2.8、13.1〜13.3。スイート gfm_resources）: GFM の全規則の経路（表、タスクリスト項目、
+ *   取り消し線、www.・URL・メールアドレスの拡張オートリンク、tagfilter、入れ子の strong）を通る文書について、GFM の
+ *   6 規則の生成、一括と断片の供給の解析、HTML と Markdown のレンダラの生成・登録・描画、簡易変換の確保の n 回目の
+ *   失敗を n = 0 から成功するまで順に注入する。各回で確保失敗のエラーだけが返り、出力先が呼び出し前の内容に保たれ、
+ *   確保したものが残らないか、成功して注入しない場合と同じ結果になること
+ * - 並行利用（要件 14.2、14.3。スイート gfm_concurrency）: 凍結した GFM 方言を共有する複数のパーサと登録の終わった
+ *   レンダラ、簡易変換を複数のスレッドから同時に使い、各スレッドの結果が単一スレッドの結果と一致すること。POSIX
+ *   スレッドが使える構成（ビルド定義 AMARK_TEST_HAVE_PTHREAD）でだけスレッドを作り、それ以外では同じ仕事を順に
+ *   実行する。可変のグローバル状態を持たないこと（要件 14.1）は、記述子とフックが静的な定数であることのレビューで
+ *   確かめる（既存のモジュールと同じ方針）
  */
 #include <amark/block_syntax.h>
 #include <amark/buffer.h>
@@ -34,6 +44,7 @@
 #include <amark/gfm.h>
 #include <amark/gfm_html.h>
 #include <amark/html.h>
+#include <amark/markdown.h>
 #include <amark/memory.h>
 #include <amark/node.h>
 #include <amark/node_iter.h>
@@ -42,6 +53,7 @@
 #include <amark/slice.h>
 #include <amark/syntax.h>
 #include <amark/syntax_html.h>
+#include <amark/syntax_markdown.h>
 #include <amark/syntax_node.h>
 
 #include <naos/naos.h>
@@ -49,8 +61,14 @@
 #include "support/test_allocator.h"
 #include "support/test_tree_dump.h"
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
+
+#if defined(AMARK_TEST_HAVE_PTHREAD)
+#  include <pthread.h>
+#endif
 
 /* 文字列リテラル（NUL を含んでよい）とその長さ */
 #define LIT(s) (s), (sizeof(s) - 1)
@@ -589,11 +607,45 @@ NAOS_TEST(all_gfm_rules_can_be_removed)
     amark_dialect_destroy(dialect);
 }
 
+/*
+ * 規則の生成関数を呼ぶだけのファイル内の関数。動的構成の MSVC では dllimport の関数のアドレスが定数でないため
+ * （C4232）、静的な表には公開関数ではなくこれらのアドレスを置く
+ */
+static amark_error_t test_rule_table_create(amark_extension_t **ext)
+{
+    return amark_syntax_table_create(ext);
+}
+
+static amark_error_t test_rule_task_list_item_create(amark_extension_t **ext)
+{
+    return amark_syntax_task_list_item_create(ext);
+}
+
+static amark_error_t test_rule_strikethrough_create(amark_extension_t **ext)
+{
+    return amark_syntax_strikethrough_create(ext);
+}
+
+static amark_error_t test_rule_extended_autolink_create(amark_extension_t **ext)
+{
+    return amark_syntax_extended_autolink_create(ext);
+}
+
+static amark_error_t test_rule_tagfilter_create(amark_extension_t **ext)
+{
+    return amark_syntax_tagfilter_create(ext);
+}
+
+static amark_error_t test_rule_strong_merge_create(amark_extension_t **ext)
+{
+    return amark_syntax_strong_merge_create(ext);
+}
+
 /* ---- CommonMark 方言に一部だけ足した方言（1.5） ---- */
 
 NAOS_TEST(cmark_with_table_only_interprets_tables)
 {
-    static amark_error_t (*const creates[])(amark_extension_t **ext) = {amark_syntax_table_create};
+    static amark_error_t (*const creates[])(amark_extension_t **ext) = {test_rule_table_create};
     amark_dialect_t *dialect = test_cmark_with(creates, 1);
 
     NAOS_CHECK_NULL(amark_dialect_find_kind(dialect, amark_slice_from_cstr(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)));
@@ -605,8 +657,8 @@ NAOS_TEST(cmark_with_table_only_interprets_tables)
 
 NAOS_TEST(cmark_with_some_inline_rules_interprets_only_them)
 {
-    static amark_error_t (*const creates[])(amark_extension_t **ext) = {amark_syntax_strikethrough_create,
-                                                                        amark_syntax_extended_autolink_create};
+    static amark_error_t (*const creates[])(amark_extension_t **ext) = {test_rule_strikethrough_create,
+                                                                        test_rule_extended_autolink_create};
     amark_dialect_t *dialect = test_cmark_with(creates, 2);
 
     /* 取り消し線と拡張オートリンクだけが拡張として解釈され、表とタスクはテキストのまま */
@@ -620,7 +672,7 @@ NAOS_TEST(cmark_with_some_inline_rules_interprets_only_them)
 
 NAOS_TEST(cmark_with_task_list_item_only_interprets_tasks)
 {
-    static amark_error_t (*const creates[])(amark_extension_t **ext) = {amark_syntax_task_list_item_create};
+    static amark_error_t (*const creates[])(amark_extension_t **ext) = {test_rule_task_list_item_create};
     amark_dialect_t *dialect = test_cmark_with(creates, 1);
 
     test_expect(dialect, LIT(test_extension_input),
@@ -1117,6 +1169,930 @@ NAOS_TEST(convert_failure_restores_output)
     NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
 }
 
+/* ---- 失敗注入と資源（2.8、13.1〜13.3） ---- */
+
+/* 規則の生成関数とその拡張名 */
+typedef struct test_gfm_rule
+{
+    amark_error_t (*create)(amark_extension_t **ext);
+    const char *name;
+} test_gfm_rule_t;
+
+/* GFM の 6 規則（設計の順） */
+static const test_gfm_rule_t test_gfm_rules[] = {
+    {test_rule_table_create, AMARK_SYNTAX_TABLE_NAME},
+    {test_rule_task_list_item_create, AMARK_SYNTAX_TASK_LIST_ITEM_NAME},
+    {test_rule_strikethrough_create, AMARK_SYNTAX_STRIKETHROUGH_NAME},
+    {test_rule_extended_autolink_create, AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME},
+    {test_rule_tagfilter_create, AMARK_SYNTAX_TAGFILTER_NAME},
+    {test_rule_strong_merge_create, AMARK_SYNTAX_STRONG_MERGE_NAME},
+};
+
+#define TEST_GFM_RULE_COUNT (sizeof(test_gfm_rules) / sizeof(test_gfm_rules[0]))
+
+/* 注入の回数の上限（終わらない注入を検出する） */
+#define TEST_ROUND_LIMIT 200000u
+
+/* 断片の供給での 1 断片のバイト数（行の途中で区切られる） */
+#define TEST_FEED_PIECE 7u
+
+/*
+ * GFM の全規則が確保を伴う経路を通る文書:
+ * - 表（揃え、`\|` とコードスパンの中の `\|`、足りないセルの補完と多いセルの切り捨て、取り消し線を含むセル、
+ *   引用の中の表）
+ * - タスクリスト項目（`[x]`、`[ ]`、`[X]`、入れ子の番号付きリスト）
+ * - 取り消し線（強調との入れ子、`~` 1 個）
+ * - 拡張オートリンク（`www.`、スキーム付きの URL の末尾の規則、メールアドレス、リンクの中では作らないこと）
+ * - tagfilter の対象のタグ（HTML_BLOCK と HTML_INLINE）と、入れ子の strong（ともに描画で働く）
+ * - CommonMark の構文（見出し、引用、リンク参照定義、強調、コードブロック）との混在
+ */
+static const char test_gfm_document[] = "# Title ~~old~~\n"
+                                        "\n"
+                                        "| a | b \\| c | `d\\|e` |\n"
+                                        "| :- | :-: | -: |\n"
+                                        "| ~~f~~ | **g** |\n"
+                                        "| h | i | j | k |\n"
+                                        "\n"
+                                        "- [x] done ~~strike *em*~~\n"
+                                        "- [ ] todo www.example.com/path?q=1.\n"
+                                        "  1. [X] nested https://example.org/a_(b)&hl; ftp://x.y/z,\n"
+                                        "\n"
+                                        "Mail foo.bar+baz@example.co.uk. and a@b.c_ x@y.z ~one~ [www.in.link](/u) [r]\n"
+                                        "\n"
+                                        "x <title>t</title> <xmp> ****strong**** __**both**__ <b>ok</b>\n"
+                                        "\n"
+                                        "<style>\n"
+                                        "p {}\n"
+                                        "</style>\n"
+                                        "\n"
+                                        "> | q |\n"
+                                        "> | - |\n"
+                                        "> | ~~r~~ www.s.t |\n"
+                                        "\n"
+                                        "[r]: /ref \"title\"\n"
+                                        "\n"
+                                        "```\n"
+                                        "| not | table |\n"
+                                        "```\n";
+
+#define TEST_GFM_DOCUMENT_LEN (sizeof(test_gfm_document) - 1)
+
+/* 凍結済みの GFM 方言を *dialect に作る（解析での凍結の確保を注入の対象から外す） */
+static void test_frozen_gfm_dialect(amark_dialect_t **dialect)
+{
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_dialect_create(dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_freeze(*dialect));
+}
+
+/* 失敗を注入せずに dialect で test_gfm_document を解析した文書を返す */
+static amark_node_t *test_gfm_document_parse(amark_dialect_t *dialect)
+{
+    amark_node_t *doc = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, LIT(test_gfm_document), NULL, &doc));
+    NAOS_REQUIRE_NOT_NULL(doc);
+
+    return doc;
+}
+
+/* doc のダンプが expected と一致することを確かめて doc を解放する */
+static void test_check_doc_and_destroy(amark_node_t *doc, const char *expected)
+{
+    char *dump;
+
+    test_allocator_never_fail();
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+    NAOS_CHECK_STR_EQ(expected, dump);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+}
+
+/*
+ * parser に test_gfm_document を TEST_FEED_PIECE バイトずつ供給して終了する。最初のエラーを返す。成功時だけ *doc に
+ * 文書を書く
+ */
+static amark_error_t test_gfm_feed_finish(amark_parser_t *parser, amark_node_t **doc)
+{
+    size_t start;
+    amark_error_t err;
+
+    for (start = 0; start < TEST_GFM_DOCUMENT_LEN; start += TEST_FEED_PIECE)
+    {
+        size_t len = TEST_GFM_DOCUMENT_LEN - start;
+
+        if (len > TEST_FEED_PIECE)
+        {
+            len = TEST_FEED_PIECE;
+        }
+
+        err = amark_parser_feed(parser, test_gfm_document + start, len);
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+    }
+
+    return amark_parser_finish(parser, doc);
+}
+
+/* 生 HTML を許可した HTML のレンダラに dialect の GFM の出力を登録して作る */
+static amark_html_renderer_t *test_gfm_html_renderer(const amark_dialect_t *dialect)
+{
+    amark_html_options_t opts;
+    amark_html_renderer_t *renderer = NULL;
+
+    test_unsafe_html_options(&opts);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(&opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(renderer, dialect));
+
+    return renderer;
+}
+
+/* 既定の設定の Markdown のレンダラに dialect の GFM の出力を登録して作る */
+static amark_markdown_renderer_t *test_gfm_markdown_renderer(const amark_dialect_t *dialect)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(NULL, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(renderer, dialect));
+
+    return renderer;
+}
+
+/* 文字列 s が buf の内容（NUL 終端）に含まれるか */
+static bool test_buffer_contains(const amark_buffer_t *buf, const char *s)
+{
+    return (buf->data != NULL) && (strstr(buf->data, s) != NULL);
+}
+
+/* 出力先の失敗の検査: 呼び出し前の内容（prefix）に戻り、出力先の領域のほかに生存ブロックを増やさない */
+static void test_check_restored(amark_buffer_t *out, const char *prefix, size_t live_before)
+{
+    size_t prefix_len = strlen(prefix);
+
+    NAOS_CHECK_UINT_EQ(prefix_len, out->len);
+
+    if (out->data != NULL)
+    {
+        NAOS_CHECK_INT_EQ(0, memcmp(out->data, prefix, prefix_len + 1));
+    }
+    else
+    {
+        NAOS_CHECK_UINT_EQ(0u, prefix_len);
+    }
+
+    /* 容量の増加は残ってよい（html.h、markdown.h の契約）ため、空の出力先には領域が 1 つ残りうる */
+    NAOS_CHECK_UINT_EQ(live_before + (((prefix_len == 0) && (out->data != NULL)) ? 1u : 0u),
+                       test_allocator_stats().live);
+}
+
+/* 代表的な文書が GFM の全規則の経路を通ること（以降の失敗注入の前提） */
+NAOS_TEST(gfm_document_exercises_all_rules)
+{
+    /* 解析で各規則が作るノード */
+    static const char *const tree_fragments[] = {
+        "(heading level=1 (text \"Title \") (strikethrough (text \"old\")))",
+        "(table (table_row (table_cell (text \"a\")) (table_cell (text \"b | c\")) (table_cell (code \"d|e\"))) "
+        "(table_row (table_cell (strikethrough (text \"f\"))) (table_cell (strong (text \"g\"))) (table_cell)) "
+        "(table_row (table_cell (text \"h\")) (table_cell (text \"i\")) (table_cell (text \"j\"))))",
+        "(item (paragraph (task_list_marker) (text \"done \") (strikethrough (text \"strike \") "
+        "(emphasis (text \"em\")))))",
+        "(task_list_marker) (text \"todo \") (link url=\"http://www.example.com/path?q=1\" "
+        "(text \"www.example.com/path?q=1\")) (text \".\")",
+        "(task_list_marker) (text \"nested \") (link url=\"https://example.org/a_(b)\" "
+        "(text \"https://example.org/a_(b)\")) (text \"&hl; \") (link url=\"ftp://x.y/z\" (text \"ftp://x.y/z\")) "
+        "(text \",\")",
+        "(link url=\"mailto:foo.bar+baz@example.co.uk\" (text \"foo.bar+baz@example.co.uk\")) (text \". and a@b.c_ \") "
+        "(link url=\"mailto:x@y.z\" (text \"x@y.z\")) (text \" ~one~ \")",
+        "(link url=\"/u\" (text \"www.in.link\"))",
+        "(link url=\"/ref\" title=\"title\" (text \"r\"))",
+        "(html_inline \"<title>\")",
+        "(html_inline \"<xmp>\")",
+        "(strong (strong (text \"strong\")))",
+        "(strong (strong (text \"both\")))",
+        "(html_block \"<style>\\np {}\\n</style>\\n\")",
+        "(block_quote (table (table_row (table_cell (text \"q\"))) (table_row (table_cell (strikethrough (text \"r\")) "
+        "(text \" \") (link url=\"http://www.s.t\" (text \"www.s.t\"))))))",
+        "(code_block \"| not | table |\\n\")",
+    };
+    /* 描画で各規則の出力（tagfilter と入れ子の strong を含む）が働くこと */
+    static const char *const html_fragments[] = {
+        "<th align=\"center\">b | c</th>",
+        "<td align=\"right\"></td>",
+        "<td align=\"left\">h</td>\n<td align=\"center\">i</td>\n<td align=\"right\">j</td>\n</tr>",
+        "<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> done <del>strike <em>em</em></del></li>",
+        "x &lt;title>t&lt;/title> &lt;xmp> <strong>strong</strong> <strong>both</strong> <b>ok</b>",
+        "&lt;style>\np {}\n&lt;/style>\n",
+        "<a href=\"mailto:x@y.z\">x@y.z</a> ~one~",
+    };
+    static const char *const md_fragments[] = {
+        "| a | b \\| c | `d\\|e` |\n| :-- | :-: | --: |",
+        "- [x] done ~~strike *em*~~",
+        "| ~~f~~ | **g** |  |",
+    };
+    amark_dialect_t *dialect = NULL;
+    amark_node_t *doc;
+    amark_html_renderer_t *html;
+    amark_markdown_renderer_t *md;
+    amark_buffer_t html_out;
+    amark_buffer_t md_out;
+    char *dump;
+    size_t i;
+
+    test_frozen_gfm_dialect(&dialect);
+    doc = test_gfm_document_parse(dialect);
+    dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(dump);
+
+    for (i = 0; i < (sizeof(tree_fragments) / sizeof(tree_fragments[0])); i++)
+    {
+        if (strstr(dump, tree_fragments[i]) == NULL)
+        {
+            fprintf(stderr, "missing tree fragment: %s\nin: %s\n", tree_fragments[i], dump);
+        }
+
+        NAOS_CHECK_NOT_NULL(strstr(dump, tree_fragments[i]));
+    }
+
+    html = test_gfm_html_renderer(dialect);
+    md = test_gfm_markdown_renderer(dialect);
+    amark_buffer_init(&html_out);
+    amark_buffer_init(&md_out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(html, doc, &html_out));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_render(md, doc, &md_out));
+
+    for (i = 0; i < (sizeof(html_fragments) / sizeof(html_fragments[0])); i++)
+    {
+        if (!test_buffer_contains(&html_out, html_fragments[i]))
+        {
+            fprintf(stderr, "missing HTML fragment: %s\nin: %s\n", html_fragments[i], html_out.data);
+        }
+
+        NAOS_CHECK_TRUE(test_buffer_contains(&html_out, html_fragments[i]));
+    }
+
+    for (i = 0; i < (sizeof(md_fragments) / sizeof(md_fragments[0])); i++)
+    {
+        if (!test_buffer_contains(&md_out, md_fragments[i]))
+        {
+            fprintf(stderr, "missing Markdown fragment: %s\nin: %s\n", md_fragments[i], md_out.data);
+        }
+
+        NAOS_CHECK_TRUE(test_buffer_contains(&md_out, md_fragments[i]));
+    }
+
+    amark_buffer_deinit(&md_out);
+    amark_buffer_deinit(&html_out);
+    amark_markdown_renderer_destroy(md);
+    amark_html_renderer_destroy(html);
+    test_tree_dump_free(dump);
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+}
+
+/* 規則の生成（13.3） */
+NAOS_TEST(rule_create_failure_releases_everything)
+{
+    size_t i;
+
+    for (i = 0; i < TEST_GFM_RULE_COUNT; i++)
+    {
+        size_t successes;
+        size_t failed = 0;
+
+        /* 確保の n 回目の失敗を順に注入し、成功するまで続ける */
+        for (successes = 0; successes < TEST_ROUND_LIMIT; successes++)
+        {
+            amark_extension_t *ext = (amark_extension_t *)(void *)&test_sentinel;
+            amark_extension_t *const sentinel = ext;
+            amark_error_t err;
+
+            test_allocator_fail_after(successes);
+            err = test_gfm_rules[i].create(&ext);
+            test_allocator_never_fail();
+
+            if (err == AMARK_OK)
+            {
+                NAOS_REQUIRE_NOT_NULL(ext);
+                NAOS_REQUIRE_TRUE(ext != sentinel);
+                NAOS_CHECK_TRUE(test_slice_eq(amark_extension_get_name(ext), test_gfm_rules[i].name));
+                amark_extension_destroy(ext);
+                break;
+            }
+
+            /* 共通のエラーコードの確保失敗だけを返し（13.1）、出力先は変わらず、何も残さない */
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_PTR_EQ(sentinel, ext);
+            NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+            failed++;
+        }
+
+        /* どの規則の生成にも確保がある（規則の確保は foundation のアロケータを通る、13.2） */
+        NAOS_CHECK_UINT_LT(successes, TEST_ROUND_LIMIT);
+        NAOS_CHECK_UINT_GT(failed, 0u);
+        NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+    }
+}
+
+/* 一括の解析（13.3）。各回で確保失敗かつ *doc が変わらず方言の分のほかに何も残さないか、参照と同じ木になる */
+NAOS_TEST(parse_failure_releases_everything)
+{
+    amark_dialect_t *dialect = NULL;
+    size_t live_before;
+    size_t successes;
+    size_t failed = 0;
+    char *expected;
+
+    test_frozen_gfm_dialect(&dialect);
+    expected = test_dump(dialect, LIT(test_gfm_document));
+    live_before = test_allocator_stats().live;
+
+    for (successes = 0; successes < TEST_ROUND_LIMIT; successes++)
+    {
+        amark_node_t *doc = (amark_node_t *)(void *)&test_sentinel;
+        amark_node_t *const sentinel = doc;
+        amark_error_t err;
+
+        test_allocator_fail_after(successes);
+        err = amark_parser_parse(dialect, LIT(test_gfm_document), NULL, &doc);
+        test_allocator_never_fail();
+
+        if (err == AMARK_OK)
+        {
+            NAOS_REQUIRE_NOT_NULL(doc);
+            NAOS_REQUIRE_TRUE(doc != sentinel);
+            test_check_doc_and_destroy(doc, expected);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_PTR_EQ(sentinel, doc);
+        NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+        failed++;
+    }
+
+    /* 文書の解析は規則の確保（解析状態・ブロックの状態・ノード・デリミタ・後処理）を多数含む */
+    NAOS_CHECK_UINT_LT(successes, TEST_ROUND_LIMIT);
+    NAOS_CHECK_UINT_GT(failed, 100u);
+    NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+
+    test_tree_dump_free(expected);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * パーサの生成と断片の供給と終了（13.3）。どこで失敗してもパーサの破棄の後に方言の分のほかに何も残さず、
+ * 生成の失敗では *parser、終了の失敗では *doc が変わらない
+ */
+NAOS_TEST(streaming_parse_failure_releases_everything)
+{
+    amark_dialect_t *dialect = NULL;
+    size_t live_before;
+    size_t successes;
+    size_t failed = 0;
+    char *expected;
+
+    test_frozen_gfm_dialect(&dialect);
+    expected = test_dump(dialect, LIT(test_gfm_document));
+    live_before = test_allocator_stats().live;
+
+    for (successes = 0; successes < TEST_ROUND_LIMIT; successes++)
+    {
+        amark_parser_t *parser = (amark_parser_t *)(void *)&test_sentinel;
+        amark_parser_t *const parser_sentinel = parser;
+        amark_node_t *doc = (amark_node_t *)(void *)&test_sentinel;
+        amark_node_t *const doc_sentinel = doc;
+        amark_error_t err;
+
+        test_allocator_fail_after(successes);
+        err = amark_parser_create(dialect, NULL, &parser);
+
+        if (err != AMARK_OK)
+        {
+            test_allocator_never_fail();
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_PTR_EQ(parser_sentinel, parser);
+            NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+            failed++;
+            continue;
+        }
+
+        err = test_gfm_feed_finish(parser, &doc);
+        test_allocator_never_fail();
+        amark_parser_destroy(parser);
+
+        if (err == AMARK_OK)
+        {
+            NAOS_REQUIRE_TRUE(doc != doc_sentinel);
+            NAOS_REQUIRE_NOT_NULL(doc);
+            test_check_doc_and_destroy(doc, expected);
+            break;
+        }
+
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+        NAOS_CHECK_PTR_EQ(doc_sentinel, doc);
+        NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+        failed++;
+    }
+
+    NAOS_CHECK_UINT_LT(successes, TEST_ROUND_LIMIT);
+    NAOS_CHECK_UINT_GT(failed, 100u);
+    NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+
+    test_tree_dump_free(expected);
+    amark_dialect_destroy(dialect);
+}
+
+/* 出力の形式（HTML と Markdown） */
+typedef enum test_output_format
+{
+    TEST_OUTPUT_HTML,
+    TEST_OUTPUT_MARKDOWN
+} test_output_format_t;
+
+/* format のレンダラを作り（*renderer）、dialect の GFM の出力を登録する。最初のエラーを返す */
+static amark_error_t test_output_create_and_register(test_output_format_t format, const amark_dialect_t *dialect,
+                                                     void **renderer)
+{
+    amark_error_t err;
+
+    if (format == TEST_OUTPUT_HTML)
+    {
+        amark_html_options_t opts;
+        amark_html_renderer_t *html = NULL;
+
+        test_unsafe_html_options(&opts);
+        err = amark_html_renderer_create(&opts, &html);
+        *renderer = html;
+
+        return (err == AMARK_OK) ? amark_syntax_html_register(html, dialect) : err;
+    }
+    else
+    {
+        amark_markdown_renderer_t *md = NULL;
+
+        err = amark_markdown_renderer_create(NULL, &md);
+        *renderer = md;
+
+        return (err == AMARK_OK) ? amark_syntax_markdown_register(md, dialect) : err;
+    }
+}
+
+/* format のレンダラで doc を out に描画する */
+static amark_error_t test_output_render(test_output_format_t format, const void *renderer, const amark_node_t *doc,
+                                        amark_buffer_t *out)
+{
+    if (format == TEST_OUTPUT_HTML)
+    {
+        return amark_html_renderer_render((const amark_html_renderer_t *)renderer, doc, out);
+    }
+
+    return amark_markdown_renderer_render((const amark_markdown_renderer_t *)renderer, doc, out);
+}
+
+/* format のレンダラを破棄する（NULL は何もしない） */
+static void test_output_destroy(test_output_format_t format, void *renderer)
+{
+    if (format == TEST_OUTPUT_HTML)
+    {
+        amark_html_renderer_destroy((amark_html_renderer_t *)renderer);
+    }
+    else
+    {
+        amark_markdown_renderer_destroy((amark_markdown_renderer_t *)renderer);
+    }
+}
+
+/*
+ * format の出力の登録と描画（13.3）。レンダラの生成・GFM の出力の登録・描画の確保の n 回目の失敗を、空の出力先と
+ * 既存の内容がある出力先の両方で順に注入する。各回で確保失敗のエラーを返し、出力先は呼び出し前の内容に戻り、
+ * レンダラの破棄の後に出力先の領域のほかに何も残さないか、成功して参照と同じ出力になる
+ */
+static void test_output_failure_restores_output(test_output_format_t format)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_node_t *doc;
+    amark_buffer_t expected;
+    void *renderer = NULL;
+    size_t pass;
+
+    test_frozen_gfm_dialect(&dialect);
+    doc = test_gfm_document_parse(dialect);
+
+    amark_buffer_init(&expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_output_create_and_register(format, dialect, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, test_output_render(format, renderer, doc, &expected));
+    NAOS_REQUIRE_NOT_NULL(expected.data);
+    test_output_destroy(format, renderer);
+
+    for (pass = 0; pass < 2; pass++)
+    {
+        const char *prefix = (pass == 0) ? "" : "pre:";
+        size_t prefix_len = strlen(prefix);
+        size_t live_base = test_allocator_stats().live;
+        size_t successes;
+        size_t failed = 0;
+
+        for (successes = 0; successes < TEST_ROUND_LIMIT; successes++)
+        {
+            amark_buffer_t out;
+            size_t live_before;
+            amark_error_t err;
+
+            renderer = NULL;
+            amark_buffer_init(&out);
+            if (prefix_len > 0)
+            {
+                NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, prefix));
+            }
+
+            live_before = test_allocator_stats().live;
+
+            test_allocator_fail_after(successes);
+            err = test_output_create_and_register(format, dialect, &renderer);
+            if (err == AMARK_OK)
+            {
+                err = test_output_render(format, renderer, doc, &out);
+            }
+            test_allocator_never_fail();
+            test_output_destroy(format, renderer);
+
+            if (err == AMARK_OK)
+            {
+                NAOS_REQUIRE_NOT_NULL(out.data);
+                NAOS_REQUIRE_UINT_EQ(prefix_len + expected.len, out.len);
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data, prefix, prefix_len));
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data + prefix_len, expected.data, expected.len));
+                amark_buffer_deinit(&out);
+                break;
+            }
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            test_check_restored(&out, prefix, live_before);
+            amark_buffer_deinit(&out);
+            NAOS_CHECK_UINT_EQ(live_base, test_allocator_stats().live);
+            failed++;
+        }
+
+        /* レンダラの生成、登録、描画のそれぞれに確保がある */
+        NAOS_CHECK_UINT_LT(successes, TEST_ROUND_LIMIT);
+        NAOS_CHECK_UINT_GT(failed, 2u);
+        NAOS_CHECK_UINT_EQ(live_base, test_allocator_stats().live);
+    }
+
+    amark_buffer_deinit(&expected);
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(html_output_failure_restores_output)
+{
+    test_output_failure_restores_output(TEST_OUTPUT_HTML);
+}
+
+NAOS_TEST(markdown_output_failure_restores_output)
+{
+    test_output_failure_restores_output(TEST_OUTPUT_MARKDOWN);
+}
+
+/* 簡易変換（2.8、13.3）。GFM の全規則の経路を通る文書でも、出力先が呼び出し前の内容に戻り何も残さない */
+NAOS_TEST(convert_document_failure_restores_output)
+{
+    amark_html_options_t html_opts;
+    amark_buffer_t expected;
+    size_t pass;
+
+    test_unsafe_html_options(&html_opts);
+    amark_buffer_init(&expected);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_convert_to_html(LIT(test_gfm_document), NULL, &html_opts, &expected));
+    NAOS_REQUIRE_NOT_NULL(expected.data);
+
+    for (pass = 0; pass < 2; pass++)
+    {
+        const char *prefix = (pass == 0) ? "" : "pre:";
+        size_t prefix_len = strlen(prefix);
+        size_t live_base = test_allocator_stats().live;
+        size_t successes;
+        size_t failed = 0;
+
+        for (successes = 0; successes < TEST_ROUND_LIMIT; successes++)
+        {
+            amark_buffer_t out;
+            size_t live_before;
+            amark_error_t err;
+
+            amark_buffer_init(&out);
+            if (prefix_len > 0)
+            {
+                NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, prefix));
+            }
+
+            live_before = test_allocator_stats().live;
+
+            test_allocator_fail_after(successes);
+            err = amark_gfm_convert_to_html(LIT(test_gfm_document), NULL, &html_opts, &out);
+            test_allocator_never_fail();
+
+            if (err == AMARK_OK)
+            {
+                NAOS_REQUIRE_NOT_NULL(out.data);
+                NAOS_REQUIRE_UINT_EQ(prefix_len + expected.len, out.len);
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data, prefix, prefix_len));
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data + prefix_len, expected.data, expected.len));
+                amark_buffer_deinit(&out);
+                break;
+            }
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            test_check_restored(&out, prefix, live_before);
+            amark_buffer_deinit(&out);
+            NAOS_CHECK_UINT_EQ(live_base, test_allocator_stats().live);
+            failed++;
+        }
+
+        /* 方言の生成、解析、レンダラの生成、HTML の登録、描画のそれぞれに確保がある */
+        NAOS_CHECK_UINT_LT(successes, TEST_ROUND_LIMIT);
+        NAOS_CHECK_UINT_GT(failed, 100u);
+    }
+
+    amark_buffer_deinit(&expected);
+}
+
+/* ---- 並行利用（14.1〜14.3） ---- */
+
+/* 同時に動かすスレッドの数と、各スレッドの繰り返しの回数 */
+#define TEST_THREAD_COUNT 8u
+#define TEST_THREAD_ROUNDS 12u
+
+/* 凍結した GFM 方言を共有するパーサの仕事（14.2）。結果はスレッドの中で比べ、不一致の数だけを返す */
+typedef struct test_parse_job
+{
+    amark_dialect_t *dialect;
+    const amark_html_renderer_t *html;
+    const amark_markdown_renderer_t *md;
+    const char *expected_dump;
+    const amark_buffer_t *expected_html;
+    const amark_buffer_t *expected_md;
+    size_t index;
+    size_t mismatches;
+} test_parse_job_t;
+
+/* 簡易変換の仕事（14.3）。スレッドごとに異なる入力と出力先を使う */
+typedef struct test_convert_job
+{
+    const char *input;
+    const amark_html_options_t *html_opts;
+    const amark_buffer_t *expected;
+    size_t mismatches;
+} test_convert_job_t;
+
+/* buf の内容が expected と一致するか */
+static bool test_buffer_equal(const amark_buffer_t *buf, const amark_buffer_t *expected)
+{
+    return (buf->len == expected->len) && ((buf->len == 0) || (memcmp(buf->data, expected->data, buf->len) == 0));
+}
+
+/* 1 回の解析（一括と断片の供給を交互に）と 2 つの描画の結果を、単一スレッドの結果と比べる */
+static void test_parse_job_round(test_parse_job_t *job, size_t round)
+{
+    amark_node_t *doc = NULL;
+    amark_buffer_t out;
+    char *dump;
+    amark_error_t err;
+
+    if (((round + job->index) % 2u) == 0)
+    {
+        err = amark_parser_parse(job->dialect, LIT(test_gfm_document), NULL, &doc);
+    }
+    else
+    {
+        amark_parser_t *parser = NULL;
+
+        err = amark_parser_create(job->dialect, NULL, &parser);
+        if (err == AMARK_OK)
+        {
+            err = test_gfm_feed_finish(parser, &doc);
+            amark_parser_destroy(parser);
+        }
+    }
+
+    if (err != AMARK_OK)
+    {
+        job->mismatches++;
+        return;
+    }
+
+    dump = test_tree_dump_create(doc);
+    if ((dump == NULL) || (strcmp(dump, job->expected_dump) != 0))
+    {
+        job->mismatches++;
+    }
+    test_tree_dump_free(dump);
+
+    /* 登録の終わったレンダラは複数のスレッドから同時に描画に使える */
+    amark_buffer_init(&out);
+    if ((amark_html_renderer_render(job->html, doc, &out) != AMARK_OK) || !test_buffer_equal(&out, job->expected_html))
+    {
+        job->mismatches++;
+    }
+    amark_buffer_deinit(&out);
+
+    amark_buffer_init(&out);
+    if ((amark_markdown_renderer_render(job->md, doc, &out) != AMARK_OK) || !test_buffer_equal(&out, job->expected_md))
+    {
+        job->mismatches++;
+    }
+    amark_buffer_deinit(&out);
+
+    amark_node_destroy(doc);
+}
+
+static void *test_parse_worker(void *arg)
+{
+    test_parse_job_t *job = (test_parse_job_t *)arg;
+    size_t round;
+
+    for (round = 0; round < TEST_THREAD_ROUNDS; round++)
+    {
+        test_parse_job_round(job, round);
+    }
+
+    return NULL;
+}
+
+static void *test_convert_worker(void *arg)
+{
+    test_convert_job_t *job = (test_convert_job_t *)arg;
+    size_t round;
+
+    for (round = 0; round < TEST_THREAD_ROUNDS; round++)
+    {
+        amark_buffer_t out;
+
+        amark_buffer_init(&out);
+        if ((amark_gfm_convert_to_html(job->input, strlen(job->input), NULL, job->html_opts, &out) != AMARK_OK) ||
+            !test_buffer_equal(&out, job->expected))
+        {
+            job->mismatches++;
+        }
+        amark_buffer_deinit(&out);
+    }
+
+    return NULL;
+}
+
+/*
+ * worker を jobs の各要素（大きさ size、count 個）について同時に動かし、すべての終了を待つ。スレッドを作れたかを
+ * 返す。C99 には標準のスレッドの API がないため、スレッドは POSIX スレッドが使える構成（ビルド定義
+ * AMARK_TEST_HAVE_PTHREAD）でだけ作り、それ以外の構成では同じ仕事を 1 つずつ順に実行する（既存の spec の方針:
+ * スレッドの API が使える環境だけの任意の確認。スレッドの規則そのものはヘッダの文書で約束する）
+ */
+static bool test_run_concurrently(void *(*worker)(void *arg), void *jobs, size_t size, size_t count)
+{
+    unsigned char *base = (unsigned char *)jobs;
+    size_t i;
+#if defined(AMARK_TEST_HAVE_PTHREAD)
+    pthread_t threads[TEST_THREAD_COUNT];
+    size_t started = 0;
+
+    for (i = 0; (i < count) && (i < TEST_THREAD_COUNT); i++)
+    {
+        if (pthread_create(&threads[i], NULL, worker, base + (i * size)) != 0)
+        {
+            break;
+        }
+
+        started++;
+    }
+
+    for (i = 0; i < started; i++)
+    {
+        (void)pthread_join(threads[i], NULL);
+    }
+
+    /* 作れなかった分は順に実行して、結果の比較を欠かさない */
+    for (i = started; i < count; i++)
+    {
+        (void)worker(base + (i * size));
+    }
+
+    return started == count;
+#else
+    for (i = 0; i < count; i++)
+    {
+        (void)worker(base + (i * size));
+    }
+
+    return false;
+#endif
+}
+
+/*
+ * 凍結した GFM 方言を共有する複数のパーサ（14.2）と、登録の終わったレンダラの描画を、複数のスレッドから同時に
+ * 使う。各スレッドの木・HTML・Markdown が単一スレッドの結果と一致する。並行の確認ではスレッド安全でない計測
+ * アロケータを使わない（スイートの setup をしない）
+ */
+NAOS_TEST(frozen_dialect_parsers_in_threads)
+{
+    test_parse_job_t jobs[TEST_THREAD_COUNT];
+    amark_dialect_t *dialect = NULL;
+    amark_html_renderer_t *html;
+    amark_markdown_renderer_t *md;
+    amark_node_t *doc;
+    amark_buffer_t expected_html;
+    amark_buffer_t expected_md;
+    char *expected_dump;
+    bool threaded;
+    size_t i;
+
+    /* 単一スレッドの結果 */
+    test_frozen_gfm_dialect(&dialect);
+    html = test_gfm_html_renderer(dialect);
+    md = test_gfm_markdown_renderer(dialect);
+    doc = test_gfm_document_parse(dialect);
+    expected_dump = test_tree_dump_create(doc);
+    NAOS_REQUIRE_NOT_NULL(expected_dump);
+    amark_buffer_init(&expected_html);
+    amark_buffer_init(&expected_md);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(html, doc, &expected_html));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_render(md, doc, &expected_md));
+    amark_node_destroy(doc);
+
+    for (i = 0; i < TEST_THREAD_COUNT; i++)
+    {
+        jobs[i].dialect = dialect;
+        jobs[i].html = html;
+        jobs[i].md = md;
+        jobs[i].expected_dump = expected_dump;
+        jobs[i].expected_html = &expected_html;
+        jobs[i].expected_md = &expected_md;
+        jobs[i].index = i;
+        jobs[i].mismatches = 0;
+    }
+
+    threaded = test_run_concurrently(test_parse_worker, jobs, sizeof(jobs[0]), TEST_THREAD_COUNT);
+#if defined(AMARK_TEST_HAVE_PTHREAD)
+    NAOS_CHECK_TRUE(threaded);
+#else
+    (void)threaded;
+#endif
+
+    for (i = 0; i < TEST_THREAD_COUNT; i++)
+    {
+        NAOS_CHECK_UINT_EQ(0u, jobs[i].mismatches);
+    }
+
+    amark_buffer_deinit(&expected_md);
+    amark_buffer_deinit(&expected_html);
+    test_tree_dump_free(expected_dump);
+    amark_markdown_renderer_destroy(md);
+    amark_html_renderer_destroy(html);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 簡易変換を、異なる入力と出力先に対して複数のスレッドから同時に呼ぶ（14.3）。各スレッドの HTML が単一スレッドの
+ * 結果と一致する
+ */
+NAOS_TEST(convert_in_threads)
+{
+    const char *const inputs[] = {test_gfm_document, test_convert_input, test_extension_input, test_plain_inputs[0]};
+    const size_t input_count = sizeof(inputs) / sizeof(inputs[0]);
+    test_convert_job_t jobs[TEST_THREAD_COUNT];
+    amark_buffer_t expected[TEST_THREAD_COUNT];
+    amark_html_options_t unsafe_opts;
+    bool threaded;
+    size_t i;
+
+    test_unsafe_html_options(&unsafe_opts);
+
+    /* 単一スレッドの結果。スレッドごとに入力と設定（既定と生 HTML の許可）の組を変える */
+    for (i = 0; i < TEST_THREAD_COUNT; i++)
+    {
+        jobs[i].input = inputs[i % input_count];
+        jobs[i].html_opts = ((i / input_count) % 2u == 0) ? NULL : &unsafe_opts;
+        jobs[i].expected = &expected[i];
+        jobs[i].mismatches = 0;
+        amark_buffer_init(&expected[i]);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_convert_to_html(jobs[i].input, strlen(jobs[i].input), NULL,
+                                                                jobs[i].html_opts, &expected[i]));
+    }
+
+    threaded = test_run_concurrently(test_convert_worker, jobs, sizeof(jobs[0]), TEST_THREAD_COUNT);
+#if defined(AMARK_TEST_HAVE_PTHREAD)
+    NAOS_CHECK_TRUE(threaded);
+#else
+    (void)threaded;
+#endif
+
+    for (i = 0; i < TEST_THREAD_COUNT; i++)
+    {
+        NAOS_CHECK_UINT_EQ(0u, jobs[i].mismatches);
+        amark_buffer_deinit(&expected[i]);
+    }
+}
+
 /* clang-format off */
 NAOS_SUITE(gfm_dialect,
     NAOS_SET_SETUP(install_allocator),
@@ -1147,7 +2123,27 @@ NAOS_SUITE(gfm_dialect,
     NAOS_ADD_TEST(convert_failure_restores_output)
 )
 
+NAOS_SUITE(gfm_resources,
+    NAOS_SET_SETUP(install_allocator),
+    NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(gfm_document_exercises_all_rules),
+    NAOS_ADD_TEST(rule_create_failure_releases_everything),
+    NAOS_ADD_TEST(parse_failure_releases_everything),
+    NAOS_ADD_TEST(streaming_parse_failure_releases_everything),
+    NAOS_ADD_TEST(html_output_failure_restores_output),
+    NAOS_ADD_TEST(markdown_output_failure_restores_output),
+    NAOS_ADD_TEST(convert_document_failure_restores_output)
+)
+
+/* 計測アロケータはスレッド安全でないため、並行の確認は既定のアロケータで行う */
+NAOS_SUITE(gfm_concurrency,
+    NAOS_ADD_TEST(frozen_dialect_parsers_in_threads),
+    NAOS_ADD_TEST(convert_in_threads)
+)
+
 NAOS_MAIN(
-    NAOS_ADD_SUITE(gfm_dialect)
+    NAOS_ADD_SUITE(gfm_dialect),
+    NAOS_ADD_SUITE(gfm_resources),
+    NAOS_ADD_SUITE(gfm_concurrency)
 )
 /* clang-format on */

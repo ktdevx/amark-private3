@@ -27,12 +27,41 @@ typedef struct test_gfm_rule
     amark_error_t (*create)(amark_extension_t **ext);
 } test_gfm_rule_t;
 
+/*
+ * 規則の生成関数を呼ぶだけのファイル内の関数。動的構成の MSVC では dllimport の関数のアドレスが定数でないため
+ * （C4232）、静的な表には公開関数ではなくこれらのアドレスを置く
+ */
+static amark_error_t test_gfm_table_create(amark_extension_t **ext)
+{
+    return amark_syntax_table_create(ext);
+}
+
+static amark_error_t test_gfm_task_list_item_create(amark_extension_t **ext)
+{
+    return amark_syntax_task_list_item_create(ext);
+}
+
+static amark_error_t test_gfm_strikethrough_create(amark_extension_t **ext)
+{
+    return amark_syntax_strikethrough_create(ext);
+}
+
+static amark_error_t test_gfm_extended_autolink_create(amark_extension_t **ext)
+{
+    return amark_syntax_extended_autolink_create(ext);
+}
+
+static amark_error_t test_gfm_tagfilter_create(amark_extension_t **ext)
+{
+    return amark_syntax_tagfilter_create(ext);
+}
+
 static const test_gfm_rule_t test_gfm_rules[] = {
-    {"table", AMARK_SYNTAX_TABLE_NAME, amark_syntax_table_create},
-    {"disabled", AMARK_SYNTAX_TASK_LIST_ITEM_NAME, amark_syntax_task_list_item_create},
-    {"strikethrough", AMARK_SYNTAX_STRIKETHROUGH_NAME, amark_syntax_strikethrough_create},
-    {"autolink", AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME, amark_syntax_extended_autolink_create},
-    {"tagfilter", AMARK_SYNTAX_TAGFILTER_NAME, amark_syntax_tagfilter_create},
+    {"table", AMARK_SYNTAX_TABLE_NAME, test_gfm_table_create},
+    {"disabled", AMARK_SYNTAX_TASK_LIST_ITEM_NAME, test_gfm_task_list_item_create},
+    {"strikethrough", AMARK_SYNTAX_STRIKETHROUGH_NAME, test_gfm_strikethrough_create},
+    {"autolink", AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME, test_gfm_extended_autolink_create},
+    {"tagfilter", AMARK_SYNTAX_TAGFILTER_NAME, test_gfm_tagfilter_create},
 };
 
 #define TEST_GFM_RULE_COUNT (sizeof(test_gfm_rules) / sizeof(test_gfm_rules[0]))
