@@ -15,7 +15,9 @@
  * 確保の失敗で登録が変わらないこと、登録のないレンダラの出力が変わらないこと）と、フックが始めるバイトのエスケープと
  * 1 行に収める範囲（範囲の中のすべての出力への適用、範囲の外の出力が変わらないこと、入れ子の範囲で外側が保たれる
  * こと、葉の範囲の終わり、折り返しの抑止、強調の計画との整合、引数の検査、確保しないこと、描画をまたがないこと）も
- * 確かめる。
+ * 確かめる。強調のスコープの種別（R-M4）の設定で、フックの内容の中の強調が独立したスコープとして計画・検証される
+ * こと（内容の端は句読点、外側から見たノードは不透明、リンクの中と画像の説明の中の引き継ぎ）、設定しない・解除した
+ * 種別とフックのない種別の出力が変わらないこと、引数の検査と確保の失敗で設定が変わらないことも確かめる。
  * パーサを使わず、node-tree のレジストリの種別ハンドルだけでフックを結び付ける。
  */
 #include <amark/buffer.h>
@@ -2280,6 +2282,211 @@ NAOS_TEST(range_does_not_leak_across_renders)
     NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
 }
 
+/* ---- 強調のスコープの種別（R-M4） ---- */
+
+/* 強調のスコープの試験の木: 段落 1 つに、span の中の em "a" と em "b"、span の中の em の中の em "x" を並べた文書 */
+static amark_node_t *test_make_scope_document(const amark_node_kind_t *span)
+{
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *box = test_kind_child(paragraph, span);
+
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "b");
+    test_text(paragraph, " ");
+    box = test_kind_child(paragraph, span);
+    test_text(test_child(test_child(box, AMARK_NODE_EMPHASIS), AMARK_NODE_EMPHASIS), "x");
+
+    return doc;
+}
+
+/*
+ * 強調のスコープにした種別では、フックの内容の中の強調を独立したスコープとして計画・検証する（隣り合う強調は異なる
+ * 記号になる）。設定しない種別・解除した種別のフックの内容の強調は優先記号だけで計画する（従来どおり）。フックの
+ * ない種別には効果がない（自身を出さず子を外側のスコープで出力する）
+ */
+NAOS_TEST(emphasis_scope_validates_hooked_content)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    doc = test_make_scope_document(span);
+
+    /* フックのない種別: 設定しても子を外側のスコープで計画する */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "*a*_b_ *_x_*\n");
+
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 再設定は何もしない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 生 HTML の形の句読点で囲むフックでも同じ */
+    probe.enter_text = "<del>";
+    probe.exit_text = "</del>";
+    test_check_render(renderer, doc, "<del>*a*_b_</del> <del>*_x_*</del>\n");
+
+    /* 解除すると優先記号だけで計画する（検証しない従来の出力） */
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, false));
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    /* 設定していない種別の解除は何もしない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, false));
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * スコープの内容の端は句読点とみなす: 内容の端の強調は句読点の隣で開閉し、内容の中の検証で一致しない強調は生 HTML に
+ * なる。スコープの外から見たノードは不透明な句読点の 1 文字（外側の強調は句読点の隣で開閉する）
+ */
+NAOS_TEST(emphasis_scope_edges_are_punctuation)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *outer = NULL;
+    amark_node_t *box = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+
+    /* strong[span[em "a" em["b"] strong "c"]] "d" */
+    outer = test_child(paragraph, AMARK_NODE_STRONG);
+    box = test_kind_child(outer, span);
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(test_child(box, AMARK_NODE_EMPHASIS), AMARK_NODE_STRONG), "b");
+    test_text(test_child(box, AMARK_NODE_STRONG), "c");
+    test_text(paragraph, " d");
+    test_check_render(renderer, doc, "**~~*a*_**b**_**c**~~** d\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 強調のスコープは、外側のスコープからリンクの中（入れ子のリンクのオートリンクの形）と画像の説明の中を引き継ぐ */
+NAOS_TEST(emphasis_scope_inherits_link_and_image)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *link = NULL;
+    amark_node_t *box = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    amark_markdown_options_init(&opts);
+    opts.use_autolinks = false;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+
+    /* link(u)[span[link(http://x)["http://x"] em "a" em "b"]] */
+    link = test_child(paragraph, AMARK_NODE_LINK);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("u")));
+    box = test_kind_child(link, span);
+    link = test_child(box, AMARK_NODE_LINK);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("http://x")));
+    test_text(link, "http://x");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "b");
+
+    /* image(v)[span[em "c" em "d"]] */
+    link = test_child(paragraph, AMARK_NODE_IMAGE);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("v")));
+    box = test_kind_child(link, span);
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "c");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "d");
+
+    test_check_render(renderer, doc, "[~~<http://x>*a*_b_~~](u)![~~*c*_d_~~](v)\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 引数の検査（NULL、ブロック・葉・標準の種別）と確保の失敗では設定を変えない */
+NAOS_TEST(emphasis_scope_rejects_invalid_arguments)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *pin = NULL;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+    test_probe_t probe;
+
+    test_allocator_install();
+    renderer = test_renderer();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    doc = test_make_scope_document(span);
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(NULL, span, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, NULL, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, box, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, pin, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_emphasis_scope(renderer, test_standard(AMARK_NODE_EMPHASIS), true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_emphasis_scope(renderer, test_standard(AMARK_NODE_LINK), false));
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 描画の確保の失敗（スコープの計画を含む）は出力先を戻す */
+    test_allocator_fail_after(2);
+    test_check_render_fails(renderer, doc, AMARK_ERROR_NO_MEMORY);
+    test_allocator_never_fail();
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_hook,
     NAOS_SET_TEARDOWN(restore_default),
@@ -2320,7 +2527,11 @@ NAOS_SUITE(markdown_hook,
     NAOS_ADD_TEST(single_line_nested_ranges_restore_outer),
     NAOS_ADD_TEST(single_line_breaks_follow_emphasis_plan),
     NAOS_ADD_TEST(range_operations_reject_invalid_arguments),
-    NAOS_ADD_TEST(range_does_not_leak_across_renders)
+    NAOS_ADD_TEST(range_does_not_leak_across_renders),
+    NAOS_ADD_TEST(emphasis_scope_validates_hooked_content),
+    NAOS_ADD_TEST(emphasis_scope_edges_are_punctuation),
+    NAOS_ADD_TEST(emphasis_scope_inherits_link_and_image),
+    NAOS_ADD_TEST(emphasis_scope_rejects_invalid_arguments)
 )
 
 NAOS_MAIN(

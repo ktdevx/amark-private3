@@ -316,6 +316,10 @@ NAOS_TEST(calls_public_api)
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(
                                         renderer, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH), hook, &calls));
+        /* 強調のスコープ（R-M4）は子を取りうるインラインの拡張種別だけ（標準種別は不正な引数。bool の引数） */
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                          amark_markdown_renderer_set_emphasis_scope(
+                              renderer, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH), true));
 
         amark_buffer_init(&out);
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, &out));

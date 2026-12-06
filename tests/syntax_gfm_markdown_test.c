@@ -23,6 +23,15 @@
  * - 方言に入っていない規則のフックとエスケープは登録しないこと、NULL の引数、確保の失敗（失敗の位置を 1 つずつ
  *   ずらし、漏れがなく、同じレンダラに登録し直せること）、同じレンダラで描画を繰り返しても出力が変わらないこと
  * - GFM 仕様（AMARK_GFM_SPEC_PATH）の table の 8 例が、テーブルを足した方言で解析・出力・解析し直して同じ木になること
+ * - 取り消し線のフックとテキストの '~' のエスケープ（要件 9.4、9.5）: 取り消し線と強調・リンクの入れ子、テキストの
+ *   "~~a~~"、行頭の "~~~" の出力を、取り消し線を足した方言で解析し直すと同じ木になること（折り返し幅の指定を含む）。
+ *   "<del>" に切り替わる各条件（内容が空、内容の端が空白、隣・親・内容の端が取り消し線、開きか閉じが flanking を満たさ
+ *   ない、隣か内容の端が未知の拡張種別）の出力が期待どおりで、解析し直した木が同じ HTML になること。取り消し線のない
+ *   方言では '~' をエスケープしないこと
+ * - タスクのマーカーのフック（要件 9.6、9.7）: tight と loose、番号付き、入れ子、引用の中のリストの項目の出力を、
+ *   タスクリスト項目を足した方言で解析し直すと同じ木（チェック状態を含む）になること。段落の先頭の "[ ] foo" という
+ *   テキストが解析し直してもタスクにならないこと
+ * - 取り消し線とマーカーのフックの上書き、GFM 仕様の strikethrough の 2 例とタスクリスト項目の 2 例（disabled）の往復
  */
 #include <amark/buffer.h>
 #include <amark/cmark.h>
@@ -50,6 +59,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 /* 文字列リテラルの slice */
@@ -71,6 +81,9 @@ NAOS_TEARDOWN(restore_default)
 
 /* 方言に足す規則 */
 #define TEST_RULE_TABLE 0x1u
+#define TEST_RULE_STRIKETHROUGH 0x2u
+#define TEST_RULE_TASK_LIST 0x4u
+#define TEST_RULE_ALL (TEST_RULE_TABLE | TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST)
 
 /* CommonMark 方言に rules の規則を足した方言 */
 static amark_dialect_t *test_rule_dialect(unsigned int rules)
@@ -82,6 +95,16 @@ static amark_dialect_t *test_rule_dialect(unsigned int rules)
     if ((rules & TEST_RULE_TABLE) != 0)
     {
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+    if ((rules & TEST_RULE_STRIKETHROUGH) != 0)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strikethrough_create(&ext));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
+    }
+    if ((rules & TEST_RULE_TASK_LIST) != 0)
+    {
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_item_create(&ext));
         NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(dialect, ext));
     }
 
@@ -136,9 +159,15 @@ static amark_node_t *test_parse(amark_dialect_t *dialect, const char *text)
     return doc;
 }
 
+/* name が種別名 expected の種別名か */
+static bool test_kind_is(amark_slice_t name, const char *expected)
+{
+    return (name.len == strlen(expected)) && (memcmp(name.data, expected, name.len) == 0);
+}
+
 /*
- * doc のダンプ。末尾に、表のセルごとの揃えの文字（n、l、r、c）を文書順に " [" と "]" で囲んで並べる。amark_free で
- * 解放する
+ * doc のダンプ。末尾に、表のセルごとの揃えの文字（n、l、r、c）とタスクのマーカーごとのチェック状態の文字（未チェックは
+ * u、チェック済みは x）を文書順に " [" と "]" で囲んで並べる。amark_free で解放する
  */
 static char *test_dump(amark_node_t *doc)
 {
@@ -159,12 +188,16 @@ static char *test_dump(amark_node_t *doc)
         amark_node_t *node = amark_node_iter_get_node(&iter);
         amark_slice_t name = amark_node_kind_get_name(amark_node_get_kind(node));
 
-        if ((event == AMARK_NODE_ITER_ENTER) && (name.len == strlen(AMARK_SYNTAX_TABLE_CELL_KIND_NAME)) &&
-            (memcmp(name.data, AMARK_SYNTAX_TABLE_CELL_KIND_NAME, name.len) == 0))
+        if ((event == AMARK_NODE_ITER_ENTER) && test_kind_is(name, AMARK_SYNTAX_TABLE_CELL_KIND_NAME))
         {
             NAOS_REQUIRE_INT_EQ(AMARK_OK,
                                 amark_buffer_append_char(
                                     &buf, alignment_chars[(unsigned int)amark_syntax_table_cell_get_alignment(node)]));
+        }
+        if ((event == AMARK_NODE_ITER_ENTER) && test_kind_is(name, AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME))
+        {
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK, amark_buffer_append_char(&buf, amark_syntax_task_list_marker_is_checked(node) ? 'x' : 'u'));
         }
     }
 
@@ -947,6 +980,675 @@ NAOS_TEST(delimiter_escape_scan_is_bounded)
     amark_dialect_destroy(dialect);
 }
 
+/* ---- 取り消し線の出力 ---- */
+
+/* parent の末尾に取り消し線を追加し、text が空でなければそれを内容のテキストとして足して返す */
+static amark_node_t *test_append_strike(const amark_dialect_t *dialect, amark_node_t *parent, const char *text)
+{
+    amark_node_t *strike = test_append(parent, test_kind_node(dialect, AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME));
+
+    if (text[0] != '\0')
+    {
+        test_append_literal(strike, AMARK_NODE_TEXT, text);
+    }
+
+    return strike;
+}
+
+/* 文書と、その唯一の子の段落。*paragraph に段落を書く */
+static amark_node_t *test_paragraph_doc(amark_node_t **paragraph)
+{
+    amark_node_t *doc = test_node(AMARK_NODE_DOCUMENT);
+
+    *paragraph = test_append(doc, test_node(AMARK_NODE_PARAGRAPH));
+
+    return doc;
+}
+
+/* 取り消し線を "~~" で囲んで出力し、取り消し線を足した方言で解析し直すと同じ木になる（要件 9.4） */
+NAOS_TEST(strikethrough_markdown)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *paragraph;
+    amark_node_t *doc = test_paragraph_doc(&paragraph);
+    amark_node_t *strike;
+
+    /* 空白に囲まれた取り消し線 */
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    test_append_strike(dialect, paragraph, "b c");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " d");
+    test_expect_roundtrip(dialect, renderer, doc, "a ~~b c~~ d\n");
+    amark_node_destroy(doc);
+
+    /* 英数字に挟まれても、内容の端が英数字なら開きも閉じも flanking を満たす */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    test_append_strike(dialect, paragraph, "b");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "c");
+    test_expect_roundtrip(dialect, renderer, doc, "a~~b~~c\n");
+    amark_node_destroy(doc);
+
+    /* 内容の端が句読点でも、外側が句読点か段落の端なら flanking を満たす */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "a");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, ".");
+    test_expect_roundtrip(dialect, renderer, doc, "~~*a*~~.\n");
+    amark_node_destroy(doc);
+
+    /* 内容の中のソフト改行と、内容の中の '~'（エスケープされる）、ASCII でない内容の端 */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "\xC3\xA9~");
+    test_append(strike, test_node(AMARK_NODE_SOFT_BREAK));
+    test_append_literal(strike, AMARK_NODE_TEXT, "b\xC3\xA9");
+    test_expect_roundtrip(dialect, renderer, doc, "~~\xC3\xA9\\~\nb\xC3\xA9~~\n");
+    amark_node_destroy(doc);
+
+    /* 何も出力しない兄弟（空のテキスト）を挟んでも隣として扱わない */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "x ");
+    test_append_strike(dialect, paragraph, "a");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " y");
+    test_expect_md(renderer, doc, "x ~~a~~ y\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* 取り消し線と強調・リンクの入れ子を、解析・出力・解析し直して同じ木になる（要件 9.4、9.5） */
+NAOS_TEST(strikethrough_nesting_roundtrip)
+{
+    static const char *const inputs[] = {
+        "*~~a~~*\n",
+        "~~*a*~~\n",
+        "**a ~~b~~ c**\n",
+        "~~a **b** c~~\n",
+        "**~~a~~** b\n",
+        "~~**a**~~ b\n",
+        "*a ~~b *c* d~~ e*\n",
+        "~~a [b](c) d~~\n",
+        "[~~a~~](b)\n",
+        "~~[a](b)~~\n",
+        "[a ~~b~~ c](d \"t\")\n",
+        "![~~a~~](b)\n",
+        "~~`a`~~ ~~<b>~~\n",
+        "~~a\nb~~ c\n",
+        "a ~~b~~ c ~~d~~ e\n",
+        "~~Hi~~ Hello, ~~there~~ world!\n",
+        "x~~y~~z, \"~~a~~\"\n",
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 4);
+    size_t i;
+
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        amark_node_t *doc = test_parse(dialect, inputs[i]);
+
+        NAOS_NOTE("input: %s", inputs[i]);
+        test_expect_roundtrip(dialect, renderer, doc, inputs[i]);
+        test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+        amark_node_destroy(doc);
+    }
+
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* テキストの '~' は、取り消し線を含む方言では解析し直しても取り消し線にならないようにエスケープする（要件 9.5） */
+NAOS_TEST(strikethrough_text_tildes)
+{
+    static const char *const inputs[] = {
+        "\\~\\~a\\~\\~\n",
+        "~a~ ~~~b~~~\n",
+        "a\\~~b~~\n",
+        "\\~\\~\\~\n",
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 3);
+    amark_node_t *paragraph;
+    amark_node_t *doc = test_paragraph_doc(&paragraph);
+    size_t i;
+
+    /* 手組みのテキスト "~~a~~" */
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "~~a~~");
+    test_expect_roundtrip(dialect, renderer, doc, "\\~\\~a\\~\\~\n");
+    amark_node_destroy(doc);
+
+    /* 行頭の "~~~" はフェンスにも取り消し線にもならない（折り返しで行頭になる位置を含む） */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "~~~ a ~~~ b ~~ c ~~");
+    test_expect_roundtrip(dialect, renderer, doc, "\\~\\~\\~ a \\~\\~\\~ b \\~\\~ c \\~\\~\n");
+    test_expect_roundtrip_with(dialect, narrow, doc, "\\~\\~\\~\na \\~\\~\\~\nb \\~\\~\nc \\~\\~\n", false);
+    amark_node_destroy(doc);
+
+    /* 解析した木（テキストの '~' と取り消し線の混在） */
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        doc = test_parse(dialect, inputs[i]);
+        NAOS_NOTE("input: %s", inputs[i]);
+        test_expect_roundtrip(dialect, renderer, doc, NULL);
+        test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+        amark_node_destroy(doc);
+    }
+
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * root を renderer で Markdown にした結果が expected と一致し、dialect で解析し直した木を soft break を空白とする HTML
+ * に すると元の木と同じ HTML になる（"<del>" で書いた取り消し線は解析し直すと生 HTML になるので木は比べない）
+ */
+static void test_expect_same_html(amark_dialect_t *dialect, const amark_markdown_renderer_t *renderer,
+                                  amark_node_t *doc, const char *expected)
+{
+    test_expect_roundtrip_with(dialect, renderer, doc, expected, false);
+}
+
+/* "~~" で囲むと解析し直しても取り消し線にならない木では "<del>" と "</del>" を書く（要件 9.4） */
+NAOS_TEST(strikethrough_del_conditions)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *paragraph;
+    amark_node_t *doc;
+    amark_node_t *strike;
+    amark_node_t *emphasis;
+
+    /* 内容が空（子がない、子が空のテキストだけ） */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    test_append_strike(dialect, paragraph, "");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " b");
+    test_expect_same_html(dialect, renderer, doc, "a <del></del> b\n");
+    amark_node_destroy(doc);
+
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(strike, AMARK_NODE_TEXT, "");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    test_expect_md(renderer, doc, "<del></del>a\n");
+    amark_node_destroy(doc);
+
+    /* 内容の最初の文字が空白 */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a ");
+    test_append_strike(dialect, paragraph, " b");
+    test_expect_same_html(dialect, renderer, doc, "a <del> b</del>\n");
+    amark_node_destroy(doc);
+
+    /* 内容の最後の文字が空白 */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_strike(dialect, paragraph, "a ");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " b");
+    test_expect_same_html(dialect, renderer, doc, "<del>a </del> b\n");
+    amark_node_destroy(doc);
+
+    /* 内容の端がソフト改行 */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "a");
+    test_append(strike, test_node(AMARK_NODE_SOFT_BREAK));
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_expect_same_html(dialect, renderer, doc, "<del>a\n</del>b\n");
+    amark_node_destroy(doc);
+
+    /* 隣り合う取り消し線（空のテキストを挟んでも隣とみなす） */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_strike(dialect, paragraph, "a");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "");
+    test_append_strike(dialect, paragraph, "b");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " c ");
+    test_append_strike(dialect, paragraph, "d");
+    test_expect_same_html(dialect, renderer, doc, "<del>a</del><del>b</del> c ~~d~~\n");
+    amark_node_destroy(doc);
+
+    /* 取り消し線の中の取り消し線（内側は親が、外側は内容の端が取り消し線）。端でない入れ子は内側だけ */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_strike(dialect, strike, "a");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " ");
+    strike = test_append_strike(dialect, paragraph, "b ");
+    test_append_strike(dialect, strike, "c");
+    test_append_literal(strike, AMARK_NODE_TEXT, " d");
+    test_expect_same_html(dialect, renderer, doc, "<del><del>a</del></del> ~~b <del>c</del> d~~\n");
+    amark_node_destroy(doc);
+
+    /*
+     * 強調を挟んだ取り消し線の中の取り消し線（インラインの祖先が取り消し線）。祖先の開きは区切りのスタックに残るので、
+     * right-flanking でもある内側の開きが祖先を閉じてしまう
+     */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    strike = test_append_strike(dialect, test_append(strike, test_node(AMARK_NODE_EMPHASIS)), "");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "b");
+    test_expect_same_html(dialect, renderer, doc, "~~*<del>*b*</del>*~~\n");
+    amark_node_destroy(doc);
+
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    emphasis = test_append(strike, test_node(AMARK_NODE_EMPHASIS));
+    test_append_literal(emphasis, AMARK_NODE_TEXT, "(");
+    test_append_strike(dialect, emphasis, ")");
+    test_expect_same_html(dialect, renderer, doc, "~~*(<del>)</del>*~~\n");
+    amark_node_destroy(doc);
+
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_strike(dialect, test_append(strike, test_node(AMARK_NODE_STRONG)), "!");
+    test_expect_same_html(dialect, renderer, doc, "~~**<del>!</del>**~~\n");
+    amark_node_destroy(doc);
+
+    /* 祖先をたどるのはリンクの内容の境界まで（リンクの中は区切りのスタックが別） */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "");
+    strike = test_append_strike(dialect, test_append_link(strike, "u", "", ""), "");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "b");
+    test_expect_same_html(dialect, renderer, doc, "~~[~~*b*~~](u)~~\n");
+    amark_node_destroy(doc);
+
+    /* 開きが left-flanking にならない（内容の端が句読点で、外側が英数字） */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "b");
+    test_append_literal(strike, AMARK_NODE_TEXT, "c");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, " d");
+    test_expect_same_html(dialect, renderer, doc, "a<del>*b*c</del> d\n");
+    amark_node_destroy(doc);
+
+    /* 閉じが right-flanking にならない（内容の端が句読点で、外側が英数字） */
+    doc = test_paragraph_doc(&paragraph);
+    strike = test_append_strike(dialect, paragraph, "a.");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "b");
+    test_expect_same_html(dialect, renderer, doc, "<del>a.</del>b\n");
+    amark_node_destroy(doc);
+
+    /* 内容の端がコードスパン（句読点として扱う）で、外側が英数字 */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(strike, AMARK_NODE_CODE, "b");
+    test_expect_same_html(dialect, renderer, doc, "a<del>`b`</del>\n");
+    amark_node_destroy(doc);
+
+    /* 外側の隣の生 HTML の端が英数字なら英数字として扱う */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_HTML_INLINE, "<x>y");
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(strike, AMARK_NODE_CODE, "b");
+    test_expect_md(renderer, doc, "<x>y<del>`b`</del>\n");
+    amark_node_destroy(doc);
+
+    /* 外側の隣が句読点で書かれるノード（リンク）なら、内容の端が句読点でも "~~" */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_link(paragraph, "u", "", "a");
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(strike, AMARK_NODE_CODE, "b");
+    test_expect_roundtrip(dialect, renderer, doc, "[a](u)~~`b`~~\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 祖先をたどる深さの上限（32）より深く強調の中にある取り消し線は、祖先に取り消し線があるかによらず "<del>" で書き、
+ * 解析し直しても同じ HTML になる（たどる量を線形に保つための保守的な選択）
+ */
+NAOS_TEST(strikethrough_del_ancestor_depth_cap)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *paragraph;
+    amark_node_t *doc;
+    amark_node_t *parent;
+    char *md;
+    size_t outer;
+    size_t i;
+
+    for (outer = 0; outer < 2u; outer++)
+    {
+        doc = test_paragraph_doc(&paragraph);
+        parent = (outer != 0) ? test_append_strike(dialect, paragraph, "") : paragraph;
+        for (i = 0; i < 40u; i++)
+        {
+            parent = test_append(parent, test_node(AMARK_NODE_EMPHASIS));
+        }
+        test_append_strike(dialect, parent, "b");
+
+        md = test_md(renderer, doc);
+        NAOS_NOTE("markdown: %s", md);
+        NAOS_CHECK_NOT_NULL(strstr(md, "<del>b</del>"));
+        amark_free(md);
+        test_expect_same_html(dialect, renderer, doc, NULL);
+        amark_node_destroy(doc);
+    }
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/*
+ * 取り消し線の内容の中の記号の違う隣り合う強調と入れ子の強調が、解析・出力・解析し直して同じ木になる（取り消し線の
+ * 内容は強調のスコープとして計画・検証される。R-M4）。リンクの中の取り消し線と取り消し線の中のリンクを含む
+ */
+NAOS_TEST(strikethrough_mixed_emphasis_roundtrip)
+{
+    static const char *const inputs[] = {
+        "~~*a*_b_~~\n",
+        "~~foo *bar*_baz_~~\n",
+        "~~*_x_*~~\n",
+        "**~~*_x_*~~**\n",
+        "~~**a**__b__ *c*~~\n",
+        "*a ~~*b*_c_~~ d*\n",
+        "[~~*a*_b_~~](u)\n",
+        "~~[*a*_b_](u)~~\n",
+        "[x ~~*_a_* [y](v) _b_~~](u)\n",
+        "![~~*a*_b_~~](u)\n",
+        /* 取り消し線に直接触れる外側の強調（外側の句読点との組み合わせ） */
+        "*(_~~b~~_)*\n",
+        "*)_~~b~~_ c*\n",
+        "*._~~b~~_.*\n",
+        "**(~~b~~)**\n",
+        "*~~a~~*~~b~~\n",
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 4);
+    amark_node_t *paragraph;
+    amark_node_t *doc;
+    amark_node_t *strike;
+    size_t i;
+
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        doc = test_parse(dialect, inputs[i]);
+        NAOS_NOTE("input: %s", inputs[i]);
+        test_expect_roundtrip(dialect, renderer, doc, NULL);
+        test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+        amark_node_destroy(doc);
+    }
+
+    /*
+     * 内容の端の 1 文字が強調の計画で数値文字参照に書き換えられると "~~" が flanking を満たさなくなる入力は、"<del>" で
+     * 書いて同じ HTML になる。外側で開いている強調と同じ記号の区切りを内容の中で避ける入力は同じ木になる
+     */
+    doc = test_parse(dialect, "~~._ab_*b*b~~b~~\n");
+    test_expect_same_html(dialect, renderer, doc, "<del>.*ab*_b_&#98;</del>b\\~\\~\n");
+    amark_node_destroy(doc);
+    doc = test_parse(dialect, "*~~. *~_~_**~~*\n");
+    test_expect_roundtrip(dialect, renderer, doc, NULL);
+    amark_node_destroy(doc);
+    doc = test_parse(dialect, "b*_*  ~~.*.*~~_\n");
+    test_expect_roundtrip(dialect, renderer, doc, NULL);
+    amark_node_destroy(doc);
+
+    /*
+     * 強調を挟んだ取り消し線の中の取り消し線は、内側を "<del>" で書いて同じ HTML になる（祖先の開きが区切りのスタックに
+     * 残るので、"~~" で書くと right-flanking でもある内側の開きが祖先を閉じる）
+     */
+    doc = test_parse(dialect, "~~_~~a*b*~~_~~\n");
+    test_expect_same_html(dialect, renderer, doc, "~~*<del>&#97;*b*</del>*~~\n");
+    test_expect_same_html(dialect, narrow, doc, NULL);
+    amark_node_destroy(doc);
+
+    /* "<del>" で書く取り消し線の中の、記号の違う隣り合う強調と入れ子の強調 */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    strike = test_append_strike(dialect, paragraph, "");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "b");
+    test_append_literal(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), AMARK_NODE_TEXT, "c");
+    test_append_literal(
+        test_append(test_append(strike, test_node(AMARK_NODE_EMPHASIS)), test_node(AMARK_NODE_EMPHASIS)),
+        AMARK_NODE_TEXT, "d");
+    test_expect_same_html(dialect, renderer, doc, "a<del>*b*_c_*_d_*</del>\n");
+    amark_node_destroy(doc);
+
+    /*
+     * 英数字に挟まれた強調の中の取り消し線（a、em(del(b))、c）は、強調の計画が外側の文字を数値文字参照で書き、
+     * 取り消し線は "~~" のまま同じ木になる
+     */
+    doc = test_paragraph_doc(&paragraph);
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "a");
+    test_append_strike(dialect, test_append(paragraph, test_node(AMARK_NODE_EMPHASIS)), "b");
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "c");
+    test_expect_roundtrip(dialect, renderer, doc, "&#97;*~~b~~*&#99;\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* 固定した種から作る次の擬似乱数（線形合同法） */
+static uint32_t test_next_random(uint32_t *state)
+{
+    *state = (*state * 1103515245u) + 12345u;
+    return (*state >> 16) & 0x7FFFu;
+}
+
+/* text を dialect で解析し、renderer で出力して解析し直した木が、soft break を空白とした HTML で一致する */
+static bool test_html_roundtrips(amark_dialect_t *dialect, const amark_markdown_renderer_t *renderer, const char *text)
+{
+    amark_node_t *doc = test_parse(dialect, text);
+    char *md = test_md(renderer, doc);
+    amark_node_t *reparsed = test_parse(dialect, md);
+    char *before = test_html(dialect, doc);
+    char *after = test_html(dialect, reparsed);
+    bool same = strcmp(before, after) == 0;
+
+    if (!same)
+    {
+        NAOS_NOTE("input: [%s] markdown: [%s]", text, md);
+    }
+
+    amark_free(after);
+    amark_free(before);
+    amark_node_destroy(reparsed);
+    amark_free(md);
+    amark_node_destroy(doc);
+
+    return same;
+}
+
+/*
+ * 小さな文字の集合（"ab"、空白、'*'、'_'、'.'、'~'、'('、')'）から固定した種で作った長さ 60 以下の入力を、"~~" で
+ * 囲んだ形、強調で直接囲んだ取り消し線（"*(_~~…~~_)*"）の形、取り消し線の中で強調が取り消し線を囲む形
+ * （"~~_~~…~~_~~"、"~~*(~~…~~)*~~"）にして、取り消し線を足した方言で解析・出力・解析し直して同じ HTML になる
+ * （要件 9.4、9.5。強調と取り消し線の組み合わせ）
+ */
+NAOS_TEST(strikethrough_emphasis_fuzz_roundtrip)
+{
+    static const char alphabet[] = "ab *_.~()";
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    uint32_t state = 20261206u;
+    size_t failures = 0;
+    char text[64];
+    char wrapped[80];
+    size_t len;
+    size_t i;
+    size_t k;
+
+    for (i = 0; (i < 20000u) && (failures < 5u); i++)
+    {
+        len = 1u + (test_next_random(&state) % ((i % 4u == 0) ? 60u : 12u));
+        for (k = 0; k < len; k++)
+        {
+            text[k] = alphabet[test_next_random(&state) % (sizeof(alphabet) - 1u)];
+        }
+        text[len] = '\0';
+
+        /*
+         * 順に "~~" で囲む形、強調で直接囲んだ取り消し線（"*(_~~…~~_)*"）、取り消し線の中で強調が取り消し線を囲む形
+         * （"~~_~~…~~_~~" と "~~*(~~…~~)*~~"）にする。長い入力（i % 4 == 0）もすべての形を通るように i / 4 で選ぶ
+         */
+        switch ((i / 4u) % 4u)
+        {
+        case 0:
+            memcpy(wrapped, "~~", 2);
+            memcpy(wrapped + 2, text, len);
+            memcpy(wrapped + 2 + len, "~~", 3);
+            break;
+        case 1:
+            memcpy(wrapped, "*(_~~", 5);
+            memcpy(wrapped + 5, text, len);
+            memcpy(wrapped + 5 + len, "~~_)*", 6);
+            break;
+        case 2:
+            memcpy(wrapped, "~~_~~", 5);
+            memcpy(wrapped + 5, text, len);
+            memcpy(wrapped + 5 + len, "~~_~~", 6);
+            break;
+        default:
+            memcpy(wrapped, "~~*(~~", 6);
+            memcpy(wrapped + 6, text, len);
+            memcpy(wrapped + 6 + len, "~~)*~~", 7);
+            break;
+        }
+
+        if (!test_html_roundtrips(dialect, renderer, text))
+        {
+            failures++;
+        }
+        if (!test_html_roundtrips(dialect, renderer, wrapped))
+        {
+            failures++;
+        }
+    }
+
+    NAOS_CHECK_UINT_EQ(0u, failures);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* 未知の拡張種別が隣か内容の端なら "<del>" にする（出力の端が分からない） */
+NAOS_TEST(strikethrough_next_to_unknown_extension)
+{
+    static const amark_node_kind_desc_t unknown_desc = {{"test_unknown", sizeof("test_unknown") - 1},
+                                                        AMARK_NODE_CATEGORY_INLINE,
+                                                        AMARK_NODE_CONTENT_INLINES,
+                                                        false,
+                                                        NULL,
+                                                        NULL,
+                                                        NULL};
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *unknown = NULL;
+    amark_node_t *paragraph;
+    amark_node_t *doc = test_paragraph_doc(&paragraph);
+    amark_node_t *strike;
+    amark_node_t *node = NULL;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_add(registry, &unknown_desc, &unknown));
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(unknown, &node));
+    test_append_literal(test_append(paragraph, node), AMARK_NODE_TEXT, "a");
+    test_append_strike(dialect, paragraph, "b");
+    strike = test_append_strike(dialect, paragraph, "");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(unknown, &node));
+    test_append_literal(test_append(strike, node), AMARK_NODE_TEXT, "c");
+    test_expect_md(renderer, doc, "a<del>b</del><del>c</del>\n");
+
+    amark_node_destroy(doc);
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_registry_destroy(registry);
+    amark_dialect_destroy(dialect);
+}
+
+/* ---- タスクのマーカーの出力 ---- */
+
+/* マーカーを未チェックは "[ ] "、チェック済みは "[x] " として出力し、解析し直すと同じ木になる（要件 9.6） */
+NAOS_TEST(task_list_marker_markdown)
+{
+    static const struct
+    {
+        const char *input;
+        const char *expected;
+    } cases[] = {
+        /* tight */
+        {"- [ ] a\n- [x] b\n- c\n", "- [ ] a\n- [x] b\n- c\n"},
+        {"1. [X] a\n2. [ ] *b*\n", "1. [x] a\n2. [ ] *b*\n"},
+        /* loose */
+        {"- [ ] a\n\n- [x] b\n\n  c\n", "- [ ] a\n\n- [x] b\n\n  c\n"},
+        /* 入れ子と引用の中のリスト */
+        {"- [x] a\n  - [ ] b\n  - [x] c\n- [ ] d\n", "- [x] a\n  - [ ] b\n  - [x] c\n- [ ] d\n"},
+        {"> - [ ] a\n", "> - [ ] a\n"},
+        /* マーカーの後の内容が行頭の記法に見えても段落の中のテキスト */
+        {"- [ ] # a\n- [x] [ ] b\n", "- [ ] # a\n- [x] \\[ \\] b\n"},
+    };
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_TASK_LIST);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *doc;
+    amark_node_t *list;
+    amark_node_t *item;
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        doc = test_parse(dialect, cases[i].input);
+        NAOS_NOTE("input: %s", cases[i].input);
+        test_expect_roundtrip(dialect, renderer, doc, cases[i].expected);
+        amark_node_destroy(doc);
+    }
+
+    /* アクセサで状態を設定した手組みの項目（tight と loose） */
+    doc = test_node(AMARK_NODE_DOCUMENT);
+    list = test_append(doc, test_node(AMARK_NODE_LIST));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, true));
+    item = test_append(list, test_node(AMARK_NODE_ITEM));
+    test_append_literal(test_append(item, test_node(AMARK_NODE_PARAGRAPH)), AMARK_NODE_TEXT, "a");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_syntax_task_list_item_set_state(
+                            item, amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME)),
+                            AMARK_SYNTAX_TASK_CHECKED));
+    test_expect_roundtrip(dialect, renderer, doc, "- [x] a\n");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, false));
+    test_append_literal(test_append(item, test_node(AMARK_NODE_PARAGRAPH)), AMARK_NODE_TEXT, "b");
+    test_expect_roundtrip(dialect, renderer, doc, "- [x] a\n\n  b\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
+/* 段落の先頭のマーカー風のテキストは、解析し直してもタスクにならない（要件 9.7） */
+NAOS_TEST(task_marker_like_text_stays_text)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_ALL);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *doc = test_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *list = test_append(doc, test_node(AMARK_NODE_LIST));
+    amark_node_t *item = test_append(list, test_node(AMARK_NODE_ITEM));
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, true));
+    test_append_literal(test_append(item, test_node(AMARK_NODE_PARAGRAPH)), AMARK_NODE_TEXT, "[ ] foo");
+    item = test_append(list, test_node(AMARK_NODE_ITEM));
+    test_append_literal(test_append(item, test_node(AMARK_NODE_PARAGRAPH)), AMARK_NODE_TEXT, "[x] bar");
+    test_expect_roundtrip(dialect, renderer, doc, "- \\[ \\] foo\n- \\[x\\] bar\n");
+    NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TASK_NONE, amark_syntax_task_list_item_get_state(item));
+    amark_node_destroy(doc);
+
+    /* 解析した木でも同じ */
+    doc = test_parse(dialect, "- \\[ ] foo\n- [x]bar\n");
+    test_expect_roundtrip(dialect, renderer, doc, "- \\[ \\] foo\n- \\[x\\]bar\n");
+    amark_node_destroy(doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
 /* ---- 上書きと登録 ---- */
 
 /* 利用者のフック: ENTER で user_data の文字列、EXIT で "]" を書く */
@@ -997,6 +1699,62 @@ NAOS_TEST(user_can_override_hooks)
     amark_dialect_destroy(dialect);
 }
 
+/*
+ * parent の末尾に、チェック済みのマーカー、テキスト "~ "、内容 "b" の取り消し線を段落に持つ項目 1 つの tight なリストを
+ * 追加して返す
+ */
+static amark_node_t *test_append_inline_rules_list(const amark_dialect_t *dialect, amark_node_t *parent)
+{
+    amark_node_t *list = test_append(parent, test_node(AMARK_NODE_LIST));
+    amark_node_t *item = test_append(list, test_node(AMARK_NODE_ITEM));
+    amark_node_t *paragraph = test_append(item, test_node(AMARK_NODE_PARAGRAPH));
+    amark_node_t *marker = test_append(paragraph, test_kind_node(dialect, AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME));
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_list_tight(list, true));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_marker_set_checked(marker, true));
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "~ ");
+    test_append_strike(dialect, paragraph, "b");
+
+    return list;
+}
+
+/* test_append_inline_rules_list のリストの出力 */
+#define TEST_INLINE_RULES_LIST "- [x] \\~ ~~b~~\n"
+
+/* 登録の後に利用者が取り消し線とマーカーのフックを上書き・解除でき、登録し直すと規則の出力に戻る（要件 9.10） */
+NAOS_TEST(user_can_override_inline_hooks)
+{
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_ALL);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_node_t *doc = test_node(AMARK_NODE_DOCUMENT);
+    const amark_node_kind_t *strike_kind =
+        amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME));
+    const amark_node_kind_t *marker_kind =
+        amark_dialect_find_kind(dialect, SLICE(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME));
+    static char strike_text[] = "[s:";
+    static char marker_text[] = "[m:";
+
+    test_append_inline_rules_list(dialect, doc);
+    test_expect_md(renderer, doc, TEST_INLINE_RULES_LIST);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, strike_kind, test_user_hook, strike_text));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, marker_kind, test_user_hook, marker_text));
+    test_expect_md(renderer, doc, "- [m:\\~ [s:b]\n");
+
+    /* 解除すると、フックのない拡張種別として子だけを出す */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, strike_kind, NULL, NULL));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, marker_kind, NULL, NULL));
+    test_expect_md(renderer, doc, "- \\~ b\n");
+
+    /* 登録し直すと規則の出力に戻る */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(renderer, dialect));
+    test_expect_md(renderer, doc, TEST_INLINE_RULES_LIST);
+
+    amark_node_destroy(doc);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
 /* 方言に入っていない規則のフックとエスケープは登録しない（要件 1.6） */
 NAOS_TEST(register_only_rules_in_dialect)
 {
@@ -1006,10 +1764,28 @@ NAOS_TEST(register_only_rules_in_dialect)
     amark_node_t *table_doc = test_node(AMARK_NODE_DOCUMENT);
     amark_node_t *paragraph_doc = test_two_line_paragraph("a", "|-|");
 
+    amark_dialect_t *with_all = test_rule_dialect(TEST_RULE_ALL);
+    amark_markdown_renderer_t *table_only = test_md_renderer(with_table, 0);
+    amark_node_t *inline_doc = test_node(AMARK_NODE_DOCUMENT);
+    amark_node_t *list = test_append(inline_doc, test_node(AMARK_NODE_LIST));
+    amark_node_t *item = test_append(list, test_node(AMARK_NODE_ITEM));
+    amark_node_t *paragraph = test_append(item, test_node(AMARK_NODE_PARAGRAPH));
+
     test_append_small_table(with_table, table_doc);
     test_expect_md(renderer, table_doc, "a\n\nb\n\nc\n\nd\n");
     test_expect_md(renderer, paragraph_doc, "a\n|-|\n");
 
+    /* 取り消し線とタスクリスト項目がない方言では、そのフックと '~' のエスケープを登録しない */
+    test_append(paragraph, test_kind_node(with_all, AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME));
+    test_append_literal(paragraph, AMARK_NODE_TEXT, "x ~~a~~ ");
+    test_append_literal(test_append(paragraph, test_kind_node(with_all, AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)),
+                        AMARK_NODE_TEXT, "b");
+    test_expect_md(renderer, inline_doc, "- x ~~a~~ b\n");
+    test_expect_md(table_only, inline_doc, "- x ~~a~~ b\n");
+
+    amark_node_destroy(inline_doc);
+    amark_markdown_renderer_destroy(table_only);
+    amark_dialect_destroy(with_all);
     amark_node_destroy(paragraph_doc);
     amark_node_destroy(table_doc);
     amark_markdown_renderer_destroy(renderer);
@@ -1020,12 +1796,13 @@ NAOS_TEST(register_only_rules_in_dialect)
 /* 確保の失敗: NO_MEMORY を返し、漏れがなく、同じレンダラに登録し直せる */
 NAOS_TEST(register_reports_no_memory)
 {
-    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_TABLE);
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_ALL);
     amark_node_t *doc = test_node(AMARK_NODE_DOCUMENT);
     size_t successes;
     amark_error_t err = AMARK_ERROR_NO_MEMORY;
 
     test_append_small_table(dialect, doc);
+    test_append_inline_rules_list(dialect, doc);
     for (successes = 0; err != AMARK_OK; successes++)
     {
         amark_markdown_renderer_t *renderer = NULL;
@@ -1040,7 +1817,7 @@ NAOS_TEST(register_reports_no_memory)
             /* 同じレンダラに登録し直せる */
             NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(renderer, dialect));
         }
-        test_expect_md(renderer, doc, TEST_SMALL_TABLE);
+        test_expect_md(renderer, doc, TEST_SMALL_TABLE "\n" TEST_INLINE_RULES_LIST);
         amark_markdown_renderer_destroy(renderer);
         NAOS_REQUIRE_TRUE(successes < 100u);
     }
@@ -1112,6 +1889,57 @@ NAOS_TEST(spec_table_examples_roundtrip)
     amark_dialect_destroy(dialect);
 }
 
+/*
+ * GFM 仕様の strikethrough の 2 例と、タスクリスト項目の 2 例（disabled）が、取り消し線とタスクリスト項目を足した方言で
+ * 解析・出力・解析し直して同じ木になる
+ */
+NAOS_TEST(spec_inline_rule_examples_roundtrip)
+{
+    test_spec_examples_item_t *examples = NULL;
+    size_t count = 0;
+    size_t strikes = 0;
+    size_t tasks = 0;
+    amark_dialect_t *dialect = test_rule_dialect(TEST_RULE_STRIKETHROUGH | TEST_RULE_TASK_LIST);
+    amark_markdown_renderer_t *renderer = test_md_renderer(dialect, 0);
+    amark_markdown_renderer_t *narrow = test_md_renderer(dialect, 4);
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(0, test_spec_examples_load(AMARK_GFM_SPEC_PATH, &examples, &count));
+
+    for (i = 0; i < count; i++)
+    {
+        amark_node_t *doc = NULL;
+
+        if (strcmp(examples[i].info, "strikethrough") == 0)
+        {
+            strikes++;
+        }
+        else if (strcmp(examples[i].info, "disabled") == 0)
+        {
+            tasks++;
+        }
+        else
+        {
+            continue;
+        }
+
+        NAOS_NOTE("example %d", examples[i].number);
+        NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                            amark_parser_parse(dialect, examples[i].markdown, examples[i].markdown_len, NULL, &doc));
+        test_expect_roundtrip(dialect, renderer, doc, NULL);
+        test_expect_roundtrip_with(dialect, narrow, doc, NULL, false);
+        amark_node_destroy(doc);
+    }
+
+    NAOS_CHECK_UINT_EQ(2u, strikes);
+    NAOS_CHECK_UINT_EQ(2u, tasks);
+
+    test_spec_examples_free(examples, count);
+    amark_markdown_renderer_destroy(narrow);
+    amark_markdown_renderer_destroy(renderer);
+    amark_dialect_destroy(dialect);
+}
+
 /* clang-format off */
 NAOS_SUITE(syntax_gfm_markdown,
     NAOS_SET_SETUP(install_allocator),
@@ -1127,11 +1955,23 @@ NAOS_SUITE(syntax_gfm_markdown,
     NAOS_ADD_TEST(delimiter_like_paragraph_lines),
     NAOS_ADD_TEST(delimiter_like_lines_parsed_and_wrapped),
     NAOS_ADD_TEST(delimiter_escape_scan_is_bounded),
+    NAOS_ADD_TEST(strikethrough_markdown),
+    NAOS_ADD_TEST(strikethrough_nesting_roundtrip),
+    NAOS_ADD_TEST(strikethrough_text_tildes),
+    NAOS_ADD_TEST(strikethrough_del_conditions),
+    NAOS_ADD_TEST(strikethrough_del_ancestor_depth_cap),
+    NAOS_ADD_TEST(strikethrough_mixed_emphasis_roundtrip),
+    NAOS_ADD_TEST(strikethrough_emphasis_fuzz_roundtrip),
+    NAOS_ADD_TEST(strikethrough_next_to_unknown_extension),
+    NAOS_ADD_TEST(task_list_marker_markdown),
+    NAOS_ADD_TEST(task_marker_like_text_stays_text),
     NAOS_ADD_TEST(user_can_override_hooks),
+    NAOS_ADD_TEST(user_can_override_inline_hooks),
     NAOS_ADD_TEST(register_only_rules_in_dialect),
     NAOS_ADD_TEST(register_reports_no_memory),
     NAOS_ADD_TEST(hooks_have_no_render_state),
-    NAOS_ADD_TEST(spec_table_examples_roundtrip)
+    NAOS_ADD_TEST(spec_table_examples_roundtrip),
+    NAOS_ADD_TEST(spec_inline_rule_examples_roundtrip)
 )
 
 NAOS_MAIN(

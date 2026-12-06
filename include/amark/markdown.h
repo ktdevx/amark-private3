@@ -43,7 +43,7 @@
  * - フックに渡す amark_markdown_context_t * はそのフックの呼び出し中だけ有効であり、保持して呼び出しの外で
  *   使ってはならない
  * - 描画中に、同じレンダラへ amark_markdown_renderer_set_hook / amark_markdown_renderer_add_text_escaper /
- *   amark_markdown_renderer_destroy を行ってはならない
+ *   amark_markdown_renderer_set_emphasis_scope / amark_markdown_renderer_destroy を行ってはならない
  * - テキストのエスケープの判定関数（amark_markdown_text_escape_fn_t）とその利用者データは、登録したレンダラより
  *   長く生きなければならない。判定関数は状態を持たず（同じ引数には同じ結果を返し）、木とレンダラを変更しては
  *   ならない
@@ -52,8 +52,12 @@
  *   レンダラを破棄するかその種別のフックを解除すること
  *
  * 再パースの保証の範囲: フックが書いた内容と、フックを持つ種別のノードに隣接する強調の区切りは、再パース
- * すると元と同じ文書になること（再パースの正しさ）の保証の対象外である。フックの作者は、自身の出力が周囲の
- * 内容と合わせて意図どおりに解釈されることに責任を持つ。フックが始めたバイトのエスケープの範囲の出力
+ * すると元と同じ文書になること（再パースの正しさ）の保証の対象外である。フックを持つ種別のノードの内容の中の
+ * 強調は、既定では優先記号だけで計画し検証しない（保証の対象外）。amark_markdown_renderer_set_emphasis_scope で
+ * 強調のスコープにした種別では、内容の中の強調を link の内容と同じく独立したスコープとして計画・検証する（保証の
+ * 対象。内容の前後のフックの出力は句読点とみなし、外側の強調の計画ではノード全体を句読点の 1 文字とみなすので、
+ * フックは出力全体の最初と最後、および内容の直前と直後に ASCII の句読点を書くこと）。フックの作者は、自身の出力が
+ * 周囲の内容と合わせて意図どおりに解釈されることに責任を持つ。フックが始めたバイトのエスケープの範囲の出力
  * （amark_markdown_context_push_byte_escape）も同じで、挿入した '\' を取り除く解釈（GFM の表のセルなど）は
  * フックの作者の責任である。
  *
@@ -177,6 +181,25 @@ AMARK_API amark_error_t amark_markdown_renderer_set_hook(amark_markdown_renderer
 AMARK_API amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t *renderer, const char *chars,
                                                                  amark_markdown_text_escape_fn_t decide,
                                                                  void *user_data);
+
+/*
+ * kind の種別のノードの内容を、強調の独立したスコープにするか（enabled）を設定する。以後の描画で、その種別のノードに
+ * フックがあれば、内容の中の emphasis / strong を link の内容と同じく独立したスコープとして計画し、区切りの並びを
+ * 模擬して木と一致しない強調を生 HTML にする（再パースの正しさの保証の対象）。内容は（link と違い）外側と同じ区切りの
+ * スタックで解析されるものとして、外側で開いている強調の区切りと対にならないように計画する。スコープの内容の前後（フックが
+ * ENTER の後と EXIT の前に書く出力）は句読点とみなし、スコープの外の強調の計画ではノード全体を不透明な句読点の
+ * 1 文字とみなす（中へは入らない）。そのためフックは、出力全体の最初と最後のバイト（ENTER の出力の先頭と EXIT の
+ * 出力の末尾）と、内容の直前と直後のバイトに ASCII の句読点を書くこと（"~~"、"<del>" と "</del>" はどれも満たす）。
+ * 画像の説明の中では説明の扱い（生 HTML の代わりに内容だけを書く）を、link
+ * の中ではリンクの中の扱い（入れ子のリンクをオートリンクの形で書く）を引き継ぐ。フックのない種別のノードには効果が
+ * なく（自身を出さず子を外側のスコープで出力する）、スコープにしない種別のフックの内容の強調は優先記号だけで計画
+ * する（検証しない）。enabled が偽なら設定を解除する。設定していない種別の解除と、設定済みの種別の再設定は何も
+ * しない。renderer または kind が NULL、または kind が子を取りうるインラインの拡張種別でなければ
+ * AMARK_ERROR_INVALID_ARGUMENT、確保に失敗すれば AMARK_ERROR_NO_MEMORY、設定の配列の大きさがあふれれば
+ * AMARK_ERROR_OVERFLOW を返し、設定を変更しない。フックと同じく、kind の出所はレンダラより長く生きること
+ */
+AMARK_API amark_error_t amark_markdown_renderer_set_emphasis_scope(amark_markdown_renderer_t *renderer,
+                                                                   const amark_node_kind_t *kind, bool enabled);
 
 /*
  * root を起点とする部分木の Markdown を、レンダラの設定とフックで out の後ろに追記する。木とレンダラを

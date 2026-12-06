@@ -135,6 +135,8 @@ amark_error_t amark_markdown_renderer_create(const amark_markdown_options_t *opt
     created->escaper_count = 0;
     created->escaper_chars[0] = 0;
     created->escaper_chars[1] = 0;
+    created->emphasis_scopes = NULL;
+    created->emphasis_scope_count = 0;
     *renderer = created;
 
     return AMARK_OK;
@@ -149,6 +151,7 @@ void amark_markdown_renderer_destroy(amark_markdown_renderer_t *renderer)
 
     amark_node_walk_table_deinit(&renderer->hooks);
     amark_free(renderer->escapers);
+    amark_free(renderer->emphasis_scopes);
     amark_free(renderer);
 }
 
@@ -224,6 +227,65 @@ amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t
     return AMARK_OK;
 }
 
+/*
+ * 強調のスコープにする種別の設定（R-M4）: 種別を検証し、設定なら配列の末尾に足し（設定済みなら何もしない）、解除なら
+ * 最後の要素で埋める（確保しない）。検証と確保が済むまでレンダラを変えない。確保の失敗では realloc が元の配列を残す
+ */
+amark_error_t amark_markdown_renderer_set_emphasis_scope(amark_markdown_renderer_t *renderer,
+                                                         const amark_node_kind_t *kind, bool enabled)
+{
+    const amark_node_kind_t **scopes;
+    size_t i;
+
+    if ((renderer == NULL) || (kind == NULL) || (amark_node_kind_get_type(kind) != AMARK_NODE_EXTENSION) ||
+        (amark_node_kind_get_category(kind) != AMARK_NODE_CATEGORY_INLINE) || amark_node_kind_is_leaf(kind))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    for (i = 0; i < renderer->emphasis_scope_count; ++i)
+    {
+        if (renderer->emphasis_scopes[i] == kind)
+        {
+            break;
+        }
+    }
+
+    if (!enabled)
+    {
+        if (i < renderer->emphasis_scope_count)
+        {
+            renderer->emphasis_scopes[i] = renderer->emphasis_scopes[renderer->emphasis_scope_count - 1];
+            --renderer->emphasis_scope_count;
+        }
+
+        return AMARK_OK;
+    }
+
+    if (i < renderer->emphasis_scope_count)
+    {
+        return AMARK_OK;
+    }
+
+    if (renderer->emphasis_scope_count >= (SIZE_MAX / sizeof(*scopes)))
+    {
+        return AMARK_ERROR_OVERFLOW;
+    }
+
+    scopes = (const amark_node_kind_t **)amark_realloc((void *)renderer->emphasis_scopes,
+                                                       (renderer->emphasis_scope_count + 1) * sizeof(*scopes));
+    if (scopes == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    scopes[renderer->emphasis_scope_count] = kind;
+    renderer->emphasis_scopes = scopes;
+    ++renderer->emphasis_scope_count;
+
+    return AMARK_OK;
+}
+
 amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx)
 {
     const amark_node_kind_t *kind = amark_node_get_kind(ctx->walk->node);
@@ -249,14 +311,18 @@ amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx)
 }
 
 /*
- * フレームを積む。node が NULL なら起点の外側の番兵（強調のスコープ）。block / link / image のフレームは
- * 自身を強調のスコープとし、それ以外は親のスコープを引き継ぐ。伸長は 2 倍で、容量計算のあふれは
+ * フレームを積む。node が NULL なら起点の外側の番兵（強調のスコープ）。block / link / image のフレームと、フックを
+ * 持つ強調のスコープの種別（R-M4）のフレームは自身を強調のスコープとし、それ以外は親のスコープを引き継ぐ。強調の
+ * スコープの種別のフレームは、外側のスコープから画像の説明の中か（in_image）とリンクの中か（in_link）を引き継ぐ。
+ * 開いている区切りの強調の記号の集合（open_symbols）は、block / link / image と番兵では空、それ以外は親から引き継ぐ
+ * （強調は自分の計画の要素を引いた後に自分の記号を加える）。伸長は 2 倍で、容量計算のあふれは
  * AMARK_ERROR_OVERFLOW、確保失敗は AMARK_ERROR_NO_MEMORY（フレームは変わらない）
  */
 static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     amark_md_frame_t *frames;
     amark_md_frame_t *frame;
+    const amark_md_frame_t *outer;
     size_t new_cap;
     amark_node_type_t type;
 
@@ -305,10 +371,20 @@ static amark_error_t push_frame(amark_markdown_context_t *ctx, const amark_node_
     if (node != NULL)
     {
         type = amark_node_get_type(node);
-        if ((amark_node_kind_get_category(amark_node_get_kind(node)) != AMARK_NODE_CATEGORY_BLOCK) &&
-            (type != AMARK_NODE_LINK) && (type != AMARK_NODE_IMAGE))
+        if (amark_md_emphasis_scope(ctx, node))
+        {
+            frame->open_symbols = ctx->frames[ctx->frame_count - 1].open_symbols;
+            /* 外側のスコープ（番兵を含む）の説明の中・リンクの中を引き継ぐ（link のフレームは自身が link） */
+            outer = &ctx->frames[ctx->frames[ctx->frame_count - 1].scope];
+            frame->in_image = outer->in_image;
+            frame->in_link =
+                ((outer->node != NULL) && (amark_node_get_type(outer->node) == AMARK_NODE_LINK)) || outer->in_link;
+        }
+        else if ((amark_node_kind_get_category(amark_node_get_kind(node)) != AMARK_NODE_CATEGORY_BLOCK) &&
+                 (type != AMARK_NODE_LINK) && (type != AMARK_NODE_IMAGE))
         {
             frame->scope = ctx->frames[ctx->frame_count - 1].scope;
+            frame->open_symbols = ctx->frames[ctx->frame_count - 1].open_symbols;
         }
         else if ((type == AMARK_NODE_LINK) || (type == AMARK_NODE_IMAGE))
         {
@@ -421,8 +497,9 @@ static amark_error_t markdown_renderer_visit(void *c, amark_node_walk_t *walk, c
     }
 
     /*
-     * 強調のスコープ（block / link / image）の ENTER の後で、スコープ内の強調を前もって計画する（6.7）。ENTER の
-     * 出力が設定する状態（ATX 見出しの中など）を計画が使うため後で行う。子を省略したスコープは計画しない
+     * 強調のスコープ（block / link / image / 強調のスコープの種別）の ENTER の後で、スコープ内の強調を前もって計画
+     * する（6.7）。ENTER の出力が設定する状態（ATX 見出しの中など）を計画が使うため後で行う。子を省略したスコープは
+     * 計画しない
      */
     if (!leaf && (walk->event == AMARK_NODE_ITER_ENTER) && !walk->skip_children &&
         (ctx->frames[ctx->frame_count - 1].scope == (ctx->frame_count - 1)))
@@ -548,6 +625,8 @@ amark_error_t amark_markdown_render(const amark_node_t *root, const amark_markdo
     temporary.escaper_count = 0;
     temporary.escaper_chars[0] = 0;
     temporary.escaper_chars[1] = 0;
+    temporary.emphasis_scopes = NULL;
+    temporary.emphasis_scope_count = 0;
 
     return markdown_renderer_run(&temporary, root, out);
 }

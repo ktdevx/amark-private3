@@ -12,7 +12,8 @@
  * 登録するもの（方言に入っていない拡張の行は登録しない）:
  *   拡張名              登録するもの
  *   table               table、table_row、table_cell のフック、区切り行に見える行のエスケープ
- *   strikethrough       strikethrough のフック、"~" のエスケープ
+ *   strikethrough       strikethrough のフックと強調のスコープの種別の設定（内容の中の強調を計画・検証させる。
+ *                       amark_markdown_renderer_set_emphasis_scope）、"~" のエスケープ
  *   task_list_item      task_list_marker のフック
  *   extended_autolink   URL の接頭辞（"www." の "."、"http://" などの ":"）のエスケープ
  *   tagfilter           なし

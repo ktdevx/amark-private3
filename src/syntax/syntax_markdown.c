@@ -26,9 +26,39 @@
  * 行頭の '-' は組み込みの規則が常にエスケープし、折り返しは '-' の前で行わないので、区切り行は '|' か ':' でしか
  * 始まらない。行頭の文字がエスケープされた行は、最初のセルが '\' を含むので区切り行にならない。
  *
- * フックと判定関数は静的な関数で user_data を使わず、描画ごとの状態を持たない。ヘッダ行かどうか、セルの揃えは木から
- * 読む。本モジュールは可変のグローバル状態を持たない。
+ * 取り消し線の出力（要件 9.4、9.5）:
+ *   strikethrough  ENTER: "~~"  EXIT: "~~"。"~~" で囲むと解析し直しても取り消し線にならない木では、代わりに
+ *                  ENTER で "<del>"、EXIT で "</del>"（生 HTML）を書く。条件は次のいずれか:
+ *                  - 内容が何も出力しない（子がない、または子がすべて空の text・code・html_inline）
+ *                  - 前後の兄弟・親・内容の最初と最後の子が取り消し線
+ *                  - 開きの "~~" が left-flanking にならない、または閉じの "~~" が right-flanking にならない
+ *                  flanking は解析と同じ判定（amark_syntax_flanking）を、外側の隣の文字、"~~"、内容の端の文字を
+ *                  並べた短い列に対して行う（内容の端の空白は flanking を満たさないのでここに含まれる）。何も出力
+ *                  しない兄弟と子は飛ばし、文字は次のとおり決める:
+ *                  - text と html_inline: 内容の端の文字（そのまま書かれる。'\' が付いても句読点のまま）。内容の
+ *                    端の 1 文字の text の内側の隣が強調なら、強調の計画がその文字を数値文字参照（句読点）で書き
+ *                    うるので、句読点の場合でも flanking であることを求める
+ *                  - soft break と line break: 空白
+ *                  - task_list_marker: 先頭は '['、末尾は空白（"[ ] " / "[x] "）
+ *                  - その他の標準のインライン（強調、リンク、画像、コードスパン）: 句読点（記号で始まり終わる）
+ *                  - 隣がない: 空白（段落の端、または親の記法の記号。外側では空白と句読点は同じに効く）
+ *                  - 取り消し線と未知の拡張種別（フックの有無によらず出力の端が分からない）、UTF-8 として不正な
+ *                    端: "<del>" にする
+ *                  取り消し線の種別は強調のスコープにする（amark_markdown_renderer_set_emphasis_scope、R-M4）。内容の中の
+ *                  強調は link の内容と同じく独立して計画・検証され、内容の前後（"~~"、"<del>"、"</del>"）は句読点と
+ *                  みなされる。外側から見た取り消し線は不透明な出力のまま
+ *   task_list_marker  ENTER（葉）: 未チェックは "[ ] "、チェック済みは "[x] "（要件 9.6）
+ *
+ * テキストのエスケープ（要件 9.5）: 方言に取り消し線があるとき、テキストの中の '~' に常に '\' を前置する（組み込みの
+ * 規則が既にエスケープするものは除く）。段落の先頭のマーカー風の文字列（"[ ] foo"）は、組み込みの規則が '[' と ']' を
+ * エスケープするので追加の処理は要らない（要件 9.7）。
+ *
+ * フックと判定関数は静的な関数で user_data を使わず、描画ごとの状態を持たない。ヘッダ行かどうか、セルの揃え、取り消し線
+ * の隣、マーカーのチェック状態は木から読む。本モジュールは可変のグローバル状態を持たない。取り消し線の flanking の判定
+ * だけは、解析と同じ判定を使うために非公開の共有部品（syntax/syntax_internal.h）を使い、他は公開 API だけを使う。
  */
+#include "syntax/syntax_internal.h"
+
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/markdown.h>
@@ -39,9 +69,11 @@
 #include <amark/syntax.h>
 #include <amark/syntax_markdown.h>
 #include <amark/syntax_node.h>
+#include <amark/utf8.h>
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 /* 文字列リテラルの slice */
@@ -49,6 +81,12 @@
 
 /* 文字列リテラル s を出力する */
 #define MD_WRITE(ctx, s) amark_markdown_context_write((ctx), MD_SLICE(s))
+
+/* 文字列リテラルとその長さ（NUL を除く）の組 */
+#define MD_NAME(s) (s), (sizeof(s) - 1)
+
+/* 配列の要素数 */
+#define MD_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
 /* ---- 表 ---- */
 
@@ -345,14 +383,290 @@ static bool md_table_escape(amark_slice_t text, size_t offset, bool at_line_star
     return md_table_line_may_be_delimiter(text, offset);
 }
 
+/* ---- 取り消し線 ---- */
+
+/* 取り消し線の "~~" の長さ */
+#define MD_STRIKE_RUN_LEN 2u
+
+/* 端の文字の最大バイト数（UTF-8 の 1 文字） */
+#define MD_EDGE_MAX 4u
+
+/* node が種別名 name（長さ len）の拡張種別か */
+static bool md_is_extension_kind(const amark_node_t *node, const char *name, size_t len)
+{
+    amark_slice_t kind_name = amark_node_kind_get_name(amark_node_get_kind(node));
+
+    return (amark_node_get_type(node) == AMARK_NODE_EXTENSION) && (kind_name.len == len) &&
+           (memcmp(kind_name.data, name, len) == 0);
+}
+
+static bool md_is_strikethrough(const amark_node_t *node)
+{
+    return md_is_extension_kind(node, MD_NAME(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME));
+}
+
+/* 組み込みの出力が何も書かないインライン（内容が空の text、code、html_inline）か */
+static bool md_outputs_nothing(const amark_node_t *node)
+{
+    switch (amark_node_get_type(node))
+    {
+    case AMARK_NODE_TEXT:
+    case AMARK_NODE_CODE:
+    case AMARK_NODE_HTML_INLINE:
+        return amark_node_get_literal(node).len == 0;
+    default:
+        return false;
+    }
+}
+
+/* node から（forward なら次へ、そうでなければ前へ）兄弟をたどり、何かを出力する最初のノード（node を含む）を返す */
+static const amark_node_t *md_skip_nothing(const amark_node_t *node, bool forward)
+{
+    while ((node != NULL) && md_outputs_nothing(node))
+    {
+        node = forward ? amark_node_get_next(node) : amark_node_get_previous(node);
+    }
+
+    return node;
+}
+
+/*
+ * node の出力の端（last なら末尾、そうでなければ先頭）の文字を、flanking の判定に使う UTF-8 のバイト列として buf に
+ * 書き、*len にそのバイト数を書く。node が NULL なら何も書かない（*len は 0。判定では空白と同じ）。端が分からない
+ * （取り消し線、未知の拡張種別、UTF-8 として不正な内容）なら偽を返す
+ */
+static bool md_edge_char(const amark_node_t *node, bool last, char buf[MD_EDGE_MAX], size_t *len)
+{
+    amark_slice_t literal;
+    uint32_t cp;
+    size_t consumed;
+    amark_error_t err;
+
+    *len = 0;
+    if (node == NULL)
+    {
+        return true;
+    }
+
+    switch (amark_node_get_type(node))
+    {
+    case AMARK_NODE_TEXT:
+    case AMARK_NODE_HTML_INLINE:
+        literal = amark_node_get_literal(node);
+        err = last ? amark_utf8_decode_previous(literal, literal.len, &cp, &consumed)
+                   : amark_utf8_decode(literal, &cp, &consumed);
+        if ((err != AMARK_OK) || (consumed == 0) || (consumed > MD_EDGE_MAX))
+        {
+            return false;
+        }
+        memcpy(buf, last ? (literal.data + literal.len - consumed) : literal.data, consumed);
+        *len = consumed;
+        return true;
+
+    case AMARK_NODE_SOFT_BREAK:
+    case AMARK_NODE_LINE_BREAK:
+        buf[0] = ' ';
+        *len = 1;
+        return true;
+
+    case AMARK_NODE_EXTENSION:
+        /* マーカーは "[ ] " / "[x] " と書く。他の拡張種別（取り消し線を含む）は端が分からない */
+        if (!md_is_extension_kind(node, MD_NAME(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME)))
+        {
+            return false;
+        }
+        buf[0] = last ? ' ' : '[';
+        *len = 1;
+        return true;
+
+    default:
+        /* 強調、リンク、画像、コードスパンなどは記号で始まり終わる */
+        buf[0] = '!';
+        *len = 1;
+        return true;
+    }
+}
+
+/* before（長さ before_len）、"~~"、after（長さ after_len）を並べた列で、"~~" が opener なら
+ * left-flanking、そうでなければ right-flanking か */
+static bool md_strike_seq_flanks(const char *before, size_t before_len, const char *after, size_t after_len,
+                                 bool opener)
+{
+    char seq[MD_EDGE_MAX + MD_STRIKE_RUN_LEN + MD_EDGE_MAX];
+    bool left = false;
+    bool right = false;
+
+    memcpy(seq, before, before_len);
+    memcpy(seq + before_len, "~~", MD_STRIKE_RUN_LEN);
+    memcpy(seq + before_len + MD_STRIKE_RUN_LEN, after, after_len);
+    amark_syntax_flanking(amark_slice_make(seq, before_len + MD_STRIKE_RUN_LEN + after_len), before_len,
+                          MD_STRIKE_RUN_LEN, &left, &right, NULL, NULL);
+
+    return opener ? left : right;
+}
+
+/*
+ * 内容の端の inner（内容の最初の子なら first）が、組み込みの強調の計画で数値文字参照（句読点）に書き換えられうるか。
+ * 計画は、強調の区切りの隣の文字が区切りを開閉できないとき、その文字を参照で書く。内容の端の文字が区切りの隣になるのは、
+ * 1 文字だけの text の内側（first なら次、そうでなければ前）の隣が emphasis / strong のときだけである
+ */
+static bool md_edge_may_become_entity(const amark_node_t *inner, bool first)
+{
+    amark_slice_t literal;
+    const amark_node_t *beside;
+    uint32_t cp;
+    size_t consumed;
+    amark_node_type_t type;
+
+    if (amark_node_get_type(inner) != AMARK_NODE_TEXT)
+    {
+        return false;
+    }
+
+    literal = amark_node_get_literal(inner);
+    if ((amark_utf8_decode(literal, &cp, &consumed) != AMARK_OK) || (consumed != literal.len))
+    {
+        return false;
+    }
+
+    beside = md_skip_nothing(first ? amark_node_get_next(inner) : amark_node_get_previous(inner), first);
+    type = (beside != NULL) ? amark_node_get_type(beside) : AMARK_NODE_NONE;
+    return (type == AMARK_NODE_EMPHASIS) || (type == AMARK_NODE_STRONG);
+}
+
+/*
+ * outer、"~~"、inner の端の文字を並べた列で、"~~" が opener なら left-flanking、そうでなければ right-flanking か。
+ * opener なら outer は前の兄弟（末尾の文字）、inner は内容の最初の子（先頭の文字）。閉じなら inner は内容の最後の子
+ * （末尾の文字）、outer は次の兄弟（先頭の文字）。端が分からなければ偽。内容の端の文字が強調の計画で数値文字参照に
+ * 書き換えられうるなら、書き換えた場合（句読点）でも flanking であることを求める（外側の文字の書き換えは句読点に
+ * なるだけで、left / right-flanking を偽にしない）
+ */
+static bool md_strike_run_flanks(const amark_node_t *outer, const amark_node_t *inner, bool opener)
+{
+    char before[MD_EDGE_MAX];
+    char after[MD_EDGE_MAX];
+    size_t before_len;
+    size_t after_len;
+
+    if (!md_edge_char(opener ? outer : inner, true, before, &before_len) ||
+        !md_edge_char(opener ? inner : outer, false, after, &after_len) ||
+        !md_strike_seq_flanks(before, before_len, after, after_len, opener))
+    {
+        return false;
+    }
+
+    if (!md_edge_may_become_entity(inner, opener))
+    {
+        return true;
+    }
+
+    /* 書き換えた参照（"&#N;"）の端の文字は句読点（開きの内側は '&'、閉じの内側は ';'） */
+    return opener ? md_strike_seq_flanks(before, before_len, "&", 1, true)
+                  : md_strike_seq_flanks(";", 1, after, after_len, false);
+}
+
+/*
+ * 取り消し線の祖先をたどる深さの上限。上限まで境界に届かなければ "<del>" にする（保守的な選択）。上限がないと、
+ * 多数の取り消し線を含む深く入れ子になった強調で、取り消し線ごとのたどりの合計が 2 乗になる
+ */
+#define MD_STRIKE_ANCESTOR_DEPTH_MAX 32u
+
+/*
+ * node（取り消し線）のインラインの祖先に、リンク・画像の内容の境界（またはブロック）までに取り消し線があるか。
+ * 祖先の取り消し線の開きは解析で区切りのスタックに残るので、right-flanking でもある内側の開きがそれを閉じてしまう。
+ * リンク・画像の内容は区切りのスタックが別なので境界で止める。強調・その他の拡張種別は通り抜ける。
+ * MD_STRIKE_ANCESTOR_DEPTH_MAX 段たどっても境界に届かなければ真（"<del>" にする）
+ */
+static bool md_strike_has_open_ancestor(const amark_node_t *node)
+{
+    const amark_node_t *ancestor = amark_node_get_parent(node);
+    unsigned int depth;
+
+    for (depth = 0; depth < MD_STRIKE_ANCESTOR_DEPTH_MAX; depth++)
+    {
+        amark_node_type_t type = amark_node_get_type(ancestor);
+
+        if ((ancestor == NULL) || (type == AMARK_NODE_LINK) || (type == AMARK_NODE_IMAGE) ||
+            (amark_node_kind_get_category(amark_node_get_kind(ancestor)) != AMARK_NODE_CATEGORY_INLINE))
+        {
+            return false;
+        }
+        if (md_is_strikethrough(ancestor))
+        {
+            return true;
+        }
+        ancestor = amark_node_get_parent(ancestor);
+    }
+
+    return true;
+}
+
+/* node（取り消し線）を "~~" で囲んで書くと、解析し直しても同じ取り消し線になるか */
+static bool md_strike_as_tildes(const amark_node_t *node)
+{
+    const amark_node_t *prev = md_skip_nothing(amark_node_get_previous(node), false);
+    const amark_node_t *next = md_skip_nothing(amark_node_get_next(node), true);
+    const amark_node_t *first = md_skip_nothing(amark_node_get_first_child(node), true);
+    const amark_node_t *last = md_skip_nothing(amark_node_get_last_child(node), false);
+
+    /* 内容が何も出力しない */
+    if (first == NULL)
+    {
+        return false;
+    }
+
+    /*
+     * 隣が取り消し線か、リンク・画像の内容の境界までのインラインの祖先に取り消し線がある（内容の端の取り消し線は
+     * md_edge_char が偽を返す）
+     */
+    if (((prev != NULL) && md_is_strikethrough(prev)) || ((next != NULL) && md_is_strikethrough(next)) ||
+        md_strike_has_open_ancestor(node))
+    {
+        return false;
+    }
+
+    return md_strike_run_flanks(prev, first, true) && md_strike_run_flanks(next, last, false);
+}
+
+static amark_error_t md_strikethrough(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                      amark_node_iter_event_t event, void *user_data)
+{
+    bool tildes = md_strike_as_tildes(node);
+
+    (void)user_data;
+
+    if (event == AMARK_NODE_ITER_ENTER)
+    {
+        return tildes ? MD_WRITE(ctx, "~~") : MD_WRITE(ctx, "<del>");
+    }
+
+    return tildes ? MD_WRITE(ctx, "~~") : MD_WRITE(ctx, "</del>");
+}
+
+/* ---- タスクのマーカー ---- */
+
+static amark_error_t md_task_list_marker(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                         amark_node_iter_event_t event, void *user_data)
+{
+    (void)event;
+    (void)user_data;
+
+    /* 葉の種別なので ENTER でだけ呼ばれる */
+    return amark_syntax_task_list_marker_is_checked(node) ? MD_WRITE(ctx, "[x] ") : MD_WRITE(ctx, "[ ] ");
+}
+
 /* ---- 登録 ---- */
 
-/* 種別とフックの組（方言の種別名 kind_name の拡張の種別） */
+/*
+ * 種別とフックの組（方言の種別名 kind_name の拡張の種別）。emphasis_scope なら、その種別の内容を強調の独立した
+ * スコープにする（amark_markdown_renderer_set_emphasis_scope。内容の中の強調を計画・検証する）
+ */
 typedef struct md_kind_hook
 {
     const char *kind_name;
     size_t kind_name_len;
     amark_markdown_render_fn_t render;
+    bool emphasis_scope;
 } md_kind_hook_t;
 
 /* テキストのエスケープ（対象の文字の並びと判定関数） */
@@ -373,23 +687,36 @@ typedef struct md_rule_outputs
     size_t escaper_count;
 } md_rule_outputs_t;
 
-#define MD_NAME(s) (s), (sizeof(s) - 1)
-
-#define MD_COUNT(a) (sizeof(a) / sizeof((a)[0]))
-
 static const md_kind_hook_t md_table_hooks[] = {
-    {MD_NAME(AMARK_SYNTAX_TABLE_KIND_NAME), md_table},
-    {MD_NAME(AMARK_SYNTAX_TABLE_ROW_KIND_NAME), md_table_row},
-    {MD_NAME(AMARK_SYNTAX_TABLE_CELL_KIND_NAME), md_table_cell},
+    {MD_NAME(AMARK_SYNTAX_TABLE_KIND_NAME), md_table, false},
+    {MD_NAME(AMARK_SYNTAX_TABLE_ROW_KIND_NAME), md_table_row, false},
+    {MD_NAME(AMARK_SYNTAX_TABLE_CELL_KIND_NAME), md_table_cell, false},
 };
 
 static const md_text_escaper_t md_table_escapers[] = {
     {"|:", md_table_escape},
 };
 
+/* 取り消し線の内容は強調のスコープにする（"~~" と "<del>" / "</del>" は内容の前後で句読点） */
+static const md_kind_hook_t md_strikethrough_hooks[] = {
+    {MD_NAME(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME), md_strikethrough, true},
+};
+
+/* テキストの '~' は常にエスケープする（判定関数なし） */
+static const md_text_escaper_t md_strikethrough_escapers[] = {
+    {"~", NULL},
+};
+
+static const md_kind_hook_t md_task_list_item_hooks[] = {
+    {MD_NAME(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME), md_task_list_marker, false},
+};
+
 static const md_rule_outputs_t md_rules[] = {
     {MD_NAME(AMARK_SYNTAX_TABLE_NAME), md_table_hooks, MD_COUNT(md_table_hooks), md_table_escapers,
      MD_COUNT(md_table_escapers)},
+    {MD_NAME(AMARK_SYNTAX_STRIKETHROUGH_NAME), md_strikethrough_hooks, MD_COUNT(md_strikethrough_hooks),
+     md_strikethrough_escapers, MD_COUNT(md_strikethrough_escapers)},
+    {MD_NAME(AMARK_SYNTAX_TASK_LIST_ITEM_NAME), md_task_list_item_hooks, MD_COUNT(md_task_list_item_hooks), NULL, 0},
 };
 
 amark_error_t amark_syntax_markdown_register(amark_markdown_renderer_t *renderer, const amark_dialect_t *dialect)
@@ -428,6 +755,10 @@ amark_error_t amark_syntax_markdown_register(amark_markdown_renderer_t *renderer
 
             /* 失敗したときは、それまでに登録したものを残して返す（amark/syntax_markdown.h の規約） */
             err = amark_markdown_renderer_set_hook(renderer, kind, hook->render, NULL);
+            if ((err == AMARK_OK) && hook->emphasis_scope)
+            {
+                err = amark_markdown_renderer_set_emphasis_scope(renderer, kind, true);
+            }
             if (err != AMARK_OK)
             {
                 return err;

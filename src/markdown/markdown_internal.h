@@ -39,7 +39,7 @@ typedef struct amark_md_text_escaper
     void *user_data;
 } amark_md_text_escaper_t;
 
-/* レンダラ: 設定の複製、フック表、テキストのエスケープの登録（登録順） */
+/* レンダラ: 設定の複製、フック表、テキストのエスケープの登録（登録順）、強調のスコープにする種別（R-M4） */
 struct amark_markdown_renderer
 {
     amark_markdown_options_t opts;
@@ -47,6 +47,8 @@ struct amark_markdown_renderer
     amark_md_text_escaper_t *escapers; /* 登録がなければ NULL と 0 */
     size_t escaper_count;
     uint64_t escaper_chars[2]; /* すべての登録の対象の文字の和集合 */
+    const amark_node_kind_t **emphasis_scopes; /* 強調のスコープにする種別（設定がなければ NULL と 0。順不同） */
+    size_t emphasis_scope_count;
 };
 
 /* 強調の flanking の判定に使う文字の分類（空白・句読点・その他） */
@@ -62,7 +64,7 @@ typedef struct amark_md_frame
 {
     const amark_node_t *node;
     size_t prefix_depth; /* ENTER 時のプレフィックスの段数（EXIT でここへ戻す） */
-    size_t scope; /* 最も内側の強調スコープのフレーム番号（block / link / image のフレーム） */
+    size_t scope; /* 最も内側の強調スコープのフレーム番号（block / link / image / 強調のスコープの種別のフレーム） */
     size_t plan_begin; /* スコープのフレームだけ: このスコープの強調の計画の最初の要素の番号 */
     size_t plan_cursor; /* スコープのフレームだけ: 次に引く計画の要素の番号（文書順に進む） */
     size_t plan_index; /* 強調のフレームだけ: 自分の計画の要素の番号（なければ SIZE_MAX） */
@@ -70,7 +72,13 @@ typedef struct amark_md_frame
         in_image; /* link / image のスコープのフレームだけ: 画像の説明の中（自身が image か外側のスコープが説明の中） */
     bool
         emphasis_flat; /* in_image のスコープのフレームだけ: 説明の強調をすべて内容だけで書く（区切りの境界にしない） */
-    bool in_link; /* 組み込みで書く link / image のフレームだけ: 祖先に link がある（ENTER で決める） */
+    bool in_link; /* 組み込みで書く link / image と強調のスコープの種別のフレーム: 祖先に link がある */
+    /*
+     * 開いている区切りの強調の記号の集合（`*` は 1、`_` は 2 のビット）。block / link / image のスコープまでの祖先
+     * （このフレームを含む）の、区切りで書く emphasis / strong の記号。強調のスコープの種別（R-M4）の内容は外側の
+     * 区切りと同じ区切りのスタックで解析されるため、その計画が外側の開きと対にならないことの確認に使う
+     */
+    unsigned open_symbols;
     bool after_definition; /* paragraph / heading: 最初の行の前に、item: 印の後に参照されない定義の行を書いた */
     char mark; /* 自分の記号: リストの箇条書き記号・区切り文字、見出しの形式。未決定は 0 */
     size_t indent;        /* リスト: 項目の印の前に書く空白の数（mark と同時に決める） */
@@ -396,6 +404,13 @@ void amark_md_escape_text_edges(const amark_markdown_context_t *ctx, amark_slice
 
 /* 文字 c の分類（6.5）: Unicode の空白なら空白、Unicode の句読点（P と S）なら句読点、それ以外はその他 */
 amark_md_class_t amark_md_classify(uint32_t c);
+
+/*
+ * node が強調のスコープの種別（amark_markdown_renderer_set_emphasis_scope で設定した種別）でフックを持つか（R-M4）。
+ * 真なら、そのフレームは link と同じく自身を強調のスコープとし（内容の前後は句読点）、外側のスコープの計画では
+ * 不透明な句読点の 1 文字として下りない。設定した種別の数に比例する（描画の入力によらない定数）
+ */
+bool amark_md_emphasis_scope(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /* フックのない拡張インライン種別か（自身の記法を出さないため、先読みはその子へ下り、1 段上へ進む） */
 bool amark_md_transparent_inline(const amark_markdown_context_t *ctx, const amark_node_t *node);

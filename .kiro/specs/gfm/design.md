@@ -63,7 +63,7 @@
 - parser-core の「INLINE のブロックが継続している間の開始判定」「`open_from_paragraph`」「`add_inline_target`」「後処理が隣接テキストの結合の後に呼ばれること」の変更（テーブル、拡張オートリンクを再検証）
 - commonmark のリンクの規則の優先順位とトリガーの変更（タスクリスト項目は `[` で先に呼ばれることに依存）、強調の flanking の変更
 - html-renderer の標準種別の既定の出力（item、paragraph の tight の扱い、html_block の改行）の変更（タスクリスト項目と tagfilter の出力を再検証）
-- markdown-renderer のエスケープの表、R-M1〜R-M3 の意味の変更（往復テストを再実行）
+- markdown-renderer のエスケープの表、強調の区切りの計画、R-M1〜R-M4 の意味の変更（往復テストを再実行）
 - GFM 仕様のテキストの差し替え（cmark-gfm の新しいリリースで `test/spec.txt` が変わったとき。本仕様の改訂として扱う）
 
 ## Architecture
@@ -186,8 +186,8 @@ tests/
 - `include/amark/syntax.h`（commonmark 所有）— 6 つの生成関数と拡張名の定数、先頭の表に行を追記
 - `src/syntax/syntax_internal.h`（commonmark 所有）— `amark_syntax_flanking` と本仕様の共有の走査の宣言を追記
 - `src/syntax/syntax_chars.c`、`src/syntax/syntax_emphasis.c`（commonmark 所有）— flanking の計算を `syntax_chars.c` へ移し、強調はそれを呼ぶ
-- `include/amark/markdown.h`、`src/markdown/markdown_renderer.c`、`markdown_context.c`、`markdown_escape.c`、`markdown_inline.c`、`markdown_writer.c`、`markdown_internal.h`（markdown-renderer 所有）— R-M1〜R-M3
-- `tests/markdown_hook_test.c`、`tests/markdown_escape_test.c`（markdown-renderer 所有）— R-M1〜R-M3 のテストを追記
+- `include/amark/markdown.h`、`src/markdown/markdown_renderer.c`、`markdown_context.c`、`markdown_escape.c`、`markdown_inline.c`、`markdown_writer.c`、`markdown_internal.h`（markdown-renderer 所有）— R-M1〜R-M3。R-M4 は `markdown.h`、`markdown_renderer.c`、`markdown_emphasis.c`、`markdown_internal.h`
+- `tests/markdown_hook_test.c`、`tests/markdown_escape_test.c`（markdown-renderer 所有）— R-M1〜R-M3 のテストを追記。R-M4 のテストは `markdown_hook_test.c` に追記
 - `tests/support/test_spec_examples.{h,c}`、`tests/test_spec_examples_test.c`（commonmark 所有）— 開始行の語（種類）を読む
 - `include/amark/amark.h`、`src/CMakeLists.txt`、`tests/CMakeLists.txt`、`tests/cxx_header_test.cpp`（foundation 所有、追記専用）— `gfm` のブロックを末尾に追記
 - `THIRD_PARTY_NOTICES.md` — 「4. GitHub Flavored Markdown Spec（テストデータ）」を追記
@@ -270,7 +270,7 @@ sequenceDiagram
 | 8.7, 8.8 | 入れ子の strong | StrongMergeRule、HtmlBinding | 標準種別 STRONG のフック |
 | 8.9, 8.10 | エスケープと差し替え | HtmlBinding | `amark_html_renderer_set_hook`（登録の後に利用者が上書きできる） |
 | 9.1, 9.2, 9.3 | 表の Markdown | MarkdownBinding、R-M2、R-M3 | セルのフック |
-| 9.4, 9.5 | 取り消し線の Markdown、`~` | MarkdownBinding、R-M1 | フック、テキストのエスケープ |
+| 9.4, 9.5 | 取り消し線の Markdown、`~` | MarkdownBinding、R-M1、R-M4 | フック、テキストのエスケープ、強調のスコープの種別 |
 | 9.6, 9.7, 9.8 | マーカー、再解析の防止、オートリンクの出力 | MarkdownBinding、R-M1 | フック、テキストのエスケープ |
 | 9.9 | 往復 | RoundtripTest | `gfm_roundtrip_test.c` |
 | 9.10 | 差し替え | MarkdownBinding | `amark_markdown_renderer_set_hook` |
@@ -297,7 +297,7 @@ sequenceDiagram
 | TagfilterRule | 規則 | 出力だけの規則とタグの照合 | 7.1〜7.5 | — | Service |
 | StrongMergeRule | 規則 | 出力だけの規則 | 8.7, 8.8 | — | Service |
 | HtmlBinding | 出力の結び付け | HTML のフックと登録 | 1.6, 7.x, 8.x | html-renderer (P0) | Service |
-| MarkdownBinding | 出力の結び付け | Markdown のフックと登録 | 1.6, 9.x | markdown-renderer と R-M1〜R-M3 (P0) | Service |
+| MarkdownBinding | 出力の結び付け | Markdown のフックと登録 | 1.6, 9.x | markdown-renderer と R-M1〜R-M4 (P0) | Service |
 | GfmDialect | プリセット | 23 規則の方言 | 2.1〜2.4, 11.x | 規則の公開 API (P0) | Service |
 | GfmConvert | プリセット | HTML への簡易変換 | 2.5〜2.9 | GfmDialect、HtmlBinding (P0) | Service |
 | SpecExamples | テスト補助 | 種類付きの例の抽出 | 10.2 | — | Service |
@@ -638,11 +638,11 @@ bool amark_syntax_tagfilter_matches(amark_slice_t html, size_t offset);
 | `table` | ENTER で既定の出力（ブロックの区切り）。子がなければ他に何も書かない。EXIT で、次の兄弟が表を中断して始まるブロック（リスト、引用、区切り線、コードブロック）でなければ `amark_markdown_context_ensure_blank_line` で空行を保証する（仕様の解釈の記録: tight な文脈で表に続くブロック） |
 | `table_row` | ENTER で行頭を保証する（行の間は改行だけで区切る）。EXIT で `|` と改行。ヘッダ行の EXIT では続けて区切り行（ヘッダ行のセルごとに `| --- `、`| :-- `、`| --: `、`| :-: `、最後に `|` と改行）を書く |
 | `table_cell` | ENTER で `| ` を書き、`amark_markdown_context_push_single_line` と `amark_markdown_context_push_byte_escape(ctx, '|')` を呼ぶ。EXIT で ` ` を書く。子孫に改行を含む `html_inline` があれば何も書かずに `AMARK_ERROR_INVALID_CHILD` を返す（仕様の解釈の記録） |
-| `strikethrough` | ENTER と EXIT で `~~`。下の条件に当たれば `<del>` と `</del>` |
+| `strikethrough` | ENTER と EXIT で `~~`。下の条件に当たれば `<del>` と `</del>`。登録のときに種別を強調のスコープの種別にする（R-M4。内容の中の強調を計画・検証させる） |
 | `task_list_marker` | 未チェックは `[ ] `、チェック済みは `[x] ` |
 
 - データ行のセルの数はそのまま書く（補完と切り捨ては解析し直すときに行われる）
-- 取り消し線を `<del>` にする条件: 子がない、内容の最初か最後の文字が空白、前後の兄弟か親か最初・最後の子が取り消し線、開きが left-flanking にならない、閉じが right-flanking にならない。flanking は、内容の端と外側の隣の文字で判定する。隣がテキストでなければ句読点として、隣がなければ空白として扱う。フックを持つ未知の拡張種別が隣なら `<del>` にする
+- 取り消し線を `<del>` にする条件: 子がない、内容の最初か最後の文字が空白、前後の兄弟か最初・最後の子が取り消し線、リンク・画像の内容の境界（またはブロック）までのインラインの祖先に取り消し線がある（祖先の開きは区切りのスタックに残るので、right-flanking でもある内側の開きが祖先を閉じてしまう。強調・その他の拡張種別は通り抜け、リンク・画像の内容は区切りのスタックが別なので境界で止める。たどる深さは 32 段までとし、上限まで境界に届かなければ `<del>` にする（取り消し線ごとのたどりを定数に抑え、全体を線形に保つ保守的な選択）。3.4 の 3 回目のレビューで、親だけを見ていたため `~~_~~a*b*~~_~~` が `~~*~~&#97;*b*~~*~~` と書かれて往復しないことが分かり改めた）、開きが left-flanking にならない、閉じが right-flanking にならない。flanking は、内容の端と外側の隣の文字で判定する（解析と同じ `amark_syntax_flanking` を使う。何も出力しない空の text・code・html_inline は飛ばし、それだけからなる内容は子がないものとする）。隣がテキストでなければ句読点として、隣がなければ空白として扱う。ただし、html_inline はそのまま書かれるので内容の端の文字で、soft break と line break は空白として、task_list_marker は先頭を `[`・末尾を空白として扱う。未知の拡張種別（フックの有無によらず出力の端が分からない）が隣か内容の端なら `<del>` にする。内容の端が 1 文字の text で、その内側の隣が強調なら、markdown-renderer の強調の計画がその文字を数値文字参照（句読点）で書きうるので、句読点の場合でも flanking を満たすことを求める
 
 **テキストのエスケープ（R-M1 で登録する）**
 
@@ -808,7 +808,7 @@ int test_gfm_markdown_renderer_create(const amark_dialect_t *dialect, const amar
 
 本仕様の実装のために、次の既存 spec を改訂する。各 spec の requirements.md と design.md に反映し、その spec のテストを再実行する。
 
-### markdown-renderer（公開 API の追加 3 つ）
+### markdown-renderer（公開 API の追加 4 つ）
 ```c
 /* R-M1: テキストのエスケープの追加 */
 typedef bool (*amark_markdown_text_escape_fn_t)(amark_slice_t text, size_t offset, bool at_line_start, void *user_data);
@@ -820,12 +820,18 @@ AMARK_API amark_error_t amark_markdown_context_push_byte_escape(amark_markdown_c
 
 /* R-M3: 現在のノードの EXIT まで、出力を 1 行に収める */
 AMARK_API amark_error_t amark_markdown_context_push_single_line(amark_markdown_context_t *ctx);
+
+/* R-M4: kind（フックを持つ、子を取りうるインラインの拡張種別）の内容を強調の独立したスコープにする */
+AMARK_API amark_error_t amark_markdown_renderer_set_emphasis_scope(amark_markdown_renderer_t *renderer,
+                                                                   const amark_node_kind_t *kind, bool enabled);
 ```
 - **R-M1**: `chars` は ASCII の句読点の並び。組み込みのテキストの出力と `amark_markdown_context_write_escaped` は、`chars` の文字で、組み込みの規則がまだエスケープしていないものについて `decide` を呼び、真なら `\` を前置する。`decide` が NULL なら常に前置する。`text` はそのテキストのノードの内容全体、`at_line_start` はその位置が行の内容の先頭である（または折り返しで先頭になりうる）ことを表す。`decide` と `user_data` はレンダラより長く生き、状態を持たない。登録が 1 つもなければ出力は変わらない
 - **R-M2**: 組み込みの出力（テキスト、コードスパン、URL、title、生 HTML）とフックの `write` のどちらが書くバイトにも適用する。`c` は ASCII の句読点。現在のノードの EXIT で自動的に解除される（`push_prefix` と同じ寿命）
 - **R-M3**: 範囲の中では、ソフト改行とハード改行をスペース 1 個として書き、折り返しを行わない
+- **R-M4**: 設定した種別のノードにフックがあれば、内容の中の emphasis / strong を link の内容と同じく独立したスコープとして計画し、模擬で検証して一致しない強調を生 HTML にする（設定しない種別のフックの内容の強調は、従来どおり優先記号だけで計画し検証しない）。スコープの端（フックが内容の前後に書く出力）は句読点とみなす。パーサは取り消し線の内容を外側と同じ区切りのスタックで処理するので、外側で開いている区切りの強調の記号を、開きの計画では開いているものとして数え、模擬では内側に開きのない閉じがその記号なら生 HTML にする。外側のスコープからは、ノード全体を不透明な句読点の 1 文字とみなす（フックの出力全体の最初と最後は ASCII の句読点であることを利用者の義務とする。`~~`、`<del>`、`</del>` はどれも満たす。3.4 の 3 回目のレビューで、その他の文字とみなすと `*(_~~b~~_)*` などが往復しないことが分かり改めた）。画像の説明の中とリンクの中の扱いは外側から引き継ぐ。フックのない種別には効果がない。`kind` が子を取りうるインラインの拡張種別でなければ不正な引数のエラー。設定の解除と再設定ができる。設定を使わないレンダラの出力は変わらない（往復テスト 652 例 × 4 設定で確かめる）。計画は種別ごとのスコープが互いに素なので線形のまま
 - 追加の口を使わないレンダラの出力は変わらない。既存の往復テスト（652 例 × 4 設定）と単体テストで確かめる
-- 区切りの計画の公開は行わない（research.md「取り消し線の Markdown 出力は区切りの計画に参加しない」）。markdown-renderer の設計の該当の記述を改める
+- 区切りの計画の公開は行わない（research.md「取り消し線の Markdown 出力は区切りの計画に参加しない」）。markdown-renderer の設計の該当の記述を改める。R-M4 は計画を公開せず、種別をスコープにするかだけを指定する
+- R-M4 は 3.4 のレビューで追加した（取り消し線の中の `~~*a*_b_~~` などが、優先記号だけの計画で `~~*a**b*~~` になり往復しなかった）。markdown-renderer の requirements.md（10.14、10.15、11.10）と design.md に反映した
 
 ### commonmark
 - `syntax_emphasis.c` の flanking の計算を `syntax_chars.c` の `void amark_syntax_flanking(amark_slice_t content, size_t offset, size_t run_len, bool *left, bool *right, bool *before_punct, bool *after_punct)` へ移す。強調の挙動は変えない（652 例で確かめる）
