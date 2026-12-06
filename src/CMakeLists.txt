@@ -146,6 +146,12 @@ target_sources(amark PRIVATE
     syntax/syntax_block_util.c
 )
 
+# gfm: 規則の層の共有部品 TableScan（表の行のセル分割、区切り行の判定、セルの内容の \| の復元）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_table_scan.c
+)
+
 # commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c

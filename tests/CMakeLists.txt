@@ -327,3 +327,13 @@ target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPE
 # パスをコンパイル定義 AMARK_GFM_SPEC_PATH で渡す。抽出器のテストは固定したファイルの SHA-256 と例の数を確かめる
 set(amark_gfm_spec_path "${PROJECT_SOURCE_DIR}/tests/data/gfm/spec-0.29.0.gfm.14.txt")
 target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 規則の層の共有部品 TableScan（src/syntax/syntax_table_scan.c）の単体テスト。共有部品は非公開で export
+# しないため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を
+# include する（このソースは公開 API だけを呼ぶ）
+naos_add_executable(amark_syntax_table_test
+    SOURCES syntax_table_test.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_table_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_table_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_table_test)

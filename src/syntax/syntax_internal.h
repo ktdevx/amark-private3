@@ -260,4 +260,41 @@ void amark_syntax_skip_space_columns(amark_block_context_t *ctx, size_t columns)
 /* 現在位置から行末までのスライス（部分消費中のタブの残りの桁の補いはしない。判定用） */
 amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
 
+/* ---- 表の行の走査（TableScan、src/syntax/syntax_table_scan.c） ----
+ * gfm の表の規則（と表の Markdown 出力）が共有する。空白はスペース、タブ、LF、CR、VT、FF（GFM 仕様の
+ * whitespace character）。行の分割の規則:
+ * - 行の前後の空白を除く。残りが空、または `|` 1 個だけならセルは 0 個
+ * - 先頭の `|` 1 個と末尾の `|` 1 個（どちらも `\` の直後でないもの。先頭と同じ `|` は末尾として数えない）を
+ *   区切りではなく行の枠として除く
+ * - 残りを `\` の直後でない `|` で分ける（`\` の直後の `|` は `\\|` でも区切りにならない。コードスパンの中か
+ *   どうかは見ない）。残りが空なら空のセル 1 個
+ * - 各セルの内容の前後の空白を除く
+ * どの関数も行の長さに比例する時間で、確保しない（amark_syntax_table_unescape_cell の out を除く）。
+ */
+
+typedef struct amark_syntax_table_cell_span
+{
+    size_t start; /* 前後の空白を除いたセルの内容の範囲（行の先頭からのバイト位置） */
+    size_t end;
+} amark_syntax_table_cell_span_t;
+
+/* 行をセルに分ける。spans が NULL なら数えるだけ。戻り値はセルの数（spans には先頭から capacity 個まで書く） */
+size_t amark_syntax_table_split_row(amark_slice_t line, amark_syntax_table_cell_span_t *spans, size_t capacity);
+
+/*
+ * 区切り行ならセルの数を返し、そうでなければ 0。alignments が NULL でなければ先頭から capacity 個まで書く。
+ * 区切り行は、分けた各セルが「省略可能な `:`、1 個以上の `-`、省略可能な `:`」だけからなる行（セルが 0 個、
+ * または空のセルがあれば区切り行ではない）。揃えの値は amark/syntax_node.h の amark_syntax_table_alignment_t
+ * （`:-` は LEFT、`-:` は RIGHT、`:-:` は CENTER、`-` は NONE）。区切り行でなければ alignments の内容は
+ * 不定（途中まで書かれうる）
+ */
+size_t amark_syntax_table_scan_delimiter_row(amark_slice_t line, unsigned char *alignments, size_t capacity);
+
+/*
+ * セルの内容の \| を | にして out に追記する（`|` の直前の `\` 1 個だけを除く。`\\|` は `\|` になる）。
+ * out が NULL、または cell.len > 0 で cell.data が NULL なら AMARK_ERROR_INVALID_ARGUMENT。追記に失敗すれば
+ * そのエラーを返し、out を呼び出し前の長さに戻す
+ */
+amark_error_t amark_syntax_table_unescape_cell(amark_slice_t cell, amark_buffer_t *out);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */
