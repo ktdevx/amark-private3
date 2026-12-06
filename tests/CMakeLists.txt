@@ -402,3 +402,15 @@ amark_target_warnings(amark_syntax_task_list_item_test)
 # 注入）。公開 API だけを使う
 naos_add_executable(amark_gfm_dialect_test SOURCES gfm_dialect_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_gfm_dialect_test)
+
+# gfm: 適合テスト。例の開始行の語ごとの方言（語なしは GFM 方言から 5 つの拡張を外したもの、種類付きはそれに該当の
+# 規則を足したもの、disabled はタスクリスト項目を足したもの）と、その方言の出力を登録したレンダラを作るテスト補助
+# （support/test_gfm.{h,c}）をテスト補助ライブラリへ加える。CTest の合格条件は、例の数 672（語なし 648）、全例の
+# 期待 HTML とのバイト比較（生 HTML と危険な URL を許可した HTML。除外の一覧なし）、全例の 1 バイトずつの供給と
+# 一括の解析の同一性、木の文字列の UTF-8 妥当性、テスト補助の方言の構成、処理後の生存ブロック数 0。
+# 手動の報告として `amark_gfm_spec_test --summary [spec.txt のパス]` で節ごとの一致数を出せる（Naos を通さない）
+target_sources(amark_test_support PRIVATE support/test_gfm.c)
+
+naos_add_executable(amark_gfm_spec_test SOURCES gfm_spec_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_spec_test)
+target_compile_definitions(amark_gfm_spec_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
