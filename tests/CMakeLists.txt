@@ -341,6 +341,20 @@ naos_add_executable(amark_syntax_table_test
 target_include_directories(amark_syntax_table_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_table_test)
 
+# gfm: 規則の層の共有部品 AutolinkScan（src/syntax/syntax_extended_autolink_scan.c）の単体テスト。共有部品と、
+# その依存の共有の文字分類（src/base/unicode_class.c と生成物の表）は非公開で export しないため、テスト実行ファイルへ
+# 直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。静的リンクでは、直接
+# コンパイルした定義でライブラリの参照が解決され、アーカイブの同じソースのオブジェクトは取り込まれないため二重定義に
+# ならない
+naos_add_executable(amark_syntax_extended_autolink_test
+    SOURCES syntax_extended_autolink_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_extended_autolink_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_extended_autolink_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_extended_autolink_test)
+
 # gfm: 取り消し線の規則のテスト。生成関数とノード種別、API での木の組み立てと、取り消し線だけを足した CommonMark
 # 方言でのインライン構文（GFM 仕様の strikethrough の 2 例、長さ 2 以外の並び、flanking、強調・リンクとの入れ子、
 # コードスパン・オートリンク・生 HTML の優先、ブロックをまたがないこと、行頭のフェンス、1 バイトずつの供給）

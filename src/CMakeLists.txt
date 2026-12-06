@@ -152,6 +152,12 @@ target_sources(amark PRIVATE
     syntax/syntax_table_scan.c
 )
 
+# gfm: 規則の層の共有部品 AutolinkScan（拡張オートリンクを始められる位置、URL とメールアドレスの走査）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_extended_autolink_scan.c
+)
+
 # gfm: 規則（src/syntax/ の GFM の規則。公開関数は amark/syntax.h と amark/syntax_node.h で宣言する）
 target_sources(amark PRIVATE
     syntax/syntax_table.c

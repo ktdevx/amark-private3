@@ -297,4 +297,53 @@ size_t amark_syntax_table_scan_delimiter_row(amark_slice_t line, unsigned char *
  */
 amark_error_t amark_syntax_table_unescape_cell(amark_slice_t cell, amark_buffer_t *out);
 
+/* ---- 拡張オートリンクの走査（AutolinkScan、src/syntax/syntax_extended_autolink_scan.c） ----
+ * gfm の拡張オートリンクの規則が共有する。空白は GFM 仕様の whitespace character（スペース、タブ、LF、VT、FF、
+ * CR）、英数字は ASCII の英数字。どの関数も読んだ範囲の長さに比例する時間で動き（括弧を数え直さない）、確保しない。
+ *
+ * URL の走査の規則:
+ * - 接頭辞は `www.`（小文字だけ）、`http://`、`https://`、`ftp://`（スキームは大文字小文字を区別しない）
+ * - ドメインは、`www.` ならその先頭から、スキームなら `://` の後から、区間の文字の 1 個以上の区間を `.` で区切って
+ *   読んだ並び（`.` は直後が区間の文字のときだけ読むので、末尾の `.` と `..` の手前で終わり、残りはパスになる）。
+ *   区間の文字は ASCII の英数字・`_`・`-` と、Unicode の空白（Zs など）でも句読点（P、S）でもない ASCII でない
+ *   文字（1 文字ずつ UTF-8 を復号する。不正な並びは区間の文字ではない）。最初の区間が空でなく、`.` を 1 個以上
+ *   含み、最後の 2 区間に `_` を含まないとき有効（valid domain）。`www.` の `.` も数えるので `www.a` は有効。
+ *   ドメインの直後の `_` は最後の区間に入る（`www.a.b_` は無効）
+ * - ただし、ドメインの `.`（`www.` の `.` を含む）が 10 個より多ければ最後の 2 区間の `_` を許す（cmark-gfm と
+ *   同じ対策。`_` は始められる位置を作る文字でもあるので、常に禁じると `www._` の繰り返しで開始位置ごとにドメインを
+ *   末尾まで読み直し、全開始位置を試す呼び出し側が入力長の 2 乗の時間になる）
+ * - ドメインの後の、空白でも `<` でもない文字をリンクの候補に含める
+ * - 候補の末尾を、変化がなくなるまで繰り返し除く: 末尾の `?!.,:*_~` を 1 個除く。末尾が `)` で候補全体の `)` が
+ *   `(` より多ければ末尾の `)` を 1 個除く。末尾が `;` で直前が `&` と 1 個以上の ASCII の英数字なら `&` から除く
+ *   （それ以外の `;` は除かない）。除去は接頭辞の後の最初の文字の直後までに留める（ドメインの末尾の `_` は、
+ *   `_` を許した場合に除かれうる。それ以外のドメインの末尾の文字は除去の対象にならない）
+ *
+ * メールアドレスの走査の規則:
+ * - `@` の左へ、英数字と `.-_+` を lower_bound まで読む（1 文字以上）
+ * - `@` の右へ、URL のドメインと同じく区間を `.` で区切って読む（末尾の `.` はアドレスに含めない）。ただし区間の
+ *   文字は ASCII の英数字・`-`・`_` だけで、`_` の位置は問わない。最初の区間が
+ *   空でなく、`.` を 1 個以上含み、末尾が `-` でも `_` でもなく、並びの直後が `@` でなければ成立（`a@b.c@d.e` の
+ *   最初の `@` は不成立で、次の `@` で `b.c@d.e` が成立する）
+ */
+
+/*
+ * offset が拡張オートリンクを始められる位置か。内容の先頭（offset が 0）、空白の後、`*`、`_`、`~`、`(` の後なら
+ * 真。offset が text.len より大きければ偽
+ */
+bool amark_syntax_autolink_can_start(amark_slice_t text, size_t offset);
+
+/*
+ * offset から `www.` または `http://`、`https://`、`ftp://` で始まる URL を走査する。成立すればリンクの終わりの
+ * 位置（text の先頭からのバイト位置。offset より大きい）を返し、is_www（NULL でなければ）に接頭辞が `www.` か
+ * どうかを書く。成立しなければ 0 を返し、is_www に偽を書く。始められる位置かどうかは見ない
+ */
+size_t amark_syntax_scan_extended_url(amark_slice_t text, size_t offset, bool *is_www);
+
+/*
+ * at（`@` の位置）を含むメールアドレスを走査する。左は lower_bound より前を読まない。成立すれば真を返し、start と
+ * end（NULL でなければ）にアドレスの範囲（text の先頭からのバイト位置）を書く。成立しなければ偽を返し、start と
+ * end を変えない
+ */
+bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lower_bound, size_t *start, size_t *end);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */
