@@ -42,7 +42,10 @@
  * - フックとフックから呼ぶ処理は、描画中の木を変更してはならない
  * - フックに渡す amark_markdown_context_t * はそのフックの呼び出し中だけ有効であり、保持して呼び出しの外で
  *   使ってはならない
- * - 描画中に、同じレンダラへ amark_markdown_renderer_set_hook / amark_markdown_renderer_destroy を行っては
+ * - 描画中に、同じレンダラへ amark_markdown_renderer_set_hook / amark_markdown_renderer_add_text_escaper /
+ *   amark_markdown_renderer_destroy を行ってはならない
+ * - テキストのエスケープの判定関数（amark_markdown_text_escape_fn_t）とその利用者データは、登録したレンダラより
+ *   長く生きなければならない。判定関数は状態を持たず（同じ引数には同じ結果を返し）、木とレンダラを変更しては
  *   ならない
  * - フックを登録した種別ハンドルの出所（node-tree のレジストリ、または parser-core の拡張。方言に追加済み
  *   ならその拡張を所有する方言）は、そのレンダラより長く生きなければならない。出所を破棄する前に、
@@ -116,6 +119,16 @@ typedef struct amark_markdown_context amark_markdown_context_t;
 typedef amark_error_t (*amark_markdown_render_fn_t)(amark_markdown_context_t *ctx, const amark_node_t *node,
                                                     amark_node_iter_event_t event, void *user_data);
 
+/*
+ * テキストのエスケープの判定関数（amark_markdown_renderer_add_text_escaper で登録する）。text は書いている
+ * テキストの内容全体（組み込みの出力ではテキストとして書くノードの内容（text のノードのほか、画像の説明の中の
+ * コードスパンと生 HTML の内容）、amark_markdown_context_write_escaped では
+ * 渡された text）、offset は判定する文字の text の中の位置、at_line_start はその位置が行の内容の先頭である
+ * （または折り返しで行の内容の先頭になりうる）ことを表す。user_data は登録時に渡した値そのもの。真を返すと
+ * その文字の前に '\' を書く。text は呼び出しの間だけ有効
+ */
+typedef bool (*amark_markdown_text_escape_fn_t)(amark_slice_t text, size_t offset, bool at_line_start, void *user_data);
+
 AMARK_BEGIN_DECLS
 
 /*
@@ -147,6 +160,21 @@ AMARK_API void amark_markdown_renderer_destroy(amark_markdown_renderer_t *render
 AMARK_API amark_error_t amark_markdown_renderer_set_hook(amark_markdown_renderer_t *renderer,
                                                          const amark_node_kind_t *kind,
                                                          amark_markdown_render_fn_t render, void *user_data);
+
+/*
+ * テキストのエスケープを追加する。以後の描画で、組み込みの text の出力と amark_markdown_context_write_escaped
+ * は、chars（NUL で終わる文字の並び）に含まれる文字のうち組み込みのエスケープの規則がまだエスケープしない
+ * ものについて decide を呼び、真なら '\' を前置する（組み込みの規則が既に '\' の前置や数値文字参照で書く文字は
+ * 二重にエスケープせず、decide も呼ばない）。decide が NULL なら常に前置する。複数を登録すると登録順に調べ、
+ * どれかが前置を求めれば前置する。登録の解除はできない。登録が 1 つもないレンダラの出力は変わらない。
+ * 強調の区切りの計画は公開しない（拡張の区切りの記法はフックで書く）。
+ * renderer または chars が NULL、chars が空、または chars に ASCII の句読点（!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~）
+ * でない文字があれば AMARK_ERROR_INVALID_ARGUMENT、確保に失敗すれば AMARK_ERROR_NO_MEMORY、登録の配列の
+ * 大きさがあふれれば AMARK_ERROR_OVERFLOW を返し、登録内容を変更しない
+ */
+AMARK_API amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t *renderer, const char *chars,
+                                                                 amark_markdown_text_escape_fn_t decide,
+                                                                 void *user_data);
 
 /*
  * root を起点とする部分木の Markdown を、レンダラの設定とフックで out の後ろに追記する。木とレンダラを

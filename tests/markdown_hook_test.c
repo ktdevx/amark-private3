@@ -11,6 +11,8 @@
  * 拡張ブロック・インラインの透過と区切り、フックのエラーでの中止と出力先の巻き戻し、コンテキストの各操作
  * （そのまま・エスケープ・リンク先・title の出力、行頭保証、空行保証、プレフィックスの追加と削除、設定の参照）、
  * プレフィックスがノードを出ると自動で戻ること、積んでいない段の削除と改行を含むプレフィックスのエラーを確かめる。
+ * テキストのエスケープの追加（登録した文字の前置、判定関数の引数、組み込みのエスケープとの重複の回避、引数の検査、
+ * 確保の失敗で登録が変わらないこと、登録のないレンダラの出力が変わらないこと）も確かめる。
  * パーサを使わず、node-tree のレジストリの種別ハンドルだけでフックを結び付ける。
  */
 #include <amark/buffer.h>
@@ -1447,6 +1449,369 @@ NAOS_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
     amark_node_registry_destroy(registry);
 }
 
+/* ---- テキストのエスケープの追加 ---- */
+
+/* 判定関数の呼び出しの記録と振る舞い（判定関数の利用者データ） */
+#define TEST_ESCAPE_CALLS 16
+
+typedef struct test_escape_call
+{
+    amark_slice_t text;
+    size_t offset;
+    bool at_line_start;
+} test_escape_call_t;
+
+typedef struct test_escape
+{
+    int mode; /* TEST_DECIDE_* */
+    size_t count;
+    test_escape_call_t calls[TEST_ESCAPE_CALLS];
+} test_escape_t;
+
+#define TEST_DECIDE_NEVER 0
+#define TEST_DECIDE_ALWAYS 1
+#define TEST_DECIDE_LINE_START 2
+
+/* 呼び出しを記録し、mode に従って前置するかを返す判定関数（user_data は test_escape_t） */
+static bool test_decide(amark_slice_t text, size_t offset, bool at_line_start, void *user_data)
+{
+    test_escape_t *escape = (test_escape_t *)user_data;
+
+    if (escape->count < TEST_ESCAPE_CALLS)
+    {
+        escape->calls[escape->count].text = text;
+        escape->calls[escape->count].offset = offset;
+        escape->calls[escape->count].at_line_start = at_line_start;
+    }
+
+    escape->count++;
+
+    if (escape->mode == TEST_DECIDE_ALWAYS)
+    {
+        return true;
+    }
+
+    return (escape->mode == TEST_DECIDE_LINE_START) && at_line_start;
+}
+
+/* escape を mode で初期化する */
+static void test_escape_init(test_escape_t *escape, int mode)
+{
+    memset(escape, 0, sizeof(*escape));
+    escape->mode = mode;
+}
+
+/* index 番目の呼び出しの text が expected、位置が offset、行頭の判定が at_line_start であることを確かめる */
+static void test_check_call(const test_escape_t *escape, size_t index, const char *expected, size_t offset,
+                            bool at_line_start)
+{
+    NAOS_REQUIRE_TRUE(index < escape->count);
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), escape->calls[index].text.data, escape->calls[index].text.len);
+    NAOS_CHECK_UINT_EQ(offset, escape->calls[index].offset);
+    NAOS_CHECK_INT_EQ(at_line_start, escape->calls[index].at_line_start);
+}
+
+/* text だけの段落 1 つの文書を作る */
+static amark_node_t *test_text_document(const char *text)
+{
+    amark_node_t *doc = test_document();
+
+    (void)test_paragraph(doc, text);
+
+    return doc;
+}
+
+/* 既定の設定の単発の描画と renderer の描画が同じであることを確かめる */
+static void test_check_same_as_default(const amark_markdown_renderer_t *renderer, const amark_node_t *root)
+{
+    amark_buffer_t expected;
+    amark_buffer_t out;
+
+    amark_buffer_init(&expected);
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(root, NULL, &expected));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, root, &out));
+    NAOS_CHECK_MEM_EQ(expected.data, expected.len, out.data, out.len);
+    amark_buffer_deinit(&out);
+    amark_buffer_deinit(&expected);
+}
+
+/*
+ * 判定関数のない登録: 登録した文字は組み込みがそのまま書く位置で常に `\` が前置される。組み込みが既に前置する
+ * 位置（行頭の `~`、数字の後の `.`、`*`）は二重にならない。登録していない文字は変わらない
+ */
+NAOS_TEST(text_escaper_without_decide_always_escapes)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("~~a~b|c ~ d:e");
+    amark_node_t *digits = test_text_document("1.a.b*c");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", NULL, NULL));
+    test_check_render(renderer, doc, "\\~\\~a\\~b\\|c \\~ d:e\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ".*", NULL, NULL));
+    test_check_render(renderer, digits, "1\\.a\\.b\\*c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_destroy(digits);
+}
+
+/*
+ * 組み込みが前置・数値文字参照で書く文字では判定関数が呼ばれず、そのまま書く文字でだけ呼ばれる。偽を返す判定
+ * 関数を登録したレンダラの出力は、登録のないレンダラと同じ
+ */
+NAOS_TEST(text_escaper_is_not_called_for_builtin_escapes)
+{
+    static const char all[] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *heading = test_child(doc, AMARK_NODE_HEADING);
+    amark_node_t *mixed = test_document();
+    test_escape_t escape;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(heading, 1));
+    test_text(heading, "#");
+    (void)test_paragraph(doc, "*`[]<\\~");
+
+    test_escape_init(&escape, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_add_text_escaper(renderer, "#*`[]<\\~", test_decide, &escape));
+    test_check_render(renderer, doc, "# \\#\n\n\\*\\`\\[\\]\\<\\\\\\~\n");
+    NAOS_CHECK_UINT_EQ(1, escape.count);
+    test_check_call(&escape, 0, "*`[]<\\~", 6, false);
+
+    /* 偽を返す登録は出力を変えない（すべての句読点を、行頭・単語内・数字の後・折り返しの位置に置く） */
+    (void)test_paragraph(mixed, all);
+    (void)test_paragraph(mixed, "a_b 1. x ~y -z & a&b ![c] ~");
+    amark_markdown_renderer_destroy(renderer);
+    renderer = test_renderer();
+    test_escape_init(&escape, TEST_DECIDE_NEVER);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, all, test_decide, &escape));
+    test_check_same_as_default(renderer, mixed);
+    NAOS_CHECK_TRUE(escape.count > 0);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_destroy(mixed);
+}
+
+/*
+ * 判定関数には text のノードの内容全体、位置、行の内容の先頭かが渡る。soft break の後、ブロック引用・リスト項目の
+ * 印の後は行の内容の先頭。判定関数が真を返した位置だけが前置される。利用者データはそのまま渡る
+ */
+NAOS_TEST(text_escaper_receives_text_offset_and_line_start)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "a:b");
+    amark_node_t *quote = NULL;
+    test_escape_t escape;
+
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, ":c:");
+    quote = test_child(doc, AMARK_NODE_BLOCK_QUOTE);
+    (void)test_paragraph(quote, ":q");
+    (void)test_item(test_list(doc, AMARK_NODE_LIST_BULLET), ":i");
+
+    test_escape_init(&escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ":", test_decide, &escape));
+    test_check_render(renderer, doc, "a:b\n\\:c:\n\n> \\:q\n\n- \\:i\n");
+
+    NAOS_REQUIRE_UINT_EQ(5, escape.count);
+    test_check_call(&escape, 0, "a:b", 1, false);
+    test_check_call(&escape, 1, ":c:", 0, true);
+    test_check_call(&escape, 2, ":c:", 2, false);
+    test_check_call(&escape, 3, ":q", 0, true);
+    test_check_call(&escape, 4, ":i", 0, true);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 折り返しが有効な段落では、折り返し候補の空白（text の中、前の text の末尾、soft break）の直後は行の内容の先頭に
+ * なりうるとして判定関数に渡る。折り返さない段落の空白の直後は行の内容の先頭でない
+ */
+NAOS_TEST(text_escaper_line_start_includes_wrap_positions)
+{
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_markdown_renderer_t *plain = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = NULL;
+    test_escape_t escape;
+    test_escape_t plain_escape;
+
+    (void)test_paragraph(doc, "aaaa :b");
+    paragraph = test_paragraph(doc, "c ");
+    test_text(paragraph, ":d");
+    paragraph = test_paragraph(doc, "e");
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, ":f");
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 5;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_escape_init(&escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ":", test_decide, &escape));
+    test_check_render(renderer, doc, "aaaa\n\\:b\n\nc \\:d\n\ne \\:f\n");
+    NAOS_REQUIRE_UINT_EQ(3, escape.count);
+    test_check_call(&escape, 0, "aaaa :b", 5, true);
+    test_check_call(&escape, 1, ":d", 0, true);
+    test_check_call(&escape, 2, ":f", 0, true);
+
+    /* 折り返さない設定では、空白の直後は行の内容の先頭でない（soft break は改行なので先頭） */
+    test_escape_init(&plain_escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(plain, ":", test_decide, &plain_escape));
+    test_check_render(plain, doc, "aaaa :b\n\nc :d\n\ne\n\\:f\n");
+    NAOS_REQUIRE_UINT_EQ(3, plain_escape.count);
+    test_check_call(&plain_escape, 0, "aaaa :b", 5, false);
+    test_check_call(&plain_escape, 1, ":d", 0, false);
+    test_check_call(&plain_escape, 2, ":f", 0, true);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_markdown_renderer_destroy(plain);
+    amark_node_destroy(doc);
+}
+
+/* user_data の文字列を amark_markdown_context_write_escaped で書くフック */
+static amark_error_t test_escaped_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                       amark_node_iter_event_t event, void *user_data)
+{
+    (void)node;
+    (void)event;
+
+    return amark_markdown_context_write_escaped(ctx, amark_slice_from_cstr((const char *)user_data));
+}
+
+/* フックの amark_markdown_context_write_escaped にも適用され、判定関数にはフックが渡した text が渡る */
+NAOS_TEST(text_escaper_applies_to_write_escaped)
+{
+    static const char written[] = "~y~";
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "x");
+    test_escape_t escape;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    (void)test_kind_child(paragraph, op);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_escaped_hook, (void *)written));
+
+    test_escape_init(&escape, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", test_decide, &escape));
+    test_check_render(renderer, doc, "x\\~y\\~\n");
+    NAOS_REQUIRE_UINT_EQ(2, escape.count);
+    NAOS_CHECK_PTR_EQ(written, escape.calls[0].text.data);
+    test_check_call(&escape, 0, written, 0, false);
+    test_check_call(&escape, 1, written, 2, false);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 複数の登録は登録順に調べ、どれかが真を返せば前置する。前置が決まった後の登録は呼ばれない */
+NAOS_TEST(text_escaper_multiple_registrations)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("a~b|c");
+    test_escape_t never;
+    test_escape_t always;
+    test_escape_t last;
+
+    test_escape_init(&never, TEST_DECIDE_NEVER);
+    test_escape_init(&always, TEST_DECIDE_ALWAYS);
+    test_escape_init(&last, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", test_decide, &never));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", test_decide, &always));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", test_decide, &last));
+    test_check_render(renderer, doc, "a\\~b\\|c\n");
+    NAOS_CHECK_UINT_EQ(2, never.count);
+    NAOS_CHECK_UINT_EQ(1, always.count);
+    NAOS_CHECK_UINT_EQ(1, last.count);
+    test_check_call(&last, 0, "a~b|c", 3, false);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 引数の検査: レンダラ・文字の並びが NULL、空の並び、ASCII の句読点でない文字（英数字、空白、制御文字、非 ASCII）を
+ * 含む並びは AMARK_ERROR_INVALID_ARGUMENT で、登録を変えない。ASCII の句読点 32 文字はすべて受け付ける
+ */
+NAOS_TEST(text_escaper_rejects_invalid_arguments)
+{
+    static const char *const invalid[] = {"", "a", "~a", "0", " ", "\t", "~\n", "\x7f", "\xc3\xa9", "~\x80"};
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("a~b0 \xc3\xa9:");
+    size_t i;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_add_text_escaper(NULL, "~", NULL, NULL));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_add_text_escaper(renderer, NULL, NULL, NULL));
+    for (i = 0; i < (sizeof(invalid) / sizeof(invalid[0])); i++)
+    {
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                          amark_markdown_renderer_add_text_escaper(renderer, invalid[i], NULL, NULL));
+    }
+
+    test_check_render(renderer, doc, "a~b0 \xc3\xa9:\n");
+
+    NAOS_CHECK_INT_EQ(
+        AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", NULL, NULL));
+    test_check_render(renderer, doc, "a\\~b0 \xc3\xa9\\:\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 確保の失敗は AMARK_ERROR_NO_MEMORY で、登録を変えない（前の登録は保たれ、失敗した登録は効かない）（12.4） */
+NAOS_TEST(text_escaper_allocation_failure_keeps_renderer)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+
+    test_allocator_install();
+    renderer = test_renderer();
+    doc = test_text_document("a~b|c");
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_add_text_escaper(renderer, "~", NULL, NULL));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "a~b|c\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", NULL, NULL));
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_add_text_escaper(renderer, "|", NULL, NULL));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "a\\~b|c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
+/* 登録のないレンダラ、対象の文字が text にない登録のレンダラの出力は、既定の単発の描画と同じ */
+NAOS_TEST(text_escaper_absent_keeps_output)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+
+    (void)test_paragraph(doc, "~a~ |b| -c 1. *d* _e_ & f");
+    (void)test_paragraph(doc, "~~x~~");
+    test_check_same_as_default(renderer, doc);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "@$", NULL, NULL));
+    test_check_same_as_default(renderer, doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_hook,
     NAOS_SET_TEARDOWN(restore_default),
@@ -1471,7 +1836,16 @@ NAOS_SUITE(markdown_hook,
     NAOS_ADD_TEST(enter_only_delegate_heading_state_is_confined),
     NAOS_ADD_TEST(enter_only_delegate_paragraph_wrap_is_confined),
     NAOS_ADD_TEST(enter_only_delegate_emphasis_count_is_confined),
-    NAOS_ADD_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
+    NAOS_ADD_TEST(emphasis_plan_follows_skipped_and_delegated_nodes),
+    NAOS_ADD_TEST(text_escaper_without_decide_always_escapes),
+    NAOS_ADD_TEST(text_escaper_is_not_called_for_builtin_escapes),
+    NAOS_ADD_TEST(text_escaper_receives_text_offset_and_line_start),
+    NAOS_ADD_TEST(text_escaper_line_start_includes_wrap_positions),
+    NAOS_ADD_TEST(text_escaper_applies_to_write_escaped),
+    NAOS_ADD_TEST(text_escaper_multiple_registrations),
+    NAOS_ADD_TEST(text_escaper_rejects_invalid_arguments),
+    NAOS_ADD_TEST(text_escaper_allocation_failure_keeps_renderer),
+    NAOS_ADD_TEST(text_escaper_absent_keeps_output)
 )
 
 NAOS_MAIN(

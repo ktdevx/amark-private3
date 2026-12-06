@@ -31,11 +31,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* レンダラ: 設定の複製とフック表 */
+/* 登録したテキストのエスケープ 1 つ: 対象の文字（ASCII のバイトの集合）と判定関数 */
+typedef struct amark_md_text_escaper
+{
+    uint64_t chars[2]; /* バイト c は chars[c >> 6] のビット (c & 63) */
+    amark_markdown_text_escape_fn_t decide;
+    void *user_data;
+} amark_md_text_escaper_t;
+
+/* レンダラ: 設定の複製、フック表、テキストのエスケープの登録（登録順） */
 struct amark_markdown_renderer
 {
     amark_markdown_options_t opts;
     amark_node_walk_table_t hooks;
+    amark_md_text_escaper_t *escapers; /* 登録がなければ NULL と 0 */
+    size_t escaper_count;
+    uint64_t escaper_chars[2]; /* すべての登録の対象の文字の和集合 */
 };
 
 /* 強調の flanking の判定に使う文字の分類（空白・句読点・その他） */
@@ -322,7 +333,10 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
  * 判定は Writer の状態から、ATX 見出しの中と折り返しの有効はコンテキストから得る。entity_next_text_char が
  * 立っていれば最初の文字を数値文字参照で書き、その直後の `_` は常に前置する。wrap_enabled なら折り返し候補の
  * 空白を break_space で書く。text の端の `_`（単語内か）と空白（折り返し候補か）は、直前に組み込みの text が
- * 書いた文字（last_text_char）と flags の後の出力の判定で決め、隣接する text が 1 つにつながった木と同じにする
+ * 書いた文字（last_text_char）と flags の後の出力の判定で決め、隣接する text が 1 つにつながった木と同じにする。
+ * 表がそのまま書く文字のうちレンダラに登録したテキストのエスケープの対象の文字は、登録の判定関数が真を返せば
+ * （判定関数がなければ常に）前置する。判定関数には text 全体、位置、行の内容の先頭か（折り返し候補の空白の直後
+ * を含む）を渡す
  */
 amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags);
 

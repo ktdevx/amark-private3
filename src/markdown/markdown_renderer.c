@@ -131,6 +131,10 @@ amark_error_t amark_markdown_renderer_create(const amark_markdown_options_t *opt
     }
 
     amark_node_walk_table_init(&created->hooks);
+    created->escapers = NULL;
+    created->escaper_count = 0;
+    created->escaper_chars[0] = 0;
+    created->escaper_chars[1] = 0;
     *renderer = created;
 
     return AMARK_OK;
@@ -144,6 +148,7 @@ void amark_markdown_renderer_destroy(amark_markdown_renderer_t *renderer)
     }
 
     amark_node_walk_table_deinit(&renderer->hooks);
+    amark_free(renderer->escapers);
     amark_free(renderer);
 }
 
@@ -160,6 +165,64 @@ amark_error_t amark_markdown_renderer_set_hook(amark_markdown_renderer_t *render
     }
 
     return amark_node_walk_table_set(&renderer->hooks, kind, (amark_node_walk_hook_fn_t)render, user_data);
+}
+
+/* ASCII の句読点（CommonMark の ASCII punctuation character）か */
+static bool is_ascii_punctuation(unsigned char c)
+{
+    return ((c >= 0x21u) && (c <= 0x2Fu)) || ((c >= 0x3Au) && (c <= 0x40u)) || ((c >= 0x5Bu) && (c <= 0x60u)) ||
+           ((c >= 0x7Bu) && (c <= 0x7Eu));
+}
+
+/*
+ * テキストのエスケープの登録: 対象の文字を検証してビットの集合にし、配列の末尾に足す（登録順）。検証と確保が
+ * 済むまでレンダラを変えない。確保の失敗では realloc が元の配列を残す
+ */
+amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t *renderer, const char *chars,
+                                                       amark_markdown_text_escape_fn_t decide, void *user_data)
+{
+    amark_md_text_escaper_t entry;
+    amark_md_text_escaper_t *escapers;
+    const unsigned char *p;
+
+    if ((renderer == NULL) || (chars == NULL) || (chars[0] == '\0'))
+    {
+        return AMARK_ERROR_INVALID_ARGUMENT;
+    }
+
+    entry.chars[0] = 0;
+    entry.chars[1] = 0;
+    entry.decide = decide;
+    entry.user_data = user_data;
+    for (p = (const unsigned char *)chars; *p != 0; ++p)
+    {
+        if (!is_ascii_punctuation(*p))
+        {
+            return AMARK_ERROR_INVALID_ARGUMENT;
+        }
+
+        entry.chars[*p >> 6] |= ((uint64_t)1u) << (*p & 63u);
+    }
+
+    if (renderer->escaper_count >= (SIZE_MAX / sizeof(amark_md_text_escaper_t)))
+    {
+        return AMARK_ERROR_OVERFLOW;
+    }
+
+    escapers = (amark_md_text_escaper_t *)amark_realloc(renderer->escapers, (renderer->escaper_count + 1) *
+                                                                                sizeof(amark_md_text_escaper_t));
+    if (escapers == NULL)
+    {
+        return AMARK_ERROR_NO_MEMORY;
+    }
+
+    escapers[renderer->escaper_count] = entry;
+    renderer->escapers = escapers;
+    ++renderer->escaper_count;
+    renderer->escaper_chars[0] |= entry.chars[0];
+    renderer->escaper_chars[1] |= entry.chars[1];
+
+    return AMARK_OK;
 }
 
 amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx)
@@ -456,8 +519,12 @@ amark_error_t amark_markdown_render(const amark_node_t *root, const amark_markdo
         temporary.opts = *opts;
     }
 
-    /* 空のフック表を持つスタック上の一時レンダラ（表は確保しない） */
+    /* 空のフック表とエスケープの登録のないスタック上の一時レンダラ（確保しない） */
     amark_node_walk_table_init(&temporary.hooks);
+    temporary.escapers = NULL;
+    temporary.escaper_count = 0;
+    temporary.escaper_chars[0] = 0;
+    temporary.escaper_chars[1] = 0;
 
     return markdown_renderer_run(&temporary, root, out);
 }
