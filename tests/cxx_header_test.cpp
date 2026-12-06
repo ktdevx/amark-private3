@@ -523,6 +523,20 @@ NAOS_TEST(calls_public_api)
             amark_markdown_renderer_destroy(md_renderer);
             amark_dialect_destroy(table_dialect);
         }
+
+        /* GFM 方言プリセット: 23 個の拡張を含む、凍結されていない方言 */
+        {
+            amark_dialect_t *gfm_dialect = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_dialect_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_dialect_create(&gfm_dialect));
+            NAOS_CHECK_UINT_EQ(23u, amark_dialect_get_extension_count(gfm_dialect));
+            NAOS_CHECK_FALSE(amark_dialect_is_frozen(gfm_dialect));
+            NAOS_CHECK_NOT_NULL(
+                amark_dialect_find_extension(gfm_dialect, amark_slice_from_cstr(AMARK_SYNTAX_STRONG_MERGE_NAME)));
+
+            amark_dialect_destroy(gfm_dialect);
+        }
     }
 }
 

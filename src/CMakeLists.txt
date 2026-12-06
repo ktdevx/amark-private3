@@ -185,6 +185,12 @@ target_sources(amark PRIVATE
     syntax/syntax_markdown.c
 )
 
+# gfm: GFM 方言プリセット（src/gfm/。規則の公開の生成関数だけで 23 規則の方言を組み立てる。公開関数は amark/gfm.h で
+# 宣言する。CommonMark 方言プリセットに依存しない）
+target_sources(amark PRIVATE
+    gfm/gfm_dialect.c
+)
+
 # commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c

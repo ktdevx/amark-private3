@@ -394,3 +394,9 @@ amark_target_warnings(amark_syntax_strikethrough_test)
 naos_add_executable(amark_syntax_task_list_item_test SOURCES syntax_task_list_item_test.c
     LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_syntax_task_list_item_test)
+
+# gfm: GFM 方言プリセットのテスト。23 個の拡張の名前と順、規則の拡張名での取り外し、CommonMark 方言に一部の規則だけを
+# 足した方言、拡張の記法を含まない入力と CommonMark 方言の木と HTML の一致、凍結前の自作の拡張の追加、方言を保持した
+# 通常のパースで拡張のノードを含む文書が得られること、空ポインタの拒否、方言の生成の確保の失敗の注入。公開 API だけを使う
+naos_add_executable(amark_gfm_dialect_test SOURCES gfm_dialect_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_dialect_test)
