@@ -386,6 +386,23 @@ NAOS_TEST(calls_public_api)
             amark_node_destroy(table);
             amark_extension_destroy(table_ext);
         }
+
+        /* 取り消し線の規則: 生成関数と、種別のノードの作成 */
+        {
+            amark_extension_t *strike_ext = nullptr;
+            amark_node_t *strike = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_strikethrough_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strikethrough_create(&strike_ext));
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK,
+                amark_node_create_with_kind(
+                    amark_extension_find_kind(strike_ext, amark_slice_from_cstr(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)),
+                    &strike));
+
+            amark_node_destroy(strike);
+            amark_extension_destroy(strike_ext);
+        }
     }
 }
 

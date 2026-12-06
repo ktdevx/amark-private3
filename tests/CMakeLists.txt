@@ -340,3 +340,10 @@ naos_add_executable(amark_syntax_table_test
     LIBRARIES Amark::amark amark_test_support)
 target_include_directories(amark_syntax_table_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 amark_target_warnings(amark_syntax_table_test)
+
+# gfm: 取り消し線の規則のテスト。生成関数とノード種別、API での木の組み立てと、取り消し線だけを足した CommonMark
+# 方言でのインライン構文（GFM 仕様の strikethrough の 2 例、長さ 2 以外の並び、flanking、強調・リンクとの入れ子、
+# コードスパン・オートリンク・生 HTML の優先、ブロックをまたがないこと、行頭のフェンス、1 バイトずつの供給）
+naos_add_executable(amark_syntax_strikethrough_test SOURCES syntax_strikethrough_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_strikethrough_test)
