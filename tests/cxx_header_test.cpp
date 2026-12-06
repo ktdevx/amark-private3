@@ -442,6 +442,22 @@ NAOS_TEST(calls_public_api)
             amark_node_destroy(item);
             amark_extension_destroy(task_ext);
         }
+
+        /* 出力だけの規則 tagfilter と strong_merge: 生成関数（ノード種別を持たない） */
+        {
+            amark_extension_t *tagfilter_ext = nullptr;
+            amark_extension_t *strong_merge_ext = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_tagfilter_create(nullptr));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_strong_merge_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_tagfilter_create(&tagfilter_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strong_merge_create(&strong_merge_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(tagfilter_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(strong_merge_ext));
+
+            amark_extension_destroy(strong_merge_ext);
+            amark_extension_destroy(tagfilter_ext);
+        }
     }
 }
 

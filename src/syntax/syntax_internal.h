@@ -346,4 +346,16 @@ size_t amark_syntax_scan_extended_url(amark_slice_t text, size_t offset, bool *i
  */
 bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lower_bound, size_t *start, size_t *end);
 
+/* ---- tagfilter のタグの照合（src/syntax/syntax_tagfilter.c） ---- */
+
+/*
+ * html[offset] が '<' のとき、そこから tagfilter の対象のタグが始まるか（GFM 仕様の 6.11 Disallowed Raw HTML）。
+ * 照合: `<`、省略可能な `/`、9 つの名前（title、textarea、style、xmp、iframe、noembed、noframes、script、
+ * plaintext）のいずれか（ASCII の範囲で大文字小文字を区別しない）、その直後が空白文字（GFM 仕様の whitespace
+ * character: スペース、タブ、LF、VT、FF、CR）、`>`、`/>` のいずれか。名前（または名前の後の `/`）で内容が
+ * 終わる場合は照合しない。offset が html.len 以上か '<' でなければ偽。読むのは offset から高々 13 バイトで、
+ * 確保しない。利用者は gfm の HTML の出力（tagfilter のフック）
+ */
+bool amark_syntax_tagfilter_matches(amark_slice_t html, size_t offset);
+
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */

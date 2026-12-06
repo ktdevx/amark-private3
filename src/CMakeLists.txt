@@ -164,6 +164,13 @@ target_sources(amark PRIVATE
     syntax/syntax_strikethrough.c
     syntax/syntax_task_list_item.c
     syntax/syntax_extended_autolink.c
+    syntax/syntax_strong_merge.c
+)
+
+# gfm: 出力だけの規則 tagfilter と、tagfilter のタグの照合（amark_syntax_tagfilter_matches は宣言に AMARK_API を
+# 付けないため動的ライブラリから export しない）
+target_sources(amark PRIVATE
+    syntax/syntax_tagfilter.c
 )
 
 # commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）

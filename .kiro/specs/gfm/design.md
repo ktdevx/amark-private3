@@ -617,7 +617,7 @@ bool amark_syntax_tagfilter_matches(amark_slice_t html, size_t offset);
 | `strikethrough` | `<del>` | `</del>` |
 | `task_list_marker` | 未チェックは `<input disabled="" type="checkbox"> `、チェック済みは `<input checked="" disabled="" type="checkbox"> `（末尾にスペース 1 個） | — |
 | STRONG（`strong_merge`） | 親が STRONG なら何も書かない。そうでなければ既定の出力 | 同じ |
-| HTML_INLINE、HTML_BLOCK（`tagfilter`） | 生 HTML を許可していなければ既定の出力。許可していれば literal を走査し、照合した `<` を `&lt;` に、それ以外をそのまま書く。HTML_BLOCK は前後で改行を確保する | — |
+| HTML_INLINE、HTML_BLOCK（`tagfilter`） | 生 HTML を許可していなければ既定の出力。許可していれば、HTML_INLINE は literal の先頭（offset 0）だけを照合し（インラインの生 HTML は 1 つのタグなので、属性値やコメントの中の `<` はタグではない）、HTML_BLOCK は literal の中のすべての `<` を照合する（cmark-gfm と同じ）。照合した `<` を `&lt;` に、それ以外をそのまま書く。HTML_BLOCK は前後で改行を確保する | — |
 
 - セルと取り消し線の子は html-renderer の組み込みの出力がそのまま書く（8.9）
 - フックは `user_data` を使わない。ヘッダ行かどうか、次の兄弟の有無、セルの揃えは木から定数時間で読む
@@ -761,7 +761,7 @@ int test_gfm_markdown_renderer_create(const amark_dialect_t *dialect, const amar
 | 連続する `@` | `a@b.c@d.e` は `b.c@d.e` をリンクにする |
 | URL のドメインの ASCII でない文字 | 「alphanumeric」に定義がないため、Unicode の空白でも句読点でもない ASCII でない文字を区間の文字とする（`www.例え.jp`、`https://bücher.de` はリンク。cmark-gfm は ASCII でない文字の 2 バイト目でドメインの読みを終えるのでその後の `_` を数えないが、本仕様は文字単位で読み、`www.a.é_x` はリンクにならない） |
 | メールアドレスの英数字 | ASCII の英数字だけ（`é@a.b`、`a@b.é` はリンクにならない） |
-| tagfilter のタグ | 閉じタグ（`</script>`）と自己終了（`<title/>`）も対象。名前の直後が空白・`>`・`/>` のときだけ |
+| tagfilter のタグ | 閉じタグ（`</script>`）と自己終了（`<title/>`）も対象。名前の直後が空白・`>`・`/>` のときだけ。インラインの生 HTML は先頭だけ（`a <a title="<script>"> b` は変えない）、HTML ブロックは中のすべての `<`（`<!-- <script> -->` も置き換える）を照合する |
 | 入れ子の strong | 親が strong である strong のタグを出さない（間に em などがあれば出す） |
 
 ### 仕様と実装が食い違い、仕様に合わせた箇所
@@ -781,6 +781,7 @@ int test_gfm_markdown_renderer_create(const amark_dialect_t *dialect, const amar
 | ドメインの空の区間 | 区間は 1 文字以上（`www..a`、`a@.b.c` はリンクにならない） | 空の区間を許す |
 | メールアドレスの最後の文字 | `-` と `_` 以外なら数字でもよい（`a@b.c1` はリンク） | 英字か `.` だけ |
 | 成立しなかった `@` の後のメールアドレスの始まり | ローカル部は `@` の左へ、同じテキストで直前に成立したアドレスの終わり（なければテキストの先頭）まで英数字と `.-_+` を読む。成立しなかった `@` の右で読んだ文字もローカル部に入る（`a@b.@c.d` は `b.@c.d`、`a@b..c@d.e` は `b..c@d.e` をリンクにする） | 右へのドメインの読みが英数字の続かない `.` で止まって不成立になると、そこまで読んだ文字を次の `@` のローカル部に含めない（`a@b.@c.d` は `.@c.d`、`a@b..c@d.e` は `..c@d.e` をリンクにする） |
+| tagfilter のタグ名の後の空白 | GFM 仕様の whitespace character（スペース、タブ、LF、VT、FF、CR）。`<title\v>` も対象（CommonMark の生 HTML のタグの中の空白はスペース・タブ・改行だけなので、違いが出るのは HTML ブロックの中だけ） | VT と FF を空白としない |
 | タスクのマーカーの後 | マーカーの後に、段落の内容として 1 個以上の空白文字と空白以外の内容が要る。段落の行末の空白は内容に含まれないので `- [x]` も `- [x]   ` もタスクではない。改行も空白文字なので `- [x]` / `  b` はタスクになり、改行を含む後続の空白をすべて読み進める | 行末に空白があれば内容がなくてもタスクになる（`- [x]   `）。`- [x]` / `  b` はタスクにならない |
 | マーカーの中の空白文字 | スペース以外の空白文字（タブ、改行など）も未チェックのマーカーになる（`- [\t] b`、`- [` / `  ] b`） | スペースだけ |
 | 項目の最初のブロックが段落でない | `- [x] a` / `  ---`（Setext 見出し）はタスクではない | タスクになり、中身は見出しになる |
