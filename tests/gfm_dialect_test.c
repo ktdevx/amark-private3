@@ -18,14 +18,21 @@
  *   規則の生成関数で同じ順に並べた方言と同じ木になること
  * - 途中の失敗（要件 2.8 の方言の生成の部分）: 確保の失敗を 1 回ずつずらして注入し、作りかけの方言と拡張が残らず
  *   出力先が変わらないこと
+ * - HTML への簡易変換（amark_gfm_convert_to_html。要件 2.5〜2.9、11.4）: 拡張の記法・tagfilter・入れ子の strong を
+ *   含む入力の期待の HTML、出力先の既存の内容の後ろへの追記、利用者が同じ手順を書いた場合との一致、既定の設定で
+ *   生 HTML と危険な URL を出さないこと、引数の誤りで出力先が変わらないこと、拡張の記法と入れ子の strong を
+ *   含まない入力で CommonMark の簡易変換と同じ HTML になること、確保の失敗を 1 回ずつずらして注入し、出力先が
+ *   呼び出し前の内容に戻り確保したものが残らないこと
  */
 #include <amark/block_syntax.h>
 #include <amark/buffer.h>
 #include <amark/cmark.h>
+#include <amark/cmark_html.h>
 #include <amark/dialect.h>
 #include <amark/error.h>
 #include <amark/extension.h>
 #include <amark/gfm.h>
+#include <amark/gfm_html.h>
 #include <amark/html.h>
 #include <amark/memory.h>
 #include <amark/node.h>
@@ -791,6 +798,325 @@ NAOS_TEST(dialect_create_failure_releases_everything)
     NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
 }
 
+/* ---- HTML への簡易変換（2.5〜2.9、11.4） ---- */
+
+/*
+ * 表・取り消し線・タスクリスト・拡張オートリンク（www. とメールアドレス）・tagfilter の対象のタグ（HTML_INLINE と
+ * HTML_BLOCK）・入れ子の strong・危険な URL を含む入力
+ */
+static const char test_convert_input[] = "| a | b |\n| :- | -: |\n| ~~c~~ | **__d__** |\n\n"
+                                         "- [x] done www.example.com/x?y.\n- [ ] todo x@y.z\n\n"
+                                         "x <xmp> ****s**** [l](javascript:alert(1))\n\n<iframe src=\"u\">\n";
+
+/* test_convert_input の表とタスクリストの HTML（設定によらない） */
+#define TEST_CONVERT_TABLE_AND_LIST_HTML                                                                 \
+    "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n"   \
+    "<tbody>\n<tr>\n<td align=\"left\"><del>c</del></td>\n<td align=\"right\"><strong>d</strong></td>\n" \
+    "</tr>\n</tbody>\n</table>\n"                                                                        \
+    "<ul>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> done "                               \
+    "<a href=\"http://www.example.com/x?y\">www.example.com/x?y</a>.</li>\n"                             \
+    "<li><input disabled=\"\" type=\"checkbox\"> todo <a href=\"mailto:x@y.z\">x@y.z</a></li>\n</ul>\n"
+
+/* 既定の設定（生 HTML と危険な URL を出力しない）での test_convert_input の HTML */
+#define TEST_CONVERT_DEFAULT_HTML                                                \
+    TEST_CONVERT_TABLE_AND_LIST_HTML                                             \
+    "<p>x <!-- raw HTML omitted --> <strong>s</strong> <a href=\"\">l</a></p>\n" \
+    "<!-- raw HTML omitted -->\n"
+
+/* 生 HTML と危険な URL を許可した設定での test_convert_input の HTML（tagfilter の対象のタグの < は &lt; になる） */
+#define TEST_CONVERT_UNSAFE_HTML                                                   \
+    TEST_CONVERT_TABLE_AND_LIST_HTML                                               \
+    "<p>x &lt;xmp> <strong>s</strong> <a href=\"javascript:alert(1)\">l</a></p>\n" \
+    "&lt;iframe src=\"u\">\n"
+
+/* 生 HTML と危険な URL を許可した HTML の設定を作る */
+static void test_unsafe_html_options(amark_html_options_t *opts)
+{
+    amark_html_options_init(opts);
+    opts->allow_raw_html = true;
+    opts->allow_dangerous_urls = true;
+}
+
+/* 簡易変換で data を変換した結果を、既存の内容 prefix の後ろに追記した out の内容と比べる */
+static void test_expect_convert(const char *data, size_t len, const amark_html_options_t *html_opts, const char *prefix,
+                                const char *expected)
+{
+    amark_buffer_t out;
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, prefix));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_convert_to_html(data, len, NULL, html_opts, &out));
+    NAOS_REQUIRE_NOT_NULL(out.data);
+    NAOS_CHECK_UINT_EQ(strlen(expected), out.len);
+    NAOS_CHECK_STR_EQ(expected, out.data);
+    amark_buffer_deinit(&out);
+}
+
+/*
+ * 利用者が同じ手順（方言の生成、amark_parser_parse、レンダラの生成、amark_syntax_html_register、描画）を書いて data を
+ * HTML にした結果を out に書く（呼び出し側が amark_buffer_deinit で解放する）
+ */
+static void test_manual_steps_html(const char *data, size_t len, const amark_parser_options_t *parse_opts,
+                                   const amark_html_options_t *html_opts, amark_buffer_t *out)
+{
+    amark_dialect_t *dialect = NULL;
+    amark_node_t *doc = NULL;
+    amark_html_renderer_t *renderer = NULL;
+
+    amark_buffer_init(out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_dialect_create(&dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(dialect, data, len, parse_opts, &doc));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(html_opts, &renderer));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(renderer, dialect));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(renderer, doc, out));
+    amark_html_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_dialect_destroy(dialect);
+}
+
+NAOS_TEST(convert_produces_gfm_html)
+{
+    amark_html_options_t html_opts;
+
+    /* 既定の設定: 拡張のノード、入れ子の strong の HTML が出て、生 HTML と危険な URL は出ない（2.5、2.6） */
+    test_expect_convert(LIT(test_convert_input), NULL, "", TEST_CONVERT_DEFAULT_HTML);
+
+    /* 生 HTML を許可すると tagfilter の対象のタグの < が &lt; になる（2.5） */
+    test_unsafe_html_options(&html_opts);
+    test_expect_convert(LIT(test_convert_input), &html_opts, "", TEST_CONVERT_UNSAFE_HTML);
+}
+
+NAOS_TEST(convert_appends_to_existing_content)
+{
+    amark_html_options_t html_opts;
+
+    /* 既存の内容の後ろに追記する（2.5） */
+    test_expect_convert(LIT(test_convert_input), NULL, "pre:", "pre:" TEST_CONVERT_DEFAULT_HTML);
+    test_unsafe_html_options(&html_opts);
+    test_expect_convert(LIT("~~a~~\n"), &html_opts, "<hr />\n", "<hr />\n<p><del>a</del></p>\n");
+
+    /* 空の入力は何も追記しない */
+    test_expect_convert(NULL, 0, NULL, "keep", "keep");
+    test_expect_convert(LIT(""), NULL, "keep", "keep");
+}
+
+NAOS_TEST(convert_equals_manual_steps)
+{
+    amark_parser_options_t parse_opts;
+    amark_html_options_t unsafe_opts;
+    amark_html_options_t hardbreak_opts;
+    const amark_html_options_t *const html_opts_list[] = {NULL, &unsafe_opts, &hardbreak_opts};
+    const char *const inputs[] = {
+        test_convert_input, test_extension_input, test_plain_inputs[0], "a\nb ~~c\nd~~ <title>\n", "",
+    };
+    size_t i;
+    size_t j;
+
+    test_unsafe_html_options(&unsafe_opts);
+    test_unsafe_html_options(&hardbreak_opts);
+    hardbreak_opts.softbreak = AMARK_HTML_SOFTBREAK_HARDBREAK;
+    amark_parser_options_init(&parse_opts);
+
+    /* 同じ入力と設定では、利用者が手順を書いた場合と同一の HTML になる（2.9） */
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        size_t len = strlen(inputs[i]);
+
+        for (j = 0; j < sizeof(html_opts_list) / sizeof(html_opts_list[0]); j++)
+        {
+            const amark_parser_options_t *popts = ((j % 2) == 0) ? NULL : &parse_opts;
+            amark_buffer_t expected;
+            amark_buffer_t out;
+
+            test_manual_steps_html(inputs[i], len, popts, html_opts_list[j], &expected);
+            amark_buffer_init(&out);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_convert_to_html(inputs[i], len, popts, html_opts_list[j], &out));
+            NAOS_CHECK_UINT_EQ(expected.len, out.len);
+            NAOS_CHECK_TRUE((expected.len == 0) || (memcmp(expected.data, out.data, expected.len) == 0));
+            amark_buffer_deinit(&out);
+            amark_buffer_deinit(&expected);
+        }
+    }
+}
+
+NAOS_TEST(convert_defaults_are_safe)
+{
+    static const char input[] = "<div>x</div>\n\n<b>i</b> [l](javascript:alert(1)) ![m](vbscript:x) "
+                                "<https://a.b> www.c.d\n";
+    amark_html_options_t html_opts;
+
+    /* 既定（html_opts が NULL）では生 HTML を出さず、危険な URL の href / src を空にする（2.6） */
+    test_expect_convert(LIT(input), NULL, "",
+                        "<!-- raw HTML omitted -->\n<p><!-- raw HTML omitted -->i<!-- raw HTML omitted --> "
+                        "<a href=\"\">l</a> <img src=\"\" alt=\"m\" /> <a href=\"https://a.b\">https://a.b</a> "
+                        "<a href=\"http://www.c.d\">www.c.d</a></p>\n");
+
+    /* 初期化しただけの設定も既定と同じ */
+    amark_html_options_init(&html_opts);
+    test_expect_convert(LIT(test_convert_input), &html_opts, "", TEST_CONVERT_DEFAULT_HTML);
+
+    /* 明示的に許可したときだけ出力する */
+    test_unsafe_html_options(&html_opts);
+    test_expect_convert(LIT(input), &html_opts, "",
+                        "<div>x</div>\n<p><b>i</b> <a href=\"javascript:alert(1)\">l</a> "
+                        "<img src=\"vbscript:x\" alt=\"m\" /> <a href=\"https://a.b\">https://a.b</a> "
+                        "<a href=\"http://www.c.d\">www.c.d</a></p>\n");
+}
+
+NAOS_TEST(convert_rejects_invalid_arguments)
+{
+    amark_parser_options_t parse_opts;
+    amark_html_options_t html_opts;
+    amark_buffer_t out;
+    size_t live_before;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_convert_to_html(LIT("a"), NULL, NULL, NULL));
+
+    /* 空の出力先は確保されず空のまま（2.7） */
+    amark_buffer_init(&out);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_convert_to_html(NULL, 1, NULL, NULL, &out));
+    NAOS_CHECK_UINT_EQ(0u, out.len);
+    NAOS_CHECK_NULL(out.data);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().allocations);
+
+    /* 既存の内容がある出力先は変わらない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, "keep"));
+    live_before = test_allocator_stats().live;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_convert_to_html(NULL, 1, NULL, NULL, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 不正な HTML の設定（未定義の softbreak）は html-renderer が拒否する */
+    amark_html_options_init(&html_opts);
+    html_opts.softbreak = (amark_html_softbreak_t)99;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_gfm_convert_to_html(LIT(test_convert_input), NULL, &html_opts, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 不正な解析オプションは parser-core が拒否する */
+    amark_parser_options_init(&parse_opts);
+    parse_opts.max_bracket_depth = 0;
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_gfm_convert_to_html(LIT(test_convert_input), &parse_opts, NULL, &out));
+    NAOS_CHECK_UINT_EQ(4u, out.len);
+    NAOS_CHECK_STR_EQ("keep", out.data);
+
+    /* 失敗した呼び出しは確保したものを残さない */
+    NAOS_CHECK_UINT_EQ(live_before, test_allocator_stats().live);
+    amark_buffer_deinit(&out);
+}
+
+NAOS_TEST(convert_without_extension_syntax_equals_cmark_convert)
+{
+    amark_html_options_t unsafe_opts;
+    size_t i;
+
+    test_unsafe_html_options(&unsafe_opts);
+
+    /* 拡張の記法と入れ子の strong を含まない入力は、CommonMark の簡易変換と同じ HTML になる（11.4） */
+    for (i = 0; i < TEST_PLAIN_INPUT_COUNT; i++)
+    {
+        const char *input = test_plain_inputs[i];
+        size_t len = strlen(input);
+        size_t j;
+
+        for (j = 0; j < 2; j++)
+        {
+            const amark_html_options_t *html_opts = (j == 0) ? NULL : &unsafe_opts;
+            amark_buffer_t gfm_html;
+            amark_buffer_t cmark_html;
+
+            amark_buffer_init(&gfm_html);
+            amark_buffer_init(&cmark_html);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&gfm_html, "pre:"));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&cmark_html, "pre:"));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_convert_to_html(input, len, NULL, html_opts, &gfm_html));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_convert_to_html(input, len, NULL, html_opts, &cmark_html));
+            NAOS_CHECK_UINT_EQ(cmark_html.len, gfm_html.len);
+            NAOS_CHECK_TRUE(memcmp(cmark_html.data, gfm_html.data, cmark_html.len) == 0);
+            amark_buffer_deinit(&gfm_html);
+            amark_buffer_deinit(&cmark_html);
+        }
+    }
+
+    /* 入れ子の strong だけは CommonMark の簡易変換と違い、タグを 1 組にする */
+    test_expect_convert(LIT("****a****\n"), NULL, "", "<p><strong>a</strong></p>\n");
+}
+
+NAOS_TEST(convert_failure_restores_output)
+{
+    amark_html_options_t html_opts;
+    size_t pass;
+
+    test_unsafe_html_options(&html_opts);
+
+    /* 空の出力先（pass 0）と既存の内容がある出力先（pass 1）の両方で、確保の n 回目の失敗を順に注入する（2.8） */
+    for (pass = 0; pass < 2; pass++)
+    {
+        const char *prefix = (pass == 0) ? "" : "pre:";
+        size_t prefix_len = strlen(prefix);
+        size_t successes;
+        size_t failed = 0;
+
+        for (successes = 0;; successes++)
+        {
+            amark_buffer_t out;
+            size_t live_before;
+            amark_error_t err;
+
+            amark_buffer_init(&out);
+            if (prefix_len > 0)
+            {
+                NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&out, prefix));
+            }
+
+            live_before = test_allocator_stats().live;
+
+            test_allocator_fail_after(successes);
+            err = amark_gfm_convert_to_html(LIT(test_convert_input), NULL, &html_opts, &out);
+            test_allocator_never_fail();
+
+            if (err == AMARK_OK)
+            {
+                NAOS_REQUIRE_NOT_NULL(out.data);
+                NAOS_CHECK_UINT_EQ(prefix_len + strlen(TEST_CONVERT_UNSAFE_HTML), out.len);
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data, prefix, prefix_len));
+                NAOS_CHECK_STR_EQ(TEST_CONVERT_UNSAFE_HTML, out.data + prefix_len);
+                amark_buffer_deinit(&out);
+                break;
+            }
+
+            /*
+             * 出力先は呼び出し前の内容（len と data[0..len]）に戻る。容量の増加は残ってよい（amark/gfm_html.h の契約）
+             * ため、空の出力先には領域が 1 つ残りうるが、出力先のブロックのほかに生存ブロックは残らない
+             */
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, err);
+            NAOS_CHECK_UINT_EQ(prefix_len, out.len);
+
+            if (out.data != NULL)
+            {
+                NAOS_CHECK_INT_EQ(0, memcmp(out.data, prefix, prefix_len + 1));
+            }
+            else
+            {
+                NAOS_CHECK_UINT_EQ(0u, prefix_len);
+            }
+
+            NAOS_CHECK_UINT_EQ(live_before + (((prefix_len == 0) && (out.data != NULL)) ? 1u : 0u),
+                               test_allocator_stats().live);
+            amark_buffer_deinit(&out);
+            NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+            failed++;
+        }
+
+        /* 方言の生成、解析、レンダラの生成、HTML の登録、描画のそれぞれに確保がある */
+        NAOS_CHECK_UINT_GT(failed, TEST_RULE_COUNT);
+    }
+
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().live);
+}
+
 /* clang-format off */
 NAOS_SUITE(gfm_dialect,
     NAOS_SET_SETUP(install_allocator),
@@ -811,7 +1137,14 @@ NAOS_SUITE(gfm_dialect,
     NAOS_ADD_TEST(cmark_with_task_list_item_only_interprets_tasks),
     NAOS_ADD_TEST(input_without_extension_syntax_equals_cmark),
     NAOS_ADD_TEST(preset_equals_dialect_built_from_rules),
-    NAOS_ADD_TEST(dialect_create_failure_releases_everything)
+    NAOS_ADD_TEST(dialect_create_failure_releases_everything),
+    NAOS_ADD_TEST(convert_produces_gfm_html),
+    NAOS_ADD_TEST(convert_appends_to_existing_content),
+    NAOS_ADD_TEST(convert_equals_manual_steps),
+    NAOS_ADD_TEST(convert_defaults_are_safe),
+    NAOS_ADD_TEST(convert_rejects_invalid_arguments),
+    NAOS_ADD_TEST(convert_without_extension_syntax_equals_cmark_convert),
+    NAOS_ADD_TEST(convert_failure_restores_output)
 )
 
 NAOS_MAIN(

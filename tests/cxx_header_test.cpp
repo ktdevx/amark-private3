@@ -537,6 +537,25 @@ NAOS_TEST(calls_public_api)
 
             amark_dialect_destroy(gfm_dialect);
         }
+
+        /* HTML への簡易変換: 既存の内容の後ろに、拡張のノードと入れ子の strong の HTML を追記する */
+        {
+            static const char gfm_input[] = "a|b\n-|-\n~~c~~|****d****\n";
+            amark_buffer_t gfm_out;
+
+            amark_buffer_init(&gfm_out);
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                              amark_gfm_convert_to_html(gfm_input, sizeof(gfm_input) - 1, nullptr, nullptr, nullptr));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&gfm_out, "pre:"));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_gfm_convert_to_html(gfm_input, sizeof(gfm_input) - 1, nullptr, nullptr, &gfm_out));
+            NAOS_CHECK_TRUE(
+                (gfm_out.data != nullptr) &&
+                (std::strcmp(gfm_out.data, "pre:<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n"
+                                           "</thead>\n<tbody>\n<tr>\n<td><del>c</del></td>\n"
+                                           "<td><strong>d</strong></td>\n</tr>\n</tbody>\n</table>\n") == 0));
+            amark_buffer_deinit(&gfm_out);
+        }
     }
 }
 

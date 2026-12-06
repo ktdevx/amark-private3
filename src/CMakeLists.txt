@@ -191,6 +191,12 @@ target_sources(amark PRIVATE
     gfm/gfm_dialect.c
 )
 
+# gfm: HTML への簡易変換 GfmConvert（方言の生成、解析、レンダラの生成、HTML の登録、描画。公開関数は amark/gfm_html.h で
+# 宣言する。amark/html.h を include する）
+target_sources(amark PRIVATE
+    gfm/gfm_convert.c
+)
+
 # commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c
