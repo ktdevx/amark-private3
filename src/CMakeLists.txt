@@ -179,6 +179,12 @@ target_sources(amark PRIVATE
     syntax/syntax_html.c
 )
 
+# gfm: 出力の結び付け MarkdownBinding（方言に入っている GFM の規則の Markdown のフックとテキストのエスケープの登録。
+# 公開関数は amark/syntax_markdown.h で宣言する。amark/markdown.h を include する）
+target_sources(amark PRIVATE
+    syntax/syntax_markdown.c
+)
+
 # commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c

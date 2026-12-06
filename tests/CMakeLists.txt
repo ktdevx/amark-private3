@@ -370,6 +370,14 @@ target_include_directories(amark_syntax_gfm_html_test PRIVATE ${PROJECT_SOURCE_D
 amark_target_warnings(amark_syntax_gfm_html_test)
 target_compile_definitions(amark_syntax_gfm_html_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
 
+# gfm: Markdown 出力に関わるテスト。Markdown の登録関数と、表のフック・区切り行に見える行のエスケープ（手組みの表と
+# 段落の出力、テーブルを足した方言で解析し直した木の一致、フックの上書き、確保の失敗、固定した GFM 仕様の table の例の
+# 往復）。公開 API だけを使う
+naos_add_executable(amark_syntax_gfm_markdown_test SOURCES syntax_gfm_markdown_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_gfm_markdown_test)
+target_compile_definitions(amark_syntax_gfm_markdown_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
 # gfm: 取り消し線の規則のテスト。生成関数とノード種別、API での木の組み立てと、取り消し線だけを足した CommonMark
 # 方言でのインライン構文（GFM 仕様の strikethrough の 2 例、長さ 2 以外の並び、flanking、強調・リンクとの入れ子、
 # コードスパン・オートリンク・生 HTML の優先、ブロックをまたがないこと、行頭のフェンス、1 バイトずつの供給）

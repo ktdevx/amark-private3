@@ -492,6 +492,33 @@ NAOS_TEST(calls_public_api)
             amark_html_renderer_destroy(gfm_renderer);
             amark_dialect_destroy(strike_dialect);
         }
+
+        /* Markdown の登録関数: テーブルを足した方言のフックを登録し、表が Markdown の表として出力される */
+        {
+            amark_dialect_t *table_dialect = nullptr;
+            amark_extension_t *table_ext = nullptr;
+            amark_markdown_renderer_t *md_renderer = nullptr;
+            amark_node_t *table_doc = nullptr;
+            amark_buffer_t table_out;
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&table_dialect));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&table_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(table_dialect, table_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(nullptr, &md_renderer));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_markdown_register(nullptr, table_dialect));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_markdown_register(md_renderer, nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(md_renderer, table_dialect));
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(table_dialect, "a|b\n-|:-\n", 9, nullptr, &table_doc));
+            amark_buffer_init(&table_out);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_render(md_renderer, table_doc, &table_out));
+            NAOS_CHECK_STR_EQ("| a | b |\n| --- | :-- |\n", table_out.data);
+
+            amark_buffer_deinit(&table_out);
+            amark_node_destroy(table_doc);
+            amark_markdown_renderer_destroy(md_renderer);
+            amark_dialect_destroy(table_dialect);
+        }
     }
 }
 
