@@ -141,6 +141,22 @@ GitHub Actions で 3 OS すべてについて、静的・動的の両方をビ�
 - バージョンの唯一の出所は手書きの `include/amark/version.h`（`AMARK_VERSION_MAJOR` / `MINOR` / `PATCH`）。トップレベルの `CMakeLists.txt` が `project()` の前にそこから読む
 - リリース: `include/amark/version.h` の 3 つの数値を上げてマージ → `vX.Y.Z` タグを push → タグと `version.h` のバージョンの一致確認と全ジョブの成功の後に `gh release create` で公開
 
+### 互換性の方針
+
+利用者はライブラリのバージョンを固定すれば、API と解析結果・出力の両方を固定できる。互換性を崩す変更は、`include/amark/version.h` のバージョンの上げ方で知らせる。「非互換」は 1.0 以降は MAJOR、0.x の間は MINOR を上げる。PATCH は互換な変更だけにする。
+
+| 変更 | 扱い |
+|---|---|
+| 公開 API・ABI の非互換な変更 | 非互換 |
+| 対象の仕様の版の変更（CommonMark、GFM、GFM の参照実装） | 非互換（解析結果と出力が変わる） |
+| 生成した表の出典の版の変更（Unicode、entities.json） | 非互換（文字の分類と参照の解決が変わる） |
+| 同じ仕様の版の中で、仕様に合っていなかった解析結果・出力を直す | 互換（約束どおりの挙動にする修正） |
+| Markdown 出力の形式（どの仕様も決めない部分）の変更 | 未定（正規形の文書化と出力の固定テストを整えるときに決める） |
+
+- 対象の仕様の版は、ヘッダのマクロ（`AMARK_CMARK_SPEC_VERSION`、`AMARK_GFM_SPEC_VERSION`、`AMARK_GFM_REFERENCE_VERSION`）と、同じ値を返す実行時の関数（`amark_cmark_spec_version`、`amark_gfm_spec_version`、`amark_gfm_reference_version`）で公開する。マクロはコンパイル時に見たヘッダの版、関数はリンクしたライブラリの版である（動的ライブラリの差し替えで食い違いうる）
+- 版を上げるときは、マクロ、固定した仕様のテキスト（`tests/data/`）、適合テスト、該当 spec の改訂を同じ変更で行い、リリースノートに対象の版の変更を明記する
+- 1 つのライブラリで複数の仕様の版を選べるようにはしない（方言プリセットは常に 1 つの版に従う）。版を上げたときに直前の系列の保守（セキュリティ修正の移植）を行うかは、そのときに判断する
+
 ## Development Environment
 
 ### Required Tools
@@ -186,4 +202,4 @@ GitHub Actions で 3 OS すべてについて、静的・動的の両方をビ�
 ---
 _Document standards and patterns, not every dependency_
 
-_updated_at: 2026-12-06 — gfm の実装に同期: 拡張の出力の登録関数と Markdown レンダラの拡張の口、GFM の適合テストの条件と仕様の解釈の記録、往復テストの基準を追記。2026-11-27 — foundation の実装に同期: Common Commands に `CMAKE_BUILD_TYPE=Release` と利用者確認を追加、`AMARK_BUILD_TESTS` に `BUILD_TESTING` の条件を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。foundation の設計に合わせて命名例（`void amark_buffer_init`、出力引数の `amark_node_create`）とコード例を修正し、エラーコード一覧表の規則、所有権規約、ビルドオプション、検査する規約としない規約、CI とリリースを追記。foundation の設計レビューに合わせ、アロケータの形とサイズ 0 の規則、`AMARK_ERROR_LIST` によるエラーコードの規則、手書きの `version.h` を出所とするリリース手順に更新_
+_updated_at: 2026-12-07 — 互換性の方針（バージョンで知らせる変更の分類、仕様の版のマクロと実行時の関数、版を上げるときの手順）を追記。2026-12-06 — gfm の実装に同期: 拡張の出力の登録関数と Markdown レンダラの拡張の口、GFM の適合テストの条件と仕様の解釈の記録、往復テストの基準を追記。2026-11-27 — foundation の実装に同期: Common Commands に `CMAKE_BUILD_TYPE=Release` と利用者確認を追加、`AMARK_BUILD_TESTS` に `BUILD_TESTING` の条件を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。foundation の設計に合わせて命名例（`void amark_buffer_init`、出力引数の `amark_node_create`）とコード例を修正し、エラーコード一覧表の規則、所有権規約、ビルドオプション、検査する規約としない規約、CI とリリースを追記。foundation の設計レビューに合わせ、アロケータの形とサイズ 0 の規則、`AMARK_ERROR_LIST` によるエラーコードの規則、手書きの `version.h` を出所とするリリース手順に更新_

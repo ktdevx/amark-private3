@@ -64,7 +64,7 @@
 - commonmark のリンクの規則の優先順位とトリガーの変更（タスクリスト項目は `[` で先に呼ばれることに依存）、強調の flanking の変更
 - html-renderer の標準種別の既定の出力（item、paragraph の tight の扱い、html_block の改行）の変更（タスクリスト項目と tagfilter の出力を再検証）
 - markdown-renderer のエスケープの表、強調の区切りの計画、R-M1〜R-M4 の意味、soft break の折り返し候補・line break の形式・HTML block の開始を避ける行の判定（5.2 の改訂）の変更（往復テストを再実行）
-- GFM 仕様のテキストの差し替え（cmark-gfm の新しいリリースで `test/spec.txt` が変わったとき。本仕様の改訂として扱う）
+- GFM 仕様のテキストの差し替え（cmark-gfm の新しいリリースで `test/spec.txt` が変わったとき。本仕様の改訂として扱う。steering の tech.md「互換性の方針」により解析結果と出力の非互換な変更として扱い、`AMARK_GFM_SPEC_VERSION` / `AMARK_GFM_REFERENCE_VERSION` とその問い合わせ関数の値も変える）
 
 ## Architecture
 
@@ -258,6 +258,7 @@ sequenceDiagram
 | 2.1, 2.2, 2.3 | プリセットの生成、取り外し、追加 | GfmDialect | `amark_gfm_dialect_create` |
 | 2.4 | 方言を保持した通常のパース | GfmDialect | `amark_parser_parse`（parser-core） |
 | 2.5, 2.6, 2.7, 2.8, 2.9 | HTML への簡易変換 | GfmConvert | `amark_gfm_convert_to_html` |
+| 2.10 | 版の実行時の問い合わせ | GfmPublicHeader, GfmDialect | `amark_gfm_spec_version`、`amark_gfm_reference_version` |
 | 3.1, 3.2, 3.9, 3.10 | 表の開始、不成立、終了、行の取り込み | TableRule | ブロック構文 `table` |
 | 3.3, 3.4, 3.5, 3.7, 3.8 | セルの分割、`\|`、インライン、補完と切り捨て | TableRule、TableScan | `amark_syntax_table_split_row` |
 | 3.6, 3.11 | 揃え、種別、木の組み立て | TableRule、SyntaxNodeHeader | `amark_syntax_table_*` |
@@ -448,7 +449,7 @@ AMARK_API amark_error_t amark_syntax_markdown_register(amark_markdown_renderer_t
 | Field | Detail |
 |-------|--------|
 | Intent | GFM 方言プリセットと HTML への簡易変換 |
-| Requirements | 2.1〜2.9 |
+| Requirements | 2.1〜2.10 |
 
 ##### Service Interface
 ```c
@@ -456,6 +457,8 @@ AMARK_API amark_error_t amark_syntax_markdown_register(amark_markdown_renderer_t
 #define AMARK_GFM_SPEC_VERSION "0.29-gfm"
 #define AMARK_GFM_REFERENCE_VERSION "0.29.0.gfm.14"
 
+AMARK_API const char *amark_gfm_spec_version(void);
+AMARK_API const char *amark_gfm_reference_version(void);
 AMARK_API amark_error_t amark_gfm_dialect_create(amark_dialect_t **dialect);
 
 /* amark/gfm_html.h（amark/gfm.h、amark/syntax_html.h、amark/html.h を include する） */
@@ -464,6 +467,7 @@ AMARK_API amark_error_t amark_gfm_convert_to_html(const char *data, size_t len, 
 ```
 - `amark_gfm_dialect_create`: CommonMark の 17 規則（`amark_cmark_dialect_create` と同じ順）の後に `table`、`task_list_item`、`strikethrough`、`extended_autolink`、`tagfilter`、`strong_merge` をこの順で追加した、凍結されていない方言を返す。途中で失敗すれば作りかけをすべて解放する
 - 利用者の義務: この方言で解析した文書と、`amark_syntax_*_register` で登録したレンダラは、方言より先に破棄する
+- `amark_gfm_spec_version()` / `amark_gfm_reference_version()`（2.10）: ライブラリをビルドしたときの `AMARK_GFM_SPEC_VERSION` / `AMARK_GFM_REFERENCE_VERSION` を返す。静的領域の文字列で解放不要、失敗せず、確保しない。定義は `src/gfm/gfm_dialect.c`。ヘッダ冒頭のコメントに、GFM の 6 規則は GFM 仕様の版に、土台の CommonMark の 17 規則は `AMARK_CMARK_SPEC_VERSION`（`amark_cmark_spec_version`）に従うこと、マクロと関数の違い、版を上げることを非互換な変更として扱うことを記す（`amark/gfm.h` は `amark/cmark.h` を include しない）
 - `amark_gfm_convert_to_html`: 「簡易変換」の流れのとおり。`out` の既存の内容の後ろに追記する。`out == NULL`、または `len > 0` で `data == NULL` なら `AMARK_ERROR_INVALID_ARGUMENT`。`html_opts` の検証と失敗時の `out` の巻き戻しは html-renderer に委ねる。`parse_opts` と `html_opts` が NULL ならそれぞれの既定値
 - 2.9: 簡易変換は、利用者が同じ手順（方言の生成、`amark_parser_parse`、レンダラの生成、`amark_syntax_html_register`、描画）を書いた場合と同一の HTML を生成する
 

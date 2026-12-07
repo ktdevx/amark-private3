@@ -244,6 +244,8 @@ NAOS_TEST(calls_public_api)
         NAOS_CHECK_NOT_NULL(ext);
         amark_extension_destroy(ext);
 
+        NAOS_CHECK_TRUE(std::strcmp(amark_cmark_spec_version(), AMARK_CMARK_SPEC_VERSION) == 0);
+
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&dialect));
         NAOS_CHECK_UINT_EQ(17u, amark_dialect_get_extension_count(dialect));
         amark_dialect_destroy(dialect);
@@ -354,6 +356,8 @@ NAOS_TEST(calls_public_api)
         NAOS_CHECK_INT_EQ(2, static_cast<int>(state));
         NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_SPEC_VERSION, "0.29-gfm") == 0);
         NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_REFERENCE_VERSION, "0.29.0.gfm.14") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(amark_gfm_spec_version(), AMARK_GFM_SPEC_VERSION) == 0);
+        NAOS_CHECK_TRUE(std::strcmp(amark_gfm_reference_version(), AMARK_GFM_REFERENCE_VERSION) == 0);
 
         /* テーブルの規則: 生成関数と、表・行・セルのアクセサ */
         {

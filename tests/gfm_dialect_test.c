@@ -325,6 +325,20 @@ static amark_error_t user_box_add(amark_dialect_t *dialect)
 
 /* ---- 方言の生成（2.1） ---- */
 
+NAOS_TEST(spec_versions_match_header)
+{
+    const char *spec = amark_gfm_spec_version();
+    const char *reference = amark_gfm_reference_version();
+
+    NAOS_REQUIRE_NOT_NULL(spec);
+    NAOS_REQUIRE_NOT_NULL(reference);
+    NAOS_CHECK_STR_EQ(AMARK_GFM_SPEC_VERSION, spec);
+    NAOS_CHECK_STR_EQ(AMARK_GFM_REFERENCE_VERSION, reference);
+    NAOS_CHECK_STR_EQ("0.29-gfm", spec);
+    NAOS_CHECK_STR_EQ("0.29.0.gfm.14", reference);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().allocations);
+}
+
 NAOS_TEST(dialect_create_rejects_null)
 {
     NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_dialect_create(NULL));
@@ -2097,6 +2111,7 @@ NAOS_TEST(convert_in_threads)
 NAOS_SUITE(gfm_dialect,
     NAOS_SET_SETUP(install_allocator),
     NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(spec_versions_match_header),
     NAOS_ADD_TEST(dialect_create_rejects_null),
     NAOS_ADD_TEST(preset_has_all_rules_unfrozen),
     NAOS_ADD_TEST(normal_parse_yields_extension_nodes),

@@ -223,6 +223,17 @@ static amark_error_t user_box_add(amark_dialect_t *dialect)
 
 /* ---- 方言の生成（2.1） ---- */
 
+NAOS_TEST(spec_version_matches_header)
+{
+    const char *version = amark_cmark_spec_version();
+
+    NAOS_REQUIRE_NOT_NULL(version);
+    NAOS_CHECK_STR_EQ(AMARK_CMARK_SPEC_VERSION, version);
+    NAOS_CHECK_STR_EQ("0.31.2", version);
+    NAOS_CHECK_TRUE(amark_cmark_spec_version() == version);
+    NAOS_CHECK_UINT_EQ(0u, test_allocator_stats().allocations);
+}
+
 NAOS_TEST(dialect_create_rejects_null)
 {
     NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_cmark_dialect_create(NULL));
@@ -852,6 +863,7 @@ NAOS_TEST(convert_failure_restores_output)
 NAOS_SUITE(dialect,
     NAOS_SET_SETUP(install_allocator),
     NAOS_SET_TEARDOWN(restore_default),
+    NAOS_ADD_TEST(spec_version_matches_header),
     NAOS_ADD_TEST(dialect_create_rejects_null),
     NAOS_ADD_TEST(preset_has_all_rules_unfrozen),
     NAOS_ADD_TEST(preset_documents_use_implemented_rules),

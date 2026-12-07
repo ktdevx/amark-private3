@@ -49,6 +49,16 @@ static const gfm_rule_create_fn_t gfm_rules[] = {
 
 #define GFM_RULE_COUNT (sizeof(gfm_rules) / sizeof(gfm_rules[0]))
 
+const char *amark_gfm_spec_version(void)
+{
+    return AMARK_GFM_SPEC_VERSION;
+}
+
+const char *amark_gfm_reference_version(void)
+{
+    return AMARK_GFM_REFERENCE_VERSION;
+}
+
 amark_error_t amark_gfm_dialect_create(amark_dialect_t **dialect)
 {
     amark_dialect_t *result = NULL;

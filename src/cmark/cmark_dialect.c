@@ -43,6 +43,11 @@ static const cmark_rule_create_fn_t cmark_rules[] = {
 
 #define CMARK_RULE_COUNT (sizeof(cmark_rules) / sizeof(cmark_rules[0]))
 
+const char *amark_cmark_spec_version(void)
+{
+    return AMARK_CMARK_SPEC_VERSION;
+}
+
 amark_error_t amark_cmark_dialect_create(amark_dialect_t **dialect)
 {
     amark_dialect_t *result = NULL;

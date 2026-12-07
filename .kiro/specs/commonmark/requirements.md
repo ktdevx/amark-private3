@@ -44,6 +44,7 @@
 2. When 利用者が生成した方言から規則の拡張名を指定して取り外す, the CommonMark Module shall 残りの規則だけで解析される方言にする（例: `html_block` を外した CommonMark 方言）
 3. While 生成した方言がまだ凍結されていない, the CommonMark Module shall 利用者がその方言に他の拡張を追加できるようにする
 4. If 方言の生成の途中で失敗する, the CommonMark Module shall 作りかけの方言と拡張をすべて解放し、方言を返さずそのエラーを返す
+5. When 利用者が実行時に対象の仕様の版を問い合わせる, the CommonMark Module shall リンクされたライブラリが対象とする CommonMark 仕様の版を、ヘッダの版の定数と同じ表記の文字列で返す（動的ライブラリの差し替えでヘッダとライブラリの版が食い違っても、実体の版が分かるようにする。2026-12-07 の改訂）
 
 ### Requirement 3: 簡易 API
 **Objective:** As a ライブラリ利用者, I want Markdown テキストから木または HTML を 1 回の呼び出しで得たい, so that 方言とパーサの寿命を管理せずに変換できる
