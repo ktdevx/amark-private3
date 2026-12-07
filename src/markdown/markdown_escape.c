@@ -9,7 +9,8 @@
  * （Writer）を通してだけ行う。
  *
  * そのまま書くバイトの連続はまとめて 1 回で書き、エスケープ（`\` の前置）と数値文字参照の位置でだけ区切る。
- * 判定は ASCII のバイトだけで行い、非 ASCII のバイトはそのまま書く。
+ * 判定は ASCII のバイトだけで行い、非 ASCII のバイトはそのまま書く。text では、表がそのまま書く文字に、レンダラに
+ * 登録したテキストのエスケープ（amark_markdown_renderer_add_text_escaper）を適用する。
  */
 #include "markdown/markdown_internal.h"
 
@@ -217,6 +218,42 @@ static int text_action(const amark_markdown_context_t *ctx, const char *data, si
     }
 }
 
+/*
+ * そのまま書く text[i] を、レンダラに登録したテキストのエスケープで前置するか。対象の文字の和集合にない文字は
+ * 判定関数を呼ばない。登録順に調べ、判定関数がない登録か、判定関数が真を返す登録があれば前置する
+ */
+static bool escaper_wants(const amark_markdown_context_t *ctx, amark_slice_t text, size_t i, bool line_start)
+{
+    const amark_markdown_renderer_t *renderer = ctx->renderer;
+    const amark_md_text_escaper_t *escaper;
+    unsigned char c = (unsigned char)text.data[i];
+    uint64_t bit;
+    size_t k;
+
+    if (c >= 0x80u)
+    {
+        return false;
+    }
+
+    bit = ((uint64_t)1u) << (c & 63u);
+    if ((renderer->escaper_chars[c >> 6] & bit) == 0)
+    {
+        return false;
+    }
+
+    for (k = 0; k < renderer->escaper_count; ++k)
+    {
+        escaper = &renderer->escapers[k];
+        if (((escaper->chars[c >> 6] & bit) != 0) &&
+            ((escaper->decide == NULL) || escaper->decide(text, i, line_start, escaper->user_data)))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void amark_md_escape_text_edges(const amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags, bool at_start,
                                 amark_md_gap_t *gap)
 {
@@ -271,6 +308,7 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
     size_t i = 0;
     bool at_start;
     bool after_digits;
+    bool line_start;
     bool escape_underscore = false;
     unsigned char c;
     int action;
@@ -294,6 +332,14 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
      */
     at_start = (w->pending > 0) || (w->begin_content && (w->line != AMARK_MD_LINE_CONTENT));
     after_digits = (w->pending == 0) && w->begin_content && (w->line == AMARK_MD_LINE_CONTENT);
+
+    /*
+     * 登録したエスケープに渡す「行の内容の先頭になりうるか」: 行の内容の先頭か、直前の出力が折り返し候補の空白
+     * （前の text・soft break が書いたもの、または text の中の折り返し候補）で、折り返すとその直後が行頭になる。1 行に
+     * 収める範囲（11.12）の中では折り返さないので、候補の直後は行頭にならない
+     */
+    line_start = at_start || (!w->single_line && (w->pending == 0) && (w->break_at != SIZE_MAX) &&
+                              ((w->break_at + 1) == w->out->len));
 
     /*
      * 直前に組み込みの text が書いた文字（同じ行の出力の末尾）。text の端の `_` と空白の判定を、隣接する text が
@@ -324,6 +370,7 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
         i = consumed;
         at_start = false;
         after_digits = false;
+        line_start = false;
 
         /* 直後の単語内の `_` は参照の `;` の後で区切りとして働きうるため前置する */
         escape_underscore = (i < text.len) && (text.data[i] == '_');
@@ -338,6 +385,13 @@ amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t 
             action = MD_TEXT_ESCAPE;
             escape_underscore = false;
         }
+        else if ((action == MD_TEXT_PLAIN) && escaper_wants(ctx, text, i, line_start))
+        {
+            /* 組み込みの表がそのまま書く文字だけを登録のエスケープの対象にする（二重に前置しない） */
+            action = MD_TEXT_ESCAPE;
+        }
+
+        line_start = action == MD_TEXT_BREAK;
 
         if (is_digit((unsigned char)text.data[i]) && (at_start || after_digits))
         {

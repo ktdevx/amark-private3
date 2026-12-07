@@ -42,15 +42,24 @@
  * - フックとフックから呼ぶ処理は、描画中の木を変更してはならない
  * - フックに渡す amark_markdown_context_t * はそのフックの呼び出し中だけ有効であり、保持して呼び出しの外で
  *   使ってはならない
- * - 描画中に、同じレンダラへ amark_markdown_renderer_set_hook / amark_markdown_renderer_destroy を行っては
+ * - 描画中に、同じレンダラへ amark_markdown_renderer_set_hook / amark_markdown_renderer_add_text_escaper /
+ *   amark_markdown_renderer_set_emphasis_scope / amark_markdown_renderer_destroy を行ってはならない
+ * - テキストのエスケープの判定関数（amark_markdown_text_escape_fn_t）とその利用者データは、登録したレンダラより
+ *   長く生きなければならない。判定関数は状態を持たず（同じ引数には同じ結果を返し）、木とレンダラを変更しては
  *   ならない
  * - フックを登録した種別ハンドルの出所（node-tree のレジストリ、または parser-core の拡張。方言に追加済み
  *   ならその拡張を所有する方言）は、そのレンダラより長く生きなければならない。出所を破棄する前に、
  *   レンダラを破棄するかその種別のフックを解除すること
  *
  * 再パースの保証の範囲: フックが書いた内容と、フックを持つ種別のノードに隣接する強調の区切りは、再パース
- * すると元と同じ文書になること（再パースの正しさ）の保証の対象外である。フックの作者は、自身の出力が周囲の
- * 内容と合わせて意図どおりに解釈されることに責任を持つ。
+ * すると元と同じ文書になること（再パースの正しさ）の保証の対象外である。フックを持つ種別のノードの内容の中の
+ * 強調は、既定では優先記号だけで計画し検証しない（保証の対象外）。amark_markdown_renderer_set_emphasis_scope で
+ * 強調のスコープにした種別では、内容の中の強調を link の内容と同じく独立したスコープとして計画・検証する（保証の
+ * 対象。内容の前後のフックの出力は句読点とみなし、外側の強調の計画ではノード全体を句読点の 1 文字とみなすので、
+ * フックは出力全体の最初と最後、および内容の直前と直後に ASCII の句読点を書くこと）。フックの作者は、自身の出力が
+ * 周囲の内容と合わせて意図どおりに解釈されることに責任を持つ。フックが始めたバイトのエスケープの範囲の出力
+ * （amark_markdown_context_push_byte_escape）も同じで、挿入した '\' を取り除く解釈（GFM の表のセルなど）は
+ * フックの作者の責任である。
  *
  * 並行利用: 描画はレンダラを変更しない。登録が終わったレンダラは、異なる出力先に対してであれば複数の
  * スレッドから同時に描画してよい（同じ読み取り専用の木を共有してもよい）。1 つの出力先を複数のスレッドから
@@ -116,6 +125,16 @@ typedef struct amark_markdown_context amark_markdown_context_t;
 typedef amark_error_t (*amark_markdown_render_fn_t)(amark_markdown_context_t *ctx, const amark_node_t *node,
                                                     amark_node_iter_event_t event, void *user_data);
 
+/*
+ * テキストのエスケープの判定関数（amark_markdown_renderer_add_text_escaper で登録する）。text は書いている
+ * テキストの内容全体（組み込みの出力ではテキストとして書くノードの内容（text のノードのほか、画像の説明の中の
+ * コードスパンと生 HTML の内容）、amark_markdown_context_write_escaped では
+ * 渡された text）、offset は判定する文字の text の中の位置、at_line_start はその位置が行の内容の先頭である
+ * （または折り返しで行の内容の先頭になりうる）ことを表す。user_data は登録時に渡した値そのもの。真を返すと
+ * その文字の前に '\' を書く。text は呼び出しの間だけ有効
+ */
+typedef bool (*amark_markdown_text_escape_fn_t)(amark_slice_t text, size_t offset, bool at_line_start, void *user_data);
+
 AMARK_BEGIN_DECLS
 
 /*
@@ -147,6 +166,40 @@ AMARK_API void amark_markdown_renderer_destroy(amark_markdown_renderer_t *render
 AMARK_API amark_error_t amark_markdown_renderer_set_hook(amark_markdown_renderer_t *renderer,
                                                          const amark_node_kind_t *kind,
                                                          amark_markdown_render_fn_t render, void *user_data);
+
+/*
+ * テキストのエスケープを追加する。以後の描画で、組み込みの text の出力と amark_markdown_context_write_escaped
+ * は、chars（NUL で終わる文字の並び）に含まれる文字のうち組み込みのエスケープの規則がまだエスケープしない
+ * ものについて decide を呼び、真なら '\' を前置する（組み込みの規則が既に '\' の前置や数値文字参照で書く文字は
+ * 二重にエスケープせず、decide も呼ばない）。decide が NULL なら常に前置する。複数を登録すると登録順に調べ、
+ * どれかが前置を求めれば前置する。登録の解除はできない。登録が 1 つもないレンダラの出力は変わらない。
+ * 強調の区切りの計画は公開しない（拡張の区切りの記法はフックで書く）。
+ * renderer または chars が NULL、chars が空、または chars に ASCII の句読点（!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~）
+ * でない文字があれば AMARK_ERROR_INVALID_ARGUMENT、確保に失敗すれば AMARK_ERROR_NO_MEMORY、登録の配列の
+ * 大きさがあふれれば AMARK_ERROR_OVERFLOW を返し、登録内容を変更しない
+ */
+AMARK_API amark_error_t amark_markdown_renderer_add_text_escaper(amark_markdown_renderer_t *renderer, const char *chars,
+                                                                 amark_markdown_text_escape_fn_t decide,
+                                                                 void *user_data);
+
+/*
+ * kind の種別のノードの内容を、強調の独立したスコープにするか（enabled）を設定する。以後の描画で、その種別のノードに
+ * フックがあれば、内容の中の emphasis / strong を link の内容と同じく独立したスコープとして計画し、区切りの並びを
+ * 模擬して木と一致しない強調を生 HTML にする（再パースの正しさの保証の対象）。内容は（link と違い）外側と同じ区切りの
+ * スタックで解析されるものとして、外側で開いている強調の区切りと対にならないように計画する。スコープの内容の前後（フックが
+ * ENTER の後と EXIT の前に書く出力）は句読点とみなし、スコープの外の強調の計画ではノード全体を不透明な句読点の
+ * 1 文字とみなす（中へは入らない）。そのためフックは、出力全体の最初と最後のバイト（ENTER の出力の先頭と EXIT の
+ * 出力の末尾）と、内容の直前と直後のバイトに ASCII の句読点を書くこと（"~~"、"<del>" と "</del>" はどれも満たす）。
+ * 画像の説明の中では説明の扱い（生 HTML の代わりに内容だけを書く）を、link
+ * の中ではリンクの中の扱い（入れ子のリンクをオートリンクの形で書く）を引き継ぐ。フックのない種別のノードには効果が
+ * なく（自身を出さず子を外側のスコープで出力する）、スコープにしない種別のフックの内容の強調は優先記号だけで計画
+ * する（検証しない）。enabled が偽なら設定を解除する。設定していない種別の解除と、設定済みの種別の再設定は何も
+ * しない。renderer または kind が NULL、または kind が子を取りうるインラインの拡張種別でなければ
+ * AMARK_ERROR_INVALID_ARGUMENT、確保に失敗すれば AMARK_ERROR_NO_MEMORY、設定の配列の大きさがあふれれば
+ * AMARK_ERROR_OVERFLOW を返し、設定を変更しない。フックと同じく、kind の出所はレンダラより長く生きること
+ */
+AMARK_API amark_error_t amark_markdown_renderer_set_emphasis_scope(amark_markdown_renderer_t *renderer,
+                                                                   const amark_node_kind_t *kind, bool enabled);
 
 /*
  * root を起点とする部分木の Markdown を、レンダラの設定とフックで out の後ろに追記する。木とレンダラを
@@ -238,6 +291,29 @@ AMARK_API amark_error_t amark_markdown_context_push_prefix(amark_markdown_contex
  * プレフィックスを変更せず AMARK_ERROR_INVALID_STATE を返す。ctx が NULL なら AMARK_ERROR_INVALID_ARGUMENT
  */
 AMARK_API amark_error_t amark_markdown_context_pop_prefix(amark_markdown_context_t *ctx);
+
+/*
+ * バイトのエスケープの範囲を始める。以後、現在のノードの処理を終えるまで（子を取りうる種別ではそのノードの EXIT の
+ * 呼び出しの後、子を取らない種別ではフックの呼び出しの後）、出力するバイト c のすべての前に '\' を書く。組み込みの
+ * 出力（テキスト、コードスパン、リンク先、title、生 HTML、強調の区切り、エスケープの '\' を含む）とフックの書き込み
+ * （amark_markdown_context_write ほか）の両方に適用する。行頭プレフィックス、ブロックの行頭の印（引用の '>'、
+ * リストの印、ATX 見出しの '#'）と改行には適用しない。範囲の中の出力は、範囲がない場合の出力の c の前に '\' を
+ * 挿入したものになる（c の前の '\' を 1 つずつ取り除くと範囲がない場合の出力に戻る。GFM の表のセルの '|' の
+ * 扱いと同じ）。範囲は入れ子にでき、内側のノードの範囲が終わっても外側のノードの範囲は続く。同じバイトを重ねて
+ * 指定しても '\' は 1 つ。確保しない。ctx が NULL、または c が ASCII の句読点
+ * （!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~）でなければ AMARK_ERROR_INVALID_ARGUMENT を返し何も変えない
+ */
+AMARK_API amark_error_t amark_markdown_context_push_byte_escape(amark_markdown_context_t *ctx, char c);
+
+/*
+ * 1 行に収める範囲を始める。以後、現在のノードの処理を終えるまで（期間は amark_markdown_context_push_byte_escape
+ * と同じ）、組み込みの出力が行末処理で書く soft break と line break をスペース 1 個として書き（数値文字参照
+ * "&#10;" で書く位置と、書かない段落・見出しの末尾の line break はそのまま）、設定の wrap_width によらず折り返さ
+ * ない。範囲は入れ子にでき、内側のノードの範囲が終わっても外側のノードの範囲は続く。フックの書き込みと生の内容
+ * （HTML、コードブロック）に含まれる改行、ブロックの区切りはそのまま書く。確保しない。ctx が NULL なら
+ * AMARK_ERROR_INVALID_ARGUMENT
+ */
+AMARK_API amark_error_t amark_markdown_context_push_single_line(amark_markdown_context_t *ctx);
 
 AMARK_END_DECLS
 

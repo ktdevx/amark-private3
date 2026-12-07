@@ -39,6 +39,51 @@ static size_t count_columns(const char *data, size_t len)
     return columns;
 }
 
+/* バイト c が escape_bytes に含まれるか（ASCII 以外は含まれない） */
+static bool escaped_byte(const amark_md_writer_t *w, unsigned char c)
+{
+    return (c < 0x80u) && (((w->escape_bytes[c >> 6] >> (c & 63u)) & 1u) != 0);
+}
+
+/*
+ * 内容のバイト列を out に追記する。escape_bytes のバイトの前には '\' を挿入する（11.11）。集合が空なら
+ * そのまま追記する。失敗時は途中まで書いた内容が残りうる（描画の入口が巻き戻す）
+ */
+static amark_error_t append_content(amark_md_writer_t *w, const char *data, size_t len)
+{
+    amark_error_t err;
+    size_t start = 0;
+    size_t i;
+
+    if ((w->escape_bytes[0] | w->escape_bytes[1]) == 0)
+    {
+        return amark_buffer_append(w->out, data, len);
+    }
+
+    for (i = 0; i < len; ++i)
+    {
+        if (!escaped_byte(w, (unsigned char)data[i]))
+        {
+            continue;
+        }
+
+        err = amark_buffer_append(w->out, data + start, i - start);
+        if (err == AMARK_OK)
+        {
+            err = amark_buffer_append_char(w->out, '\\');
+        }
+
+        if (err != AMARK_OK)
+        {
+            return err;
+        }
+
+        start = i;
+    }
+
+    return amark_buffer_append(w->out, data + start, len - start);
+}
+
 /* 内容を書いたときの「行の内容の先頭」の更新: 数字以外を書くと偽にする（数字の間は真のまま） */
 static void note_content(amark_md_writer_t *w, const char *data, size_t len)
 {
@@ -170,7 +215,7 @@ static amark_error_t wrap(amark_md_writer_t *w)
     size_t tail_start;
     size_t text_offset;
 
-    if ((w->wrap_width == 0) || (w->break_at == SIZE_MAX) || (w->column <= w->wrap_width))
+    if ((w->wrap_width == 0) || w->single_line || (w->break_at == SIZE_MAX) || (w->column <= w->wrap_width))
     {
         return AMARK_OK;
     }
@@ -234,6 +279,8 @@ static amark_error_t wrap(amark_md_writer_t *w)
 static amark_error_t put(amark_md_writer_t *w, const char *data, size_t len, bool is_text, bool check_wrap)
 {
     amark_error_t err;
+    const char *written;
+    size_t begin;
     size_t last;
     bool after;
 
@@ -256,36 +303,41 @@ static amark_error_t put(amark_md_writer_t *w, const char *data, size_t len, boo
     /* 直前の出力が組み込みの text の前置しない `_` で終わるか（保留の区切りを書き出した後で判定する） */
     after = (w->last_text_char != SIZE_MAX) && w->last_text_underscore;
 
-    err = amark_buffer_append(w->out, data, len);
+    begin = w->out->len;
+    err = append_content(w, data, len);
     if (err != AMARK_OK)
     {
         return err;
     }
 
+    /* 以下の判定は実際に書いたバイト列（範囲のエスケープの '\' を含む）で行う */
+    written = w->out->data + begin;
+    len = w->out->len - begin;
+
     w->wrote_any = true;
     w->line = AMARK_MD_LINE_CONTENT;
     w->marker_tail = w->out->len;
-    w->column += count_columns(data, len);
-    note_content(w, data, len);
+    w->column += count_columns(written, len);
+    note_content(w, written, len);
 
     w->last_text_char = SIZE_MAX;
     if (is_text)
     {
         /* 最後の文字の先頭バイトまで遡る（UTF-8 の 1 文字は高々 4 バイト） */
         last = len - 1;
-        while ((last > 0) && ((len - last) < 4) && ((((unsigned char)data[last]) & 0xC0u) == 0x80u))
+        while ((last > 0) && ((len - last) < 4) && ((((unsigned char)written[last]) & 0xC0u) == 0x80u))
         {
             --last;
         }
 
-        w->last_text_char = w->out->len - len + last;
+        w->last_text_char = begin + last;
 
         /*
          * 組み込みの text は `\` を必ず前置するため、1 回の書き込みの中の `_` は、前置の 2 バイトの組（`\_`）の
-         * 後ろでなければ前置せずに書いた `_`
+         * 後ろでなければ前置せずに書いた `_`。範囲のエスケープが `_` に前置した場合は前置せずに書いた `_` でない
          */
-        w->after_underscore = (last > 0) ? (data[last - 1] == '_') : after;
-        w->last_text_underscore = (data[last] == '_') && ((last == 0) || (data[last - 1] != '\\'));
+        w->after_underscore = (last > 0) ? ((written[last - 1] == '_') && !escaped_byte(w, '_')) : after;
+        w->last_text_underscore = (written[last] == '_') && ((last == 0) || (written[last - 1] != '\\'));
     }
 
     if (!check_wrap)
@@ -318,6 +370,9 @@ void amark_md_writer_init(amark_md_writer_t *w, amark_buffer_t *out, size_t wrap
     w->after_underscore = false;
     w->entity_next_text_char = false;
     amark_buffer_init(&w->scratch);
+    w->escape_bytes[0] = 0;
+    w->escape_bytes[1] = 0;
+    w->single_line = false;
 }
 
 void amark_md_writer_deinit(amark_md_writer_t *w)

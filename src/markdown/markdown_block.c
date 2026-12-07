@@ -2395,7 +2395,7 @@ amark_error_t amark_md_block_render(amark_markdown_context_t *ctx)
         }
 
         amark_md_block_separate(ctx);
-        ctx->wrap_enabled = ctx->renderer->opts.wrap_width > 0;
+        ctx->wrap_enabled = (ctx->renderer->opts.wrap_width > 0) && !ctx->writer.single_line;
         return write_definition_line(ctx, node);
 
     case AMARK_NODE_HEADING:

@@ -1,0 +1,21 @@
+GitHub Flavored Markdown Spec 0.29-gfm（テストデータ）
+
+対象ファイル: tests/data/gfm/spec-0.29.0.gfm.14.txt
+題名: GitHub Flavored Markdown Spec
+著者: John MacFarlane（元になった CommonMark Spec）。GFM の拡張の節は GitHub による
+版: 0.29（2019-04-06。前付けの version と date）
+ライセンス: Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）
+  https://creativecommons.org/licenses/by-sa/4.0/
+出典: https://github.com/github/cmark-gfm のタグ 0.29.0.gfm.14
+  （コミット 7fe8904ee31fa24b772ae565c4908b1394850de6）の test/spec.txt
+  https://raw.githubusercontent.com/github/cmark-gfm/0.29.0.gfm.14/test/spec.txt
+SHA-256: 7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c
+大きさ: 216680 バイト
+
+改変: していない。上流のタグ 0.29.0.gfm.14 の test/spec.txt をバイト単位で同一に保持している（改行の変換や
+行末の空白の除去もしない。.gitattributes と .editorconfig で tests/data/ を対象外にしている）。
+例の数は 672（開始行に語のないもの 648、example table 8、example autolink 11、example strikethrough 2、
+example tagfilter 1、example disabled 2）。
+
+用途: Amark の GFM 適合テストのテストデータとしてだけ同梱する。ライブラリ本体には含まれず、
+インストールもされない。

@@ -7,7 +7,9 @@
  * CommonMark の spec.txt から例を取り出すテスト補助（commonmark の設計の SpecExamples）。
  *
  * 書式（行は LF で区切る。行の比較は行の内容全体の一致で行う）:
- * - 32 個の ` に " example" が続く行で例を始める
+ * - 32 個の ` に " example" が続き、その後に空白と語が 0 個以上続く行で例を始める（" example" の直後が
+ *   空白でも行末でもない行は開始行ではない）。" example" より後ろの前後の空白を除いた残り（語の並び）を
+ *   例の種類 info とする（GFM の仕様の "example table" など。語がなければ空文字列）
  * - 例の中の "." だけの行で、それより前を入力（Markdown）、後ろを期待 HTML に分ける
  * - 32 個の ` だけの行で例を終える
  * - 例の外の、1 個以上の # に空白が続く行で節名を更新する（節名は # と空白を除き、前後の空白を
@@ -36,12 +38,13 @@ typedef struct test_spec_example
     size_t markdown_len;
     char *html; /* '→' をタブへ戻したもの */
     size_t html_len;
+    char *info; /* 開始行の " example" に続く語の並び（前後の空白を除く。語がなければ空文字列） */
 } test_spec_examples_item_t;
 
 /*
  * spec.txt の内容 data（len バイト）から例を取り出し、例の配列を *examples に、件数を *count に書く。
  * 成功で 0 を返す。引数が NULL（len > 0 で data が NULL を含む）、書式の誤り（例の中で区切りの "."
- * がないまま終了行が来る、終了行のない例、区切りの後の 2 つ目の "."）、確保の失敗では -1 を返し、
+ * がないまま終了行が来る、終了行のない例、区切りの後の 2 つ目の "."、例の中の開始行）、確保の失敗では -1 を返し、
  * *examples と *count を変更しない。例が 1 つもなければ *examples を NULL、*count を 0 にして 0 を返す
  */
 int test_spec_examples_parse(const char *data, size_t len, test_spec_examples_item_t **examples, size_t *count);

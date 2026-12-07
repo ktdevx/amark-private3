@@ -25,9 +25,13 @@
  *   かった閉じ側の分類ごとに探索の下限を記録し、以後同じ分類の閉じ側でその下限より下を探さないことで、
  *   デリミタの個数に対して線形の時間で処理する。契約に反する match では、一致するはずの組が見つからない
  *   ことがある。例: CommonMark の強調では closer_class = (can_open ? 3 : 0) + (original_len % 3)、
- *   match は rule of 3。GFM の取り消し線では closer_class = original_len（AMARK_DELIMITER_CLASS_COUNT - 1 で
- *   頭打ち）、match は長さが等しく 1 か 2 なら長さ、それ以外は 0（分類を 1 つにすると、長さの違う閉じ側との
- *   不一致で下限が上がり、"~a~~b~" の外側の組が見つからなくなる）
+ *   match は rule of 3。長さの違う並びを積み、長さの等しい開きと閉じだけを組にする構文（記号 `~` の長さ 1 と 2
+ *   の並びを積む場合など）では closer_class = original_len（AMARK_DELIMITER_CLASS_COUNT - 1 で頭打ち）、match は
+ *   両方の original_len が等しく AMARK_DELIMITER_CLASS_COUNT - 1 より小さければその長さ、それ以外は 0。分類を
+ *   1 つにすると、長さの違う閉じ側との不一致で下限が上がり、"~a~~b~" の外側の組が見つからなくなる。頭打ちの
+ *   分類には長さの違う閉じ側が混ざるので、そこで長さの等しい組を作ると分類内で単調でなくなる（長さ 8 の開き側が
+ *   長さ 7 の閉じ側と一致せず下限が上がると、後続の長さ 8 の閉じ側が見つからない）ため、頭打ちの分類では長さが
+ *   等しくても 0 を返す。1 つの長さの並びだけを積む構文では、分類は 1 つ（常に 0）でよい
  */
 #ifndef AMARK_INLINE_SYNTAX_H
 #define AMARK_INLINE_SYNTAX_H

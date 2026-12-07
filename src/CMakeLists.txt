@@ -146,7 +146,59 @@ target_sources(amark PRIVATE
     syntax/syntax_block_util.c
 )
 
-# commonmark: HTML への簡易変換（amark/html.h を include する唯一の本体ソース）
+# gfm: 規則の層の共有部品 TableScan（表の行のセル分割、区切り行の判定、セルの内容の \| の復元）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_table_scan.c
+)
+
+# gfm: 規則の層の共有部品 AutolinkScan（拡張オートリンクを始められる位置、URL とメールアドレスの走査）。
+# 宣言に AMARK_API を付けないため動的ライブラリから export しない
+target_sources(amark PRIVATE
+    syntax/syntax_extended_autolink_scan.c
+)
+
+# gfm: 規則（src/syntax/ の GFM の規則。公開関数は amark/syntax.h と amark/syntax_node.h で宣言する）
+target_sources(amark PRIVATE
+    syntax/syntax_table.c
+    syntax/syntax_strikethrough.c
+    syntax/syntax_task_list_item.c
+    syntax/syntax_extended_autolink.c
+    syntax/syntax_strong_merge.c
+)
+
+# gfm: 出力だけの規則 tagfilter（syntax_tagfilter.c）と、tagfilter のタグの照合（syntax_tagfilter_scan.c。
+# amark_syntax_tagfilter_matches は宣言に AMARK_API を付けないため動的ライブラリから export しない）
+target_sources(amark PRIVATE
+    syntax/syntax_tagfilter.c
+    syntax/syntax_tagfilter_scan.c
+)
+
+# gfm: 出力の結び付け HtmlBinding（方言に入っている GFM の規則の HTML のフックの登録。公開関数は amark/syntax_html.h で
+# 宣言する。amark/html.h を include する）
+target_sources(amark PRIVATE
+    syntax/syntax_html.c
+)
+
+# gfm: 出力の結び付け MarkdownBinding（方言に入っている GFM の規則の Markdown のフックとテキストのエスケープの登録。
+# 公開関数は amark/syntax_markdown.h で宣言する。amark/markdown.h を include する）
+target_sources(amark PRIVATE
+    syntax/syntax_markdown.c
+)
+
+# gfm: GFM 方言プリセット（src/gfm/。規則の公開の生成関数だけで 23 規則の方言を組み立てる。公開関数は amark/gfm.h で
+# 宣言する。CommonMark 方言プリセットに依存しない）
+target_sources(amark PRIVATE
+    gfm/gfm_dialect.c
+)
+
+# gfm: HTML への簡易変換 GfmConvert（方言の生成、解析、レンダラの生成、HTML の登録、描画。公開関数は amark/gfm_html.h で
+# 宣言する。amark/html.h を include する）
+target_sources(amark PRIVATE
+    gfm/gfm_convert.c
+)
+
+# commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
     cmark/cmark_convert.c
 )

@@ -4,11 +4,11 @@
  */
 
 /*
- * 規則の層の共有部品 CharClass: ASCII 句読点の判定、内容の位置の直前・直後の文字の復号、大文字小文字の
- * 畳み込み。Unicode の句読点・空白の判定は共有モジュール base/unicode_class.h に委ね、ここでは定義しない。
- * 前後の文字は foundation の amark_utf8_decode / amark_utf8_decode_previous で復号し、独自の後方の復号を
- * 持たない（入力は parser-core が正規化した妥当な UTF-8）。内容の先頭と末尾は CommonMark の規則どおり
- * 行末（'\n'）として扱う。
+ * 規則の層の共有部品 CharClass: ASCII 句読点の判定、内容の位置の直前・直後の文字の復号、デリミタの並びの
+ * flanking の判定、大文字小文字の畳み込み。Unicode の句読点・空白の判定は共有モジュール
+ * base/unicode_class.h に委ね、ここでは定義しない。前後の文字は foundation の amark_utf8_decode /
+ * amark_utf8_decode_previous で復号し、独自の後方の復号を持たない（入力は parser-core が正規化した妥当な
+ * UTF-8）。内容の先頭と末尾は CommonMark の規則どおり行末（'\n'）として扱う。
  */
 #include "syntax/syntax_internal.h"
 
@@ -49,6 +49,37 @@ uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset)
     /* 不正な並びでも cp は U+FFFD になる（妥当な入力では起きない） */
     (void)amark_utf8_decode(amark_slice_make(text.data + offset, text.len - offset), &cp, &consumed);
     return cp;
+}
+
+void amark_syntax_flanking(amark_slice_t text, size_t offset, size_t run_len, bool *left, bool *right,
+                           bool *before_punct, bool *after_punct)
+{
+    uint32_t before = amark_syntax_char_before(text, offset);
+    uint32_t after = amark_syntax_char_at(text, offset + run_len);
+    bool b_space = amark_unicode_is_whitespace(before);
+    bool b_punct = amark_unicode_is_punctuation(before);
+    bool a_space = amark_unicode_is_whitespace(after);
+    bool a_punct = amark_unicode_is_punctuation(after);
+
+    if (left != NULL)
+    {
+        *left = !a_space && (!a_punct || b_space || b_punct);
+    }
+
+    if (right != NULL)
+    {
+        *right = !b_space && (!b_punct || a_space || a_punct);
+    }
+
+    if (before_punct != NULL)
+    {
+        *before_punct = b_punct;
+    }
+
+    if (after_punct != NULL)
+    {
+        *after_punct = a_punct;
+    }
 }
 
 size_t amark_syntax_case_fold(uint32_t c, uint32_t folded[AMARK_SYNTAX_CASE_FOLD_MAX])

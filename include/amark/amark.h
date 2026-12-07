@@ -44,4 +44,11 @@
 /* markdown-renderer */
 #include <amark/markdown.h>
 
+/* gfm */
+#include <amark/syntax_node.h>
+#include <amark/syntax_html.h>
+#include <amark/syntax_markdown.h>
+#include <amark/gfm.h>
+#include <amark/gfm_html.h>
+
 #endif /* AMARK_AMARK_H */

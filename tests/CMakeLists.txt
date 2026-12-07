@@ -322,3 +322,125 @@ amark_target_warnings(amark_markdown_hook_test)
 naos_add_executable(amark_markdown_roundtrip_test SOURCES markdown_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_markdown_roundtrip_test)
 target_compile_definitions(amark_markdown_roundtrip_test PRIVATE AMARK_CMARK_SPEC_PATH="${amark_cmark_spec_path}")
+
+# gfm: 固定した GFM 仕様（tests/data/gfm/spec-0.29.0.gfm.14.txt。cmark-gfm 0.29.0.gfm.14 の test/spec.txt）の
+# パスをコンパイル定義 AMARK_GFM_SPEC_PATH で渡す。抽出器のテストは固定したファイルの SHA-256 と例の数を確かめる
+set(amark_gfm_spec_path "${PROJECT_SOURCE_DIR}/tests/data/gfm/spec-0.29.0.gfm.14.txt")
+target_compile_definitions(amark_test_spec_examples_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: テーブルの規則のテスト。規則の層の共有部品 TableScan（src/syntax/syntax_table_scan.c）の単体テストと、
+# テーブルの規則の公開 API（生成関数とアクセサ）と、テーブルだけを足した CommonMark 方言でのブロック構文のテスト。
+# 共有部品は非公開で export しないため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて
+# syntax/syntax_internal.h を include する（このソースは公開 API だけを呼ぶ）。静的リンクでは、直接コンパイルした
+# 定義でライブラリの syntax_table.c の参照が解決され、アーカイブの syntax_table_scan.c は取り込まれないため
+# 二重定義にならない
+naos_add_executable(amark_syntax_table_test
+    SOURCES syntax_table_test.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_table_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_table_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_table_test)
+
+# gfm: 拡張オートリンクの規則のテスト。規則の層の共有部品 AutolinkScan（src/syntax/syntax_extended_autolink_scan.c）の
+# 単体テストと、拡張オートリンクの規則の生成関数と、拡張オートリンクだけを足した CommonMark 方言での URL のインライン
+# 構文とメールアドレスの後処理のテスト。共有部品と、その依存の共有の文字分類（src/base/unicode_class.c と生成物の表）は非公開で export しない
+# ため、テスト実行ファイルへ直接コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。
+# 静的リンクでは、直接コンパイルした定義でライブラリの syntax_extended_autolink.c などの参照が解決され、アーカイブの
+# 同じソースのオブジェクトは取り込まれないため二重定義にならない
+naos_add_executable(amark_syntax_extended_autolink_test
+    SOURCES syntax_extended_autolink_test.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class.c
+        ${PROJECT_SOURCE_DIR}/src/base/unicode_class_data.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_extended_autolink_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_extended_autolink_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_extended_autolink_test)
+
+# gfm: HTML 出力に関わるテスト。tagfilter のタグの照合（src/syntax/syntax_tagfilter_scan.c の非公開の部品）の単体テストと、
+# 出力だけの規則 tagfilter・strong_merge の生成関数と、それらを足した CommonMark 方言の木が変わらないことのテストと、
+# HTML の登録関数とフックのテスト（手組みの木と、固定した GFM 仕様の table・strikethrough・task list items の例）。
+# 照合は非公開で export しないため、syntax_tagfilter_scan.c（公開関数を定義しない）をテスト実行ファイルへ直接
+# コンパイルし、src/ を include パスに加えて syntax/syntax_internal.h を include する。静的リンクでは、直接コンパイルした定義でテストの参照が解決され、
+# アーカイブの同じソースのオブジェクトは取り込まれないため二重定義にならない
+naos_add_executable(amark_syntax_gfm_html_test
+    SOURCES syntax_gfm_html_test.c
+        ${PROJECT_SOURCE_DIR}/src/syntax/syntax_tagfilter_scan.c
+    LIBRARIES Amark::amark amark_test_support)
+target_include_directories(amark_syntax_gfm_html_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+amark_target_warnings(amark_syntax_gfm_html_test)
+target_compile_definitions(amark_syntax_gfm_html_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: Markdown 出力に関わるテスト。Markdown の登録関数と、表のフック・区切り行に見える行のエスケープ（手組みの表と
+# 段落の出力、テーブルを足した方言で解析し直した木の一致、フックの上書き、確保の失敗、固定した GFM 仕様の table の例の
+# 往復）、取り消し線とタスクのマーカーのフック・'~' のエスケープ（入れ子の往復、"<del>" に切り替わる条件、マーカーの
+# tight と loose の項目、GFM 仕様の strikethrough とタスクリスト項目の例の往復）、拡張オートリンクのための URL 風の
+# テキストのエスケープ（始められる位置とそうでない位置の出力、3 種類のリンクの往復、字句の組み合わせの往復、GFM 仕様の
+# autolink の例の往復）。公開 API だけを使う
+naos_add_executable(amark_syntax_gfm_markdown_test SOURCES syntax_gfm_markdown_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_gfm_markdown_test)
+target_compile_definitions(amark_syntax_gfm_markdown_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 取り消し線の規則のテスト。生成関数とノード種別、API での木の組み立てと、取り消し線だけを足した CommonMark
+# 方言でのインライン構文（GFM 仕様の strikethrough の 2 例、長さ 2 以外の並び、flanking、強調・リンクとの入れ子、
+# コードスパン・オートリンク・生 HTML の優先、ブロックをまたがないこと、行頭のフェンス、1 バイトずつの供給）
+naos_add_executable(amark_syntax_strikethrough_test SOURCES syntax_strikethrough_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_strikethrough_test)
+
+# gfm: タスクリスト項目の規則のテスト。生成関数とノード種別、タスクリスト項目だけを足した CommonMark 方言での
+# インライン構文（GFM 仕様の task list items の 2 例、番号付き・入れ子・引用の中のリスト、リンクの規則より先の解釈、
+# マーカーの後の空白、テキストのままの入力、1 バイトずつの供給）と、マーカー・項目の状態のアクセサ
+naos_add_executable(amark_syntax_task_list_item_test SOURCES syntax_task_list_item_test.c
+    LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_syntax_task_list_item_test)
+
+# gfm: GFM 方言プリセットのテスト。23 個の拡張の名前と順、規則の拡張名での取り外し、CommonMark 方言に一部の規則だけを
+# 足した方言、拡張の記法を含まない入力と CommonMark 方言の木と HTML の一致、凍結前の自作の拡張の追加、方言を保持した
+# 通常のパースで拡張のノードを含む文書が得られること、空ポインタの拒否、方言の生成の確保の失敗の注入。HTML への簡易変換
+# （期待の HTML、追記、手順を書いた場合との一致、安全な既定値、引数の誤り、CommonMark の簡易変換との一致、確保の失敗の
+# 注入）。GFM の全規則の経路を通る文書での失敗注入（6 規則の生成、一括と断片の供給の解析、HTML と Markdown の
+# レンダラの生成・登録・描画、簡易変換）と、凍結した方言を共有するパーサと簡易変換の複数のスレッドからの同時利用。
+# 公開 API だけを使う。C99 には標準のスレッドの API がないため、POSIX スレッドが使える構成でだけスレッドを作る
+# （AMARK_TEST_HAVE_PTHREAD。それ以外の構成では同じ仕事を順に実行する）
+naos_add_executable(amark_gfm_dialect_test SOURCES gfm_dialect_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_dialect_test)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads)
+if(CMAKE_USE_PTHREADS_INIT)
+    target_link_libraries(amark_gfm_dialect_test PRIVATE Threads::Threads)
+    target_compile_definitions(amark_gfm_dialect_test PRIVATE AMARK_TEST_HAVE_PTHREAD)
+endif()
+
+# gfm: 適合テスト。例の開始行の語ごとの方言（語なしは GFM 方言から 5 つの拡張を外したもの、種類付きはそれに該当の
+# 規則を足したもの、disabled はタスクリスト項目を足したもの）と、その方言の出力を登録したレンダラを作るテスト補助
+# （support/test_gfm.{h,c}）をテスト補助ライブラリへ加える。CTest の合格条件は、例の数 672（語なし 648）、全例の
+# 期待 HTML とのバイト比較（生 HTML と危険な URL を許可した HTML。除外の一覧なし）、全例の 1 バイトずつの供給と
+# 一括の解析の同一性、木の文字列の UTF-8 妥当性、テスト補助の方言の構成、処理後の生存ブロック数 0。
+# 手動の報告として `amark_gfm_spec_test --summary [spec.txt のパス]` で節ごとの一致数を出せる（Naos を通さない）
+target_sources(amark_test_support PRIVATE support/test_gfm.c)
+
+naos_add_executable(amark_gfm_spec_test SOURCES gfm_spec_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_spec_test)
+target_compile_definitions(amark_gfm_spec_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 往復テスト（要件 9.9）。固定した GFM 仕様の全 672 例を、適合テストと同じ例ごとの方言で「解析 → Markdown →
+# 解析」し、元の木と解析し直した木の HTML（方言の規則の出力を登録し、生 HTML と危険な URL を許可。折り返しでは
+# soft break を空白）のバイト比較と、解析し直した木の再描画の同一性を、markdown-renderer の往復テストと同じ設定 4 組
+# （既定、別記法 A、別記法 B、折り返し幅 20）で確かめる。全規則の GFM 方言で、表・取り消し線・タスクのマーカー・URL を
+# 混ぜた乱択入力（固定の種、件数固定。メールアドレス風のテキストを生む `@` と `&` は字句に含めない）も同じ 4 組で
+# 確かめる。除外の一覧なし、失敗の報告、処理後の生存ブロック数 0
+naos_add_executable(amark_gfm_roundtrip_test SOURCES gfm_roundtrip_test.c LIBRARIES Amark::amark amark_test_support)
+amark_target_warnings(amark_gfm_roundtrip_test)
+target_compile_definitions(amark_gfm_roundtrip_test PRIVATE AMARK_GFM_SPEC_PATH="${amark_gfm_spec_path}")
+
+# gfm: 病的入力のテスト（要件 12.1〜12.5）。取り消し線・表・拡張オートリンク・タスクリスト項目・tagfilter の病的入力の
+# 類型と、CommonMark の病的入力の代表の類型を全規則の GFM 方言の簡易変換にかけ、CommonMark の病的入力テストと同じ
+# CPU 時間（1 類型 5 秒以内）と計測アロケータの bytes_peak（入力長の定数倍）の上限、規定の HTML、列の多いヘッダと
+# 短い行の組み合わせで表が補完の予算で終わり出力が入力長の定数倍に収まることを確かめる。実行ファイル全体の上限として
+# CTest の TIMEOUT 300 秒を設ける
+naos_add_executable(amark_gfm_pathological_test
+    SOURCES gfm_pathological_test.c
+    LIBRARIES Amark::amark amark_test_support
+    PROPERTIES TIMEOUT 300)
+amark_target_warnings(amark_gfm_pathological_test)

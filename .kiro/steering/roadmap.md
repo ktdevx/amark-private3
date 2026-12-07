@@ -72,32 +72,33 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 - [x] html-renderer -- 木から HTML へのレンダリング、ノード種別ごとのレンダラフック. Dependencies: foundation, node-tree
 - [x] commonmark -- CommonMark 構文一式を方言に属さない規則（`src/syntax/`）として実装、規則を集める CommonMark 方言プリセット（`src/cmark/`）、仕様適合テスト. Dependencies: parser-core, html-renderer
 - [x] markdown-renderer -- 木から Markdown へのレンダリング、ノード種別ごとのレンダラフック、往復テスト. Dependencies: node-tree, commonmark, html-renderer
-- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）の規則とノード種別と HTML / Markdown 出力、GFM 方言プリセット（`src/gfm/`）、GFM 仕様適合テスト. Dependencies: commonmark, html-renderer, markdown-renderer
+- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）と入れ子の strong の規則（`src/syntax/`）とノード種別（`amark/syntax_node.h`）、HTML / Markdown 出力の結び付け（`src/syntax/syntax_html.c`、`syntax_markdown.c`、登録関数は `amark/syntax_html.h`、`amark/syntax_markdown.h`）、GFM 方言プリセットと HTML への簡易変換（`src/gfm/`、`amark/gfm.h`、`amark/gfm_html.h`）、GFM 仕様適合テスト（`tests/data/gfm/` に固定した cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を除外なしで通す）. Dependencies: commonmark, html-renderer, markdown-renderer
 
 ## Phase 2: GFM
 
-2026-12-06 の discovery で着手を決めた。詳細は `.kiro/specs/gfm/brief.md`。
+2026-12-06 の discovery で着手を決めた。同日の 2 回目の discovery で、準拠の基準を cmark-gfm 0.29.0.gfm.14（2026-11-18）の `test/spec.txt` に固定し、その 672 例すべて（cmark-gfm で `disabled` のタスクリストの 2 例を含む）を除外なしでテストで通すことを gfm の完了の条件にした。仕様の例は例ごとに指定された拡張だけを有効にして書かれているため、適合テストは例ごとに方言を組み立てる（全拡張を有効にすると、種類の付かない例のうち 10 個が仕様上一致しない）。詳細は `.kiro/specs/gfm/brief.md`。
 
 - **Chosen**: GFM 方言 = CommonMark 0.31.2 の既存の規則 + GFM の 5 つの拡張の規則 + 入れ子の strong をまとめる HTML フック。新しい spec は `gfm` の 1 つで、既存モジュールの不足は各 spec の改訂として扱う
-- **Why**: GFM 仕様（0.29-gfm）の例 672 個を今の CommonMark 方言に通したところ、0.29 と 0.31.2 の違いで落ちる例は 0 個だった。拡張以外の不一致 9 個はすべて入れ子の strong の HTML 出力の違いで、フックで対応できる。規則を二重に持たずに全例を通せる見込みである
+- **Why**: GFM 仕様（gfm.14 の `test/spec.txt`。中身は 0.29-gfm）の例 672 個を今の CommonMark 方言に通したところ、0.29 と 0.31.2 の違いで落ちる例は 0 個だった。拡張以外の不一致 9 個はすべて入れ子の strong の HTML 出力の違いで、フックで対応できる。規則を二重に持たずに全例を通せる見込みである
 - **Rejected alternatives**:
   - CommonMark 0.29 相当の規則（強調、生 HTML、HTML ブロック）を用意して GFM プリセットで選ぶ: 方言の仕組みには素直に載るが、GFM 仕様の例では検証できず、利点が端の入力に限られる。今回は見送り、Future Phases に残す
   - 拡張ごと、または規則とプリセットで spec を分ける: 共有部品の変更の調整が増え、適合テストによる不具合の発見が遅れる
 
 ### Existing Spec Updates
 
-gfm の設計で要否と形を確定し、確定したものから該当 spec を改訂する。
+gfm の設計（2026-12-06）で要否と形を確定し、gfm の実装で行った。詳細は `.kiro/specs/gfm/design.md` の「Cross-Spec Change Note」。各 spec の requirements.md・design.md に反映済み。
 
-- [ ] markdown-renderer -- 拡張がエスケープ対象の文字（`~`、セル内の `|`）とデリミタの出力計画を足す公開 API. Dependencies: none
-- [ ] node-tree -- タスクリストのチェック状態を標準の item に持たせる場合の値とアクセサ（拡張のインラインノードで表すなら不要）. Dependencies: none
-- [ ] parser-core -- テーブルを他のブロックの開始で終えるための開始判定の扱い、メールアドレスのオートリンクをインライン構文で作る場合の保留テキストの巻き戻し（回避策を採るなら不要）. Dependencies: none
-- [ ] commonmark -- flanking の判定を共有部品へ移す、規則の層の共有部品を公開するかの判断. Dependencies: none
+- [x] markdown-renderer -- 公開 API を 4 つ追加した: テキストのエスケープの追加（R-M1。`~`、URL の接頭辞、区切り行に見える行）、範囲付きのバイトのエスケープ（R-M2。セルの中の `|`）、出力を 1 行に収める範囲（R-M3。セル）、種別を強調の独立したスコープにする設定（R-M4。取り消し線の中の強調。gfm の 3.4 のレビューで追加）。gfm の往復テスト（5.2）で、組み込みの出力の判定を 2 つ改めた（登録したエスケープの対象の文字で始まる text の前の soft break を折り返し候補にしない。フックを持つ葉の直後の line break をバックスラッシュの形式にし、HTML block の開始を避ける判定でフックを持つインラインの種別の端を越える）。requirements.md の 8.3 の括弧の例外に soft break を足した。区切りの出力計画の公開は行わない. Dependencies: none
+- [x] commonmark -- flanking の計算を共有部品 `amark_syntax_flanking` へ移した。`amark/syntax.h` と `syntax_internal.h` に GFM の規則と走査を追記した。テスト補助 `test_spec_examples` が例の種類を読む。共有部品は公開しない. Dependencies: none
+- [x] node-tree -- 改訂不要（タスクリスト項目は段落の先頭の拡張インラインノードで表す）
+- [x] parser-core -- API と挙動の改訂は不要（テーブルは LAZY なしの INLINE のブロックにして、他のブロックの開始で終える。メールアドレスのオートリンクは後処理で作る）。`inline_syntax.h` の先頭のコメントと design.md の線形性の契約の例（取り消し線の分類）を、gfm の取り消し線（長さ 2 だけ、分類 1 つ）と食い違わない一般の例に直した
 
 ### Direct Implementation Candidates
 
-- [ ] spec-example-kinds -- `tests/support/test_spec_examples` を種類付きの例（`example table` など）と除外の一覧に対応させる。テスト補助だけの変更で、gfm のタスクの中で行う
+- [x] spec-example-kinds -- `tests/support/test_spec_examples` を種類付きの例（`example table` など）と `example disabled` の例に対応させた。テスト補助だけの変更で、gfm のタスク 1.1 で行った
 
 ## Future Phases
 
 - cmark-0.29-rules -- CommonMark 0.29 相当の規則（記号を句読点に含めない強調、0.29 の HTML コメントと宣言、0.29 の HTML ブロックのタグ一覧）を別の規則として足し、cmark-gfm と同じ挙動の方言を組めるようにする。cmark-gfm の出力との突き合わせが要る. Dependencies: gfm
+- gfm-implementation-tests -- cmark-gfm 0.29.0.gfm.14 の `test/` にある仕様以外のテスト（`extensions.txt`、`regression.txt`、`smart_punct.txt`、`--table-prefer-style-attributes` と `--full-info-string` のテスト、病的入力のテスト）への準拠。`mailto:` / `xmpp:` のオートリンク、smart punctuation、2 つの出力オプションを足す。脚注を要する例は github-extras の脚注に依存する. Dependencies: gfm, github-extras（脚注）
 - github-extras -- GFM 仕様にない github.com の機能（脚注、アラート、数式、絵文字など）. Dependencies: gfm

@@ -11,6 +11,13 @@
  * 拡張ブロック・インラインの透過と区切り、フックのエラーでの中止と出力先の巻き戻し、コンテキストの各操作
  * （そのまま・エスケープ・リンク先・title の出力、行頭保証、空行保証、プレフィックスの追加と削除、設定の参照）、
  * プレフィックスがノードを出ると自動で戻ること、積んでいない段の削除と改行を含むプレフィックスのエラーを確かめる。
+ * テキストのエスケープの追加（登録した文字の前置、判定関数の引数、組み込みのエスケープとの重複の回避、引数の検査、
+ * 確保の失敗で登録が変わらないこと、登録のないレンダラの出力が変わらないこと）と、フックが始めるバイトのエスケープと
+ * 1 行に収める範囲（範囲の中のすべての出力への適用、範囲の外の出力が変わらないこと、入れ子の範囲で外側が保たれる
+ * こと、葉の範囲の終わり、折り返しの抑止、強調の計画との整合、引数の検査、確保しないこと、描画をまたがないこと）も
+ * 確かめる。強調のスコープの種別（R-M4）の設定で、フックの内容の中の強調が独立したスコープとして計画・検証される
+ * こと（内容の端は句読点、外側から見たノードは不透明、リンクの中と画像の説明の中の引き継ぎ）、設定しない・解除した
+ * 種別とフックのない種別の出力が変わらないこと、引数の検査と確保の失敗で設定が変わらないことも確かめる。
  * パーサを使わず、node-tree のレジストリの種別ハンドルだけでフックを結び付ける。
  */
 #include <amark/buffer.h>
@@ -1447,6 +1454,1100 @@ NAOS_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
     amark_node_registry_destroy(registry);
 }
 
+/* ---- テキストのエスケープの追加 ---- */
+
+/* 判定関数の呼び出しの記録と振る舞い（判定関数の利用者データ） */
+#define TEST_ESCAPE_CALLS 16
+
+typedef struct test_escape_call
+{
+    amark_slice_t text;
+    size_t offset;
+    bool at_line_start;
+} test_escape_call_t;
+
+typedef struct test_escape
+{
+    int mode; /* TEST_DECIDE_* */
+    size_t count;
+    test_escape_call_t calls[TEST_ESCAPE_CALLS];
+} test_escape_t;
+
+#define TEST_DECIDE_NEVER 0
+#define TEST_DECIDE_ALWAYS 1
+#define TEST_DECIDE_LINE_START 2
+
+/* 呼び出しを記録し、mode に従って前置するかを返す判定関数（user_data は test_escape_t） */
+static bool test_decide(amark_slice_t text, size_t offset, bool at_line_start, void *user_data)
+{
+    test_escape_t *escape = (test_escape_t *)user_data;
+
+    if (escape->count < TEST_ESCAPE_CALLS)
+    {
+        escape->calls[escape->count].text = text;
+        escape->calls[escape->count].offset = offset;
+        escape->calls[escape->count].at_line_start = at_line_start;
+    }
+
+    escape->count++;
+
+    if (escape->mode == TEST_DECIDE_ALWAYS)
+    {
+        return true;
+    }
+
+    return (escape->mode == TEST_DECIDE_LINE_START) && at_line_start;
+}
+
+/* escape を mode で初期化する */
+static void test_escape_init(test_escape_t *escape, int mode)
+{
+    memset(escape, 0, sizeof(*escape));
+    escape->mode = mode;
+}
+
+/* index 番目の呼び出しの text が expected、位置が offset、行頭の判定が at_line_start であることを確かめる */
+static void test_check_call(const test_escape_t *escape, size_t index, const char *expected, size_t offset,
+                            bool at_line_start)
+{
+    NAOS_REQUIRE_TRUE(index < escape->count);
+    NAOS_CHECK_MEM_EQ(expected, strlen(expected), escape->calls[index].text.data, escape->calls[index].text.len);
+    NAOS_CHECK_UINT_EQ(offset, escape->calls[index].offset);
+    NAOS_CHECK_INT_EQ(at_line_start, escape->calls[index].at_line_start);
+}
+
+/* text だけの段落 1 つの文書を作る */
+static amark_node_t *test_text_document(const char *text)
+{
+    amark_node_t *doc = test_document();
+
+    (void)test_paragraph(doc, text);
+
+    return doc;
+}
+
+/* 既定の設定の単発の描画と renderer の描画が同じであることを確かめる */
+static void test_check_same_as_default(const amark_markdown_renderer_t *renderer, const amark_node_t *root)
+{
+    amark_buffer_t expected;
+    amark_buffer_t out;
+
+    amark_buffer_init(&expected);
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_render(root, NULL, &expected));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, root, &out));
+    NAOS_CHECK_MEM_EQ(expected.data, expected.len, out.data, out.len);
+    amark_buffer_deinit(&out);
+    amark_buffer_deinit(&expected);
+}
+
+/*
+ * 判定関数のない登録: 登録した文字は組み込みがそのまま書く位置で常に `\` が前置される。組み込みが既に前置する
+ * 位置（行頭の `~`、数字の後の `.`、`*`）は二重にならない。登録していない文字は変わらない
+ */
+NAOS_TEST(text_escaper_without_decide_always_escapes)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("~~a~b|c ~ d:e");
+    amark_node_t *digits = test_text_document("1.a.b*c");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", NULL, NULL));
+    test_check_render(renderer, doc, "\\~\\~a\\~b\\|c \\~ d:e\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ".*", NULL, NULL));
+    test_check_render(renderer, digits, "1\\.a\\.b\\*c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_destroy(digits);
+}
+
+/*
+ * 組み込みが前置・数値文字参照で書く文字では判定関数が呼ばれず、そのまま書く文字でだけ呼ばれる。偽を返す判定
+ * 関数を登録したレンダラの出力は、登録のないレンダラと同じ
+ */
+NAOS_TEST(text_escaper_is_not_called_for_builtin_escapes)
+{
+    static const char all[] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *heading = test_child(doc, AMARK_NODE_HEADING);
+    amark_node_t *mixed = test_document();
+    test_escape_t escape;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_heading_level(heading, 1));
+    test_text(heading, "#");
+    (void)test_paragraph(doc, "*`[]<\\~");
+
+    test_escape_init(&escape, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_add_text_escaper(renderer, "#*`[]<\\~", test_decide, &escape));
+    test_check_render(renderer, doc, "# \\#\n\n\\*\\`\\[\\]\\<\\\\\\~\n");
+    NAOS_CHECK_UINT_EQ(1, escape.count);
+    test_check_call(&escape, 0, "*`[]<\\~", 6, false);
+
+    /* 偽を返す登録は出力を変えない（すべての句読点を、行頭・単語内・数字の後・折り返しの位置に置く） */
+    (void)test_paragraph(mixed, all);
+    (void)test_paragraph(mixed, "a_b 1. x ~y -z & a&b ![c] ~");
+    amark_markdown_renderer_destroy(renderer);
+    renderer = test_renderer();
+    test_escape_init(&escape, TEST_DECIDE_NEVER);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, all, test_decide, &escape));
+    test_check_same_as_default(renderer, mixed);
+    NAOS_CHECK_TRUE(escape.count > 0);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_destroy(mixed);
+}
+
+/*
+ * 判定関数には text のノードの内容全体、位置、行の内容の先頭かが渡る。soft break の後、ブロック引用・リスト項目の
+ * 印の後は行の内容の先頭。判定関数が真を返した位置だけが前置される。利用者データはそのまま渡る
+ */
+NAOS_TEST(text_escaper_receives_text_offset_and_line_start)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "a:b");
+    amark_node_t *quote = NULL;
+    test_escape_t escape;
+
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, ":c:");
+    quote = test_child(doc, AMARK_NODE_BLOCK_QUOTE);
+    (void)test_paragraph(quote, ":q");
+    (void)test_item(test_list(doc, AMARK_NODE_LIST_BULLET), ":i");
+
+    test_escape_init(&escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ":", test_decide, &escape));
+    test_check_render(renderer, doc, "a:b\n\\:c:\n\n> \\:q\n\n- \\:i\n");
+
+    NAOS_REQUIRE_UINT_EQ(5, escape.count);
+    test_check_call(&escape, 0, "a:b", 1, false);
+    test_check_call(&escape, 1, ":c:", 0, true);
+    test_check_call(&escape, 2, ":c:", 2, false);
+    test_check_call(&escape, 3, ":q", 0, true);
+    test_check_call(&escape, 4, ":i", 0, true);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 折り返しが有効な段落では、折り返し候補の空白（text の中、前の text の末尾）の直後は行の内容の先頭になりうるとして
+ * 判定関数に渡る。登録の対象の文字で始まる text の前の soft break は折り返し候補にせず改行のまま書く（再パースで
+ * text の中の空白になると、直前の出力によっては折り返し候補にならず、判定が変わりうる。冪等性）。折り返さない段落の
+ * 空白の直後は行の内容の先頭でない
+ */
+NAOS_TEST(text_escaper_line_start_includes_wrap_positions)
+{
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_markdown_renderer_t *plain = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = NULL;
+    test_escape_t escape;
+    test_escape_t plain_escape;
+
+    (void)test_paragraph(doc, "aaaa :b");
+    paragraph = test_paragraph(doc, "c ");
+    test_text(paragraph, ":d");
+    paragraph = test_paragraph(doc, "e");
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, ":f");
+
+    amark_markdown_options_init(&opts);
+    opts.wrap_width = 5;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_escape_init(&escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, ":", test_decide, &escape));
+    test_check_render(renderer, doc, "aaaa\n\\:b\n\nc \\:d\n\ne\n\\:f\n");
+    NAOS_REQUIRE_UINT_EQ(3, escape.count);
+    test_check_call(&escape, 0, "aaaa :b", 5, true);
+    test_check_call(&escape, 1, ":d", 0, true);
+    test_check_call(&escape, 2, ":f", 0, true);
+
+    /* 折り返さない設定では、空白の直後は行の内容の先頭でない（soft break は改行なので先頭） */
+    test_escape_init(&plain_escape, TEST_DECIDE_LINE_START);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(plain, ":", test_decide, &plain_escape));
+    test_check_render(plain, doc, "aaaa :b\n\nc :d\n\ne\n\\:f\n");
+    NAOS_REQUIRE_UINT_EQ(3, plain_escape.count);
+    test_check_call(&plain_escape, 0, "aaaa :b", 5, false);
+    test_check_call(&plain_escape, 1, ":d", 0, false);
+    test_check_call(&plain_escape, 2, ":f", 0, true);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_markdown_renderer_destroy(plain);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 空白 2 つの形式の line break は、直前の出力がフックを持つ葉のノードの出力ならバックスラッシュの形式で書く（フックの
+ * 出力が行の内容として残るとは限らない。GFM のタスクのマーカー `[ ] ` の後の空白は改行を含めてマーカーに読み進め
+ * られる）。フックを持ち子を取りうるインラインの種別の端は強調の端と同じく越えて、行が HTML inline とその端だけなら
+ * バックスラッシュの形式にする（端の出力は生 HTML のタグでありうる）。前が text なら空白 2 つの形式のまま
+ */
+NAOS_TEST(spaces_line_break_after_hook_output_uses_backslash)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *pin = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    test_probe_t pin_probe;
+    test_probe_t span_probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+
+    node = test_paragraph(doc, "a");
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "b");
+    node = test_paragraph(doc, "a");
+    (void)test_kind_child(node, pin);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "b");
+    node = test_kind_child(test_paragraph(doc, "a"), span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "c");
+    node = test_kind_child(test_child(doc, AMARK_NODE_PARAGRAPH), span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "c");
+    node = test_child(doc, AMARK_NODE_PARAGRAPH);
+    (void)test_kind_child(node, span);
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "d");
+
+    amark_markdown_options_init(&opts);
+    opts.line_break = AMARK_MARKDOWN_LINE_BREAK_SPACES;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_probe_init(&pin_probe);
+    pin_probe.enter_text = "[ ] ";
+    test_probe_init(&span_probe);
+    span_probe.enter_text = "<s>";
+    span_probe.exit_text = "</s>";
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pin, test_probe_hook, &pin_probe));
+    NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &span_probe));
+
+    test_check_render(renderer, doc, "a  \nb\n\na[ ] \\\nb\n\na<s>  \nc</s>\n\n<s>\\\nc</s>\n\n<s></s>\\\nd\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* user_data の文字列を amark_markdown_context_write_escaped で書くフック */
+static amark_error_t test_escaped_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                       amark_node_iter_event_t event, void *user_data)
+{
+    (void)node;
+    (void)event;
+
+    return amark_markdown_context_write_escaped(ctx, amark_slice_from_cstr((const char *)user_data));
+}
+
+/* フックの amark_markdown_context_write_escaped にも適用され、判定関数にはフックが渡した text が渡る */
+NAOS_TEST(text_escaper_applies_to_write_escaped)
+{
+    static const char written[] = "~y~";
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *op = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "x");
+    test_escape_t escape;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    op = test_add_kind(registry, "op", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    (void)test_kind_child(paragraph, op);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, op, test_escaped_hook, (void *)written));
+
+    test_escape_init(&escape, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", test_decide, &escape));
+    test_check_render(renderer, doc, "x\\~y\\~\n");
+    NAOS_REQUIRE_UINT_EQ(2, escape.count);
+    NAOS_CHECK_PTR_EQ(written, escape.calls[0].text.data);
+    test_check_call(&escape, 0, written, 0, false);
+    test_check_call(&escape, 1, written, 2, false);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 複数の登録は登録順に調べ、どれかが真を返せば前置する。前置が決まった後の登録は呼ばれない */
+NAOS_TEST(text_escaper_multiple_registrations)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("a~b|c");
+    test_escape_t never;
+    test_escape_t always;
+    test_escape_t last;
+
+    test_escape_init(&never, TEST_DECIDE_NEVER);
+    test_escape_init(&always, TEST_DECIDE_ALWAYS);
+    test_escape_init(&last, TEST_DECIDE_ALWAYS);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", test_decide, &never));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", test_decide, &always));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~|", test_decide, &last));
+    test_check_render(renderer, doc, "a\\~b\\|c\n");
+    NAOS_CHECK_UINT_EQ(2, never.count);
+    NAOS_CHECK_UINT_EQ(1, always.count);
+    NAOS_CHECK_UINT_EQ(1, last.count);
+    test_check_call(&last, 0, "a~b|c", 3, false);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 引数の検査: レンダラ・文字の並びが NULL、空の並び、ASCII の句読点でない文字（英数字、空白、制御文字、非 ASCII）を
+ * 含む並びは AMARK_ERROR_INVALID_ARGUMENT で、登録を変えない。ASCII の句読点 32 文字はすべて受け付ける
+ */
+NAOS_TEST(text_escaper_rejects_invalid_arguments)
+{
+    static const char *const invalid[] = {"", "a", "~a", "0", " ", "\t", "~\n", "\x7f", "\xc3\xa9", "~\x80"};
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_text_document("a~b0 \xc3\xa9:");
+    size_t i;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_add_text_escaper(NULL, "~", NULL, NULL));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_add_text_escaper(renderer, NULL, NULL, NULL));
+    for (i = 0; i < (sizeof(invalid) / sizeof(invalid[0])); i++)
+    {
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                          amark_markdown_renderer_add_text_escaper(renderer, invalid[i], NULL, NULL));
+    }
+
+    test_check_render(renderer, doc, "a~b0 \xc3\xa9:\n");
+
+    NAOS_CHECK_INT_EQ(
+        AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", NULL, NULL));
+    test_check_render(renderer, doc, "a\\~b0 \xc3\xa9\\:\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/* 確保の失敗は AMARK_ERROR_NO_MEMORY で、登録を変えない（前の登録は保たれ、失敗した登録は効かない）（12.4） */
+NAOS_TEST(text_escaper_allocation_failure_keeps_renderer)
+{
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+
+    test_allocator_install();
+    renderer = test_renderer();
+    doc = test_text_document("a~b|c");
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_add_text_escaper(renderer, "~", NULL, NULL));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "a~b|c\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "~", NULL, NULL));
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_add_text_escaper(renderer, "|", NULL, NULL));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "a\\~b|c\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
+/* 登録のないレンダラ、対象の文字が text にない登録のレンダラの出力は、既定の単発の描画と同じ */
+NAOS_TEST(text_escaper_absent_keeps_output)
+{
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+
+    (void)test_paragraph(doc, "~a~ |b| -c 1. *d* _e_ & f");
+    (void)test_paragraph(doc, "~~x~~");
+    test_check_same_as_default(renderer, doc);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_add_text_escaper(renderer, "@$", NULL, NULL));
+    test_check_same_as_default(renderer, doc);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+}
+
+/*
+ * 範囲を始めるフックの振る舞い（利用者データ）。ENTER で（block なら空行を保証してから）enter_text を書き、byte が
+ * 0 でなければバイトのエスケープの範囲を、single_line なら 1 行に収める範囲を始め、続けて body_text を書く。EXIT で
+ * exit_text を書く。範囲の操作の戻り値を記録する
+ */
+typedef struct test_range
+{
+    const char *enter_text;
+    const char *body_text;
+    const char *exit_text;
+    char byte;
+    bool single_line;
+    bool block; /* ENTER の最初に空行を保証する */
+    amark_error_t escape_result;
+    amark_error_t single_result;
+} test_range_t;
+
+/* test_range_t の既定（何も書かず、範囲を始めない） */
+static void test_range_init(test_range_t *range)
+{
+    memset(range, 0, sizeof(*range));
+    range->escape_result = AMARK_OK;
+    range->single_result = AMARK_OK;
+}
+
+/* 範囲を始めるフック（user_data は test_range_t） */
+static amark_error_t test_range_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                     amark_node_iter_event_t event, void *user_data)
+{
+    test_range_t *range = (test_range_t *)user_data;
+    amark_error_t error;
+
+    (void)node;
+
+    if (event == AMARK_NODE_ITER_EXIT)
+    {
+        return test_write(ctx, range->exit_text, false);
+    }
+
+    if (range->block)
+    {
+        error = amark_markdown_context_ensure_blank_line(ctx);
+        if (error != AMARK_OK)
+        {
+            return error;
+        }
+    }
+
+    error = test_write(ctx, range->enter_text, false);
+    if (error != AMARK_OK)
+    {
+        return error;
+    }
+
+    if (range->byte != 0)
+    {
+        range->escape_result = amark_markdown_context_push_byte_escape(ctx, range->byte);
+    }
+
+    if (range->single_line)
+    {
+        range->single_result = amark_markdown_context_push_single_line(ctx);
+    }
+
+    return test_write(ctx, range->body_text, false);
+}
+
+/*
+ * 表のセルのようにバイト `|` のエスケープの範囲を始めると、範囲の中のテキスト、コードスパン、リンクのテキスト・
+ * リンク先・title、生 HTML、組み込みのエスケープの `\` の後、フックの生の書き込み（ENTER の範囲の開始後と EXIT）の
+ * `|` がすべて `\|` になる。範囲を始める前のフックの書き込みと、範囲の外の段落は変わらない
+ */
+NAOS_TEST(byte_escape_applies_to_all_output_in_range)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *cell = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    amark_node_t *link = NULL;
+    test_range_t range;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    cell = test_add_kind(registry, "cell", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_INLINES);
+    (void)test_paragraph(doc, "x|y");
+    node = test_kind_child(doc, cell);
+    test_text(node, "a|b\\| ");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(node, test_tree_literal(AMARK_NODE_CODE, "c|d")));
+    test_text(node, " ");
+    link = test_tree_link(AMARK_NODE_LINK, "/u|v", "t|i");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(node, link));
+    test_text(link, "l|");
+    test_text(node, " ");
+    NAOS_REQUIRE_NOT_NULL(test_tree_add(node, test_tree_literal(AMARK_NODE_HTML_INLINE, "<b title=\"|\">")));
+    (void)test_paragraph(doc, "z|w");
+
+    test_range_init(&range);
+    range.enter_text = "| ";
+    range.body_text = "h|";
+    range.exit_text = " |";
+    range.byte = '|';
+    range.block = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, cell, test_range_hook, &range));
+    test_check_render(renderer, doc,
+                      "x|y\n\n| h\\|a\\|b\\\\\\| `c\\|d` [l\\|](/u\\|v \"t\\|i\") <b title=\"\\|\"> \\|\n\nz|w\n");
+    NAOS_CHECK_INT_EQ(AMARK_OK, range.escape_result);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 範囲の入れ子: 内側のノードが別のバイトの範囲を始めても、内側のノードを出ると内側のバイトだけが元に戻り、外側の
+ * 範囲は続く。同じバイトを重ねても `\` は 1 つ。子を取らない種別のフックが始めた範囲は、そのフックの呼び出しの後に
+ * 終わる。範囲を始めたノードの外では出力は変わらない
+ */
+NAOS_TEST(byte_escape_nested_ranges_restore_outer)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *pipe = NULL;
+    const amark_node_kind_t *tilde = NULL;
+    const amark_node_kind_t *again = NULL;
+    const amark_node_kind_t *leaf = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "0|~");
+    amark_node_t *outer = NULL;
+    amark_node_t *inner = NULL;
+    test_range_t pipe_range;
+    test_range_t tilde_range;
+    test_range_t again_range;
+    test_range_t leaf_range;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    pipe = test_add_kind(registry, "pipe", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    tilde = test_add_kind(registry, "tilde", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    again = test_add_kind(registry, "again", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    leaf = test_add_kind(registry, "leaf", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    outer = test_kind_child(paragraph, pipe);
+    test_text(outer, "a|~");
+    inner = test_kind_child(outer, tilde);
+    test_text(inner, "b|~");
+    inner = test_kind_child(outer, again);
+    test_text(inner, "c|~");
+    test_text(outer, "d|~");
+    test_text(paragraph, "e|~");
+    (void)test_kind_child(paragraph, leaf);
+    test_text(paragraph, "f|~");
+
+    test_range_init(&pipe_range);
+    pipe_range.byte = '|';
+    pipe_range.exit_text = "|~";
+    test_range_init(&tilde_range);
+    tilde_range.byte = '~';
+    tilde_range.exit_text = "|~";
+    test_range_init(&again_range);
+    again_range.byte = '|';
+    test_range_init(&leaf_range);
+    leaf_range.byte = '~';
+    leaf_range.body_text = "|~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, pipe, test_range_hook, &pipe_range));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, tilde, test_range_hook, &tilde_range));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, again, test_range_hook, &again_range));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, leaf, test_range_hook, &leaf_range));
+    test_check_render(renderer, doc, "0|~a\\|~b\\|\\~\\|\\~c\\|~d\\|~\\|~e|~|\\~f|~\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 1 行に収める範囲: soft break と line break（バックスラッシュの形式・空白 2 つの形式）はスペース 1 個になり、
+ * 折り返し幅を指定しても範囲の中は折り返さない。範囲の中の段落（組み込みが折り返しを有効にする）も折り返さない。
+ * 範囲を始めたノードを出ると、後の段落は折り返す
+ */
+NAOS_TEST(single_line_range_writes_breaks_as_space_without_wrap)
+{
+    static const amark_markdown_line_break_t forms[] = {AMARK_MARKDOWN_LINE_BREAK_BACKSLASH,
+                                                        AMARK_MARKDOWN_LINE_BREAK_SPACES};
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *cell = NULL;
+    const amark_node_kind_t *box = NULL;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    amark_node_t *paragraph = NULL;
+    test_range_t cell_range;
+    test_range_t box_range;
+    size_t i;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    cell = test_add_kind(registry, "cell", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_INLINES);
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+
+    node = test_kind_child(doc, cell);
+    test_text(node, "aaa bbb");
+    (void)test_child(node, AMARK_NODE_SOFT_BREAK);
+    test_text(node, "ccc ddd");
+    (void)test_child(node, AMARK_NODE_LINE_BREAK);
+    test_text(node, "eee fff");
+    node = test_kind_child(doc, box);
+    paragraph = test_paragraph(node, "ggg hhh");
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, "iii");
+    (void)test_paragraph(doc, "jjj kkk");
+
+    test_range_init(&cell_range);
+    cell_range.enter_text = "| ";
+    cell_range.exit_text = " |";
+    cell_range.single_line = true;
+    cell_range.block = true;
+    test_range_init(&box_range);
+    box_range.single_line = true;
+    box_range.block = true;
+
+    for (i = 0; i < (sizeof(forms) / sizeof(forms[0])); i++)
+    {
+        amark_markdown_options_init(&opts);
+        opts.wrap_width = 4;
+        opts.line_break = forms[i];
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, cell, test_range_hook, &cell_range));
+        NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, box, test_range_hook, &box_range));
+        test_check_render(renderer, doc, "| aaa bbb ccc ddd eee fff |\n\nggg hhh iii\n\njjj\nkkk\n");
+        NAOS_CHECK_INT_EQ(AMARK_OK, cell_range.single_result);
+        NAOS_CHECK_INT_EQ(AMARK_OK, box_range.single_result);
+        amark_markdown_renderer_destroy(renderer);
+        renderer = NULL;
+    }
+
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 範囲の入れ子と 1 行の範囲の組み合わせ: 1 行の範囲を始めた子を出ても、外側のノードの 1 行の範囲は続く。子を取ら
+ * ない種別のフックが始めた 1 行の範囲は呼び出しの後に終わり、後の soft break は改行のまま
+ */
+NAOS_TEST(single_line_nested_ranges_restore_outer)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *outer_kind = NULL;
+    const amark_node_kind_t *inner_kind = NULL;
+    const amark_node_kind_t *leaf = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_paragraph(doc, "a");
+    amark_node_t *outer = NULL;
+    amark_node_t *inner = NULL;
+    test_range_t outer_range;
+    test_range_t inner_range;
+    test_range_t leaf_range;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    outer_kind = test_add_kind(registry, "outer", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    inner_kind = test_add_kind(registry, "inner", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    leaf = test_add_kind(registry, "leaf", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+
+    outer = test_kind_child(paragraph, outer_kind);
+    test_text(outer, "b");
+    inner = test_kind_child(outer, inner_kind);
+    test_text(inner, "c");
+    (void)test_child(inner, AMARK_NODE_SOFT_BREAK);
+    test_text(inner, "d");
+    (void)test_child(outer, AMARK_NODE_SOFT_BREAK);
+    test_text(outer, "e");
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, "f");
+    (void)test_kind_child(paragraph, leaf);
+    (void)test_child(paragraph, AMARK_NODE_SOFT_BREAK);
+    test_text(paragraph, "g");
+
+    test_range_init(&outer_range);
+    outer_range.single_line = true;
+    test_range_init(&inner_range);
+    inner_range.single_line = true;
+    test_range_init(&leaf_range);
+    leaf_range.single_line = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_set_hook(renderer, outer_kind, test_range_hook, &outer_range));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK,
+                        amark_markdown_renderer_set_hook(renderer, inner_kind, test_range_hook, &inner_range));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, leaf, test_range_hook, &leaf_range));
+    test_check_render(renderer, doc, "abc d e\nf\ng\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * 1 行に収める範囲の中の強調: 強調の計画も soft break・line break を空白として数える。最初の子の line break が
+ * 空白になって開きが left-flanking にならない強調は生 HTML で書き、内側の line break は空白、強調の最後の子の
+ * soft break は従来どおり `&#10;` で書く
+ */
+NAOS_TEST(single_line_breaks_follow_emphasis_plan)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *cell = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *node = NULL;
+    amark_node_t *emphasis = NULL;
+    test_range_t range;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    cell = test_add_kind(registry, "cell", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_INLINES);
+    node = test_kind_child(doc, cell);
+    emphasis = test_child(node, AMARK_NODE_EMPHASIS);
+    (void)test_child(emphasis, AMARK_NODE_LINE_BREAK);
+    test_text(emphasis, "a");
+    test_text(node, " x ");
+    emphasis = test_child(node, AMARK_NODE_STRONG);
+    test_text(emphasis, "b");
+    (void)test_child(emphasis, AMARK_NODE_SOFT_BREAK);
+    (void)test_child(node, AMARK_NODE_SOFT_BREAK);
+    emphasis = test_child(node, AMARK_NODE_EMPHASIS);
+    test_text(emphasis, "c");
+    (void)test_child(emphasis, AMARK_NODE_LINE_BREAK);
+    test_text(emphasis, "d");
+
+    test_range_init(&range);
+    range.enter_text = "| ";
+    range.exit_text = " |";
+    range.single_line = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, cell, test_range_hook, &range));
+    test_check_render(renderer, doc, "| <em> a</em> x **b&#10;** *c d* |\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 範囲の操作と、確保の失敗を予約したまま呼ぶ（範囲の操作は確保しない）フック */
+static amark_error_t test_range_args_hook(amark_markdown_context_t *ctx, const amark_node_t *node,
+                                          amark_node_iter_event_t event, void *user_data)
+{
+    /* 文字列リテラルで書く（MSVC は (char)0x80 などの定数の切り詰めを C4310 で警告する）。末尾の NUL は数えない */
+    static const char invalid[] = "a0 \t\n\0\x7f\x80\xff";
+    static const char valid[] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    size_t *failures = (size_t *)user_data;
+    size_t i;
+
+    (void)node;
+    (void)event;
+
+    for (i = 0; i < sizeof(invalid) - 1; i++)
+    {
+        if (amark_markdown_context_push_byte_escape(ctx, invalid[i]) != AMARK_ERROR_INVALID_ARGUMENT)
+        {
+            ++*failures;
+        }
+    }
+
+    test_allocator_fail_after(0);
+    for (i = 0; i < (sizeof(valid) - 1u); i++)
+    {
+        if ((valid[i] != '~') && (amark_markdown_context_push_byte_escape(ctx, valid[i]) != AMARK_OK))
+        {
+            ++*failures;
+        }
+    }
+
+    if (amark_markdown_context_push_single_line(ctx) != AMARK_OK)
+    {
+        ++*failures;
+    }
+
+    test_allocator_never_fail();
+    return amark_markdown_context_write(ctx, amark_slice_from_cstr("a~b#c"));
+}
+
+/*
+ * 引数の検査: ctx が NULL なら AMARK_ERROR_INVALID_ARGUMENT。ASCII の句読点でないバイトは
+ * AMARK_ERROR_INVALID_ARGUMENT で範囲を変えない。句読点 32 文字はすべて受け付け、範囲の操作は確保しない
+ * （確保の失敗を予約していても成功する）
+ */
+NAOS_TEST(range_operations_reject_invalid_arguments)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *leaf = NULL;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+    amark_node_t *paragraph = NULL;
+    size_t failures = 0;
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_push_byte_escape(NULL, '|'));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_context_push_single_line(NULL));
+
+    test_allocator_install();
+    renderer = test_renderer();
+    doc = test_document();
+    paragraph = test_paragraph(doc, "x");
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    leaf = test_add_kind(registry, "leaf", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    (void)test_kind_child(paragraph, leaf);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, leaf, test_range_args_hook, &failures));
+    test_check_render(renderer, doc, "xa~b\\#c\n");
+    NAOS_CHECK_UINT_EQ(0, failures);
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
+/*
+ * 範囲を始めても書き込みが失敗すれば、出力先は呼び出し前に戻り、作業領域は残らない。続く描画は範囲のない状態から
+ * 始まる（範囲は描画をまたがない）
+ */
+NAOS_TEST(range_does_not_leak_across_renders)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *cell = NULL;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+    amark_node_t *node = NULL;
+    amark_buffer_t out;
+    test_range_t range;
+    size_t n;
+    amark_error_t error = AMARK_ERROR_NO_MEMORY;
+
+    test_allocator_install();
+    renderer = test_renderer();
+    doc = test_document();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    cell = test_add_kind(registry, "cell", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_INLINES);
+    node = test_kind_child(doc, cell);
+    test_text(node, "a|b");
+    (void)test_child(node, AMARK_NODE_SOFT_BREAK);
+    test_text(node, "c");
+    test_range_init(&range);
+    range.byte = '|';
+    range.single_line = true;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, cell, test_range_hook, &range));
+
+    amark_buffer_init(&out);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_buffer_append(&out, "keep", 4));
+    for (n = 0; error == AMARK_ERROR_NO_MEMORY; n++)
+    {
+        test_allocator_fail_after(n);
+        error = amark_markdown_renderer_render(renderer, doc, &out);
+        test_allocator_never_fail();
+        if (error != AMARK_OK)
+        {
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, error);
+            test_check_out(&out, "keep");
+        }
+    }
+
+    test_check_out(&out, "keepa\\|b c\n");
+    amark_buffer_deinit(&out);
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, cell, NULL, NULL));
+    test_check_render(renderer, doc, "a|b\nc\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
+/* ---- 強調のスコープの種別（R-M4） ---- */
+
+/* 強調のスコープの試験の木: 段落 1 つに、span の中の em "a" と em "b"、span の中の em の中の em "x" を並べた文書 */
+static amark_node_t *test_make_scope_document(const amark_node_kind_t *span)
+{
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *box = test_kind_child(paragraph, span);
+
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "b");
+    test_text(paragraph, " ");
+    box = test_kind_child(paragraph, span);
+    test_text(test_child(test_child(box, AMARK_NODE_EMPHASIS), AMARK_NODE_EMPHASIS), "x");
+
+    return doc;
+}
+
+/*
+ * 強調のスコープにした種別では、フックの内容の中の強調を独立したスコープとして計画・検証する（隣り合う強調は異なる
+ * 記号になる）。設定しない種別・解除した種別のフックの内容の強調は優先記号だけで計画する（従来どおり）。フックの
+ * ない種別には効果がない（自身を出さず子を外側のスコープで出力する）
+ */
+NAOS_TEST(emphasis_scope_validates_hooked_content)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    doc = test_make_scope_document(span);
+
+    /* フックのない種別: 設定しても子を外側のスコープで計画する */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "*a*_b_ *_x_*\n");
+
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 再設定は何もしない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 生 HTML の形の句読点で囲むフックでも同じ */
+    probe.enter_text = "<del>";
+    probe.exit_text = "</del>";
+    test_check_render(renderer, doc, "<del>*a*_b_</del> <del>*_x_*</del>\n");
+
+    /* 解除すると優先記号だけで計画する（検証しない従来の出力） */
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, false));
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    /* 設定していない種別の解除は何もしない */
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, false));
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/*
+ * スコープの内容の端は句読点とみなす: 内容の端の強調は句読点の隣で開閉し、内容の中の検証で一致しない強調は生 HTML に
+ * なる。スコープの外から見たノードは不透明な句読点の 1 文字（外側の強調は句読点の隣で開閉する）
+ */
+NAOS_TEST(emphasis_scope_edges_are_punctuation)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_renderer_t *renderer = test_renderer();
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *outer = NULL;
+    amark_node_t *box = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+
+    /* strong[span[em "a" em["b"] strong "c"]] "d" */
+    outer = test_child(paragraph, AMARK_NODE_STRONG);
+    box = test_kind_child(outer, span);
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(test_child(box, AMARK_NODE_EMPHASIS), AMARK_NODE_STRONG), "b");
+    test_text(test_child(box, AMARK_NODE_STRONG), "c");
+    test_text(paragraph, " d");
+    test_check_render(renderer, doc, "**~~*a*_**b**_**c**~~** d\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 強調のスコープは、外側のスコープからリンクの中（入れ子のリンクのオートリンクの形）と画像の説明の中を引き継ぐ */
+NAOS_TEST(emphasis_scope_inherits_link_and_image)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    amark_markdown_options_t opts;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = test_document();
+    amark_node_t *paragraph = test_child(doc, AMARK_NODE_PARAGRAPH);
+    amark_node_t *link = NULL;
+    amark_node_t *box = NULL;
+    test_probe_t probe;
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    amark_markdown_options_init(&opts);
+    opts.use_autolinks = false;
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+
+    /* link(u)[span[link(http://x)["http://x"] em "a" em "b"]] */
+    link = test_child(paragraph, AMARK_NODE_LINK);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("u")));
+    box = test_kind_child(link, span);
+    link = test_child(box, AMARK_NODE_LINK);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("http://x")));
+    test_text(link, "http://x");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "a");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "b");
+
+    /* image(v)[span[em "c" em "d"]] */
+    link = test_child(paragraph, AMARK_NODE_IMAGE);
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_set_url(link, amark_slice_from_cstr("v")));
+    box = test_kind_child(link, span);
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "c");
+    test_text(test_child(box, AMARK_NODE_EMPHASIS), "d");
+
+    test_check_render(renderer, doc, "[~~<http://x>*a*_b_~~](u)![~~*c*_d_~~](v)\n");
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+}
+
+/* 引数の検査（NULL、ブロック・葉・標準の種別）と確保の失敗では設定を変えない */
+NAOS_TEST(emphasis_scope_rejects_invalid_arguments)
+{
+    amark_node_registry_t *registry = NULL;
+    const amark_node_kind_t *span = NULL;
+    const amark_node_kind_t *box = NULL;
+    const amark_node_kind_t *pin = NULL;
+    amark_markdown_renderer_t *renderer = NULL;
+    amark_node_t *doc = NULL;
+    test_probe_t probe;
+
+    test_allocator_install();
+    renderer = test_renderer();
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_registry_create(&registry));
+    span = test_add_kind(registry, "span", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_INLINES);
+    box = test_add_kind(registry, "box", AMARK_NODE_CATEGORY_BLOCK, AMARK_NODE_CONTENT_BLOCKS);
+    pin = test_add_kind(registry, "pin", AMARK_NODE_CATEGORY_INLINE, AMARK_NODE_CONTENT_NONE);
+    doc = test_make_scope_document(span);
+    test_probe_init(&probe);
+    probe.enter_text = "~~";
+    probe.exit_text = "~~";
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(renderer, span, test_probe_hook, &probe));
+
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(NULL, span, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, NULL, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, box, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_markdown_renderer_set_emphasis_scope(renderer, pin, true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_emphasis_scope(renderer, test_standard(AMARK_NODE_EMPHASIS), true));
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                      amark_markdown_renderer_set_emphasis_scope(renderer, test_standard(AMARK_NODE_LINK), false));
+
+    test_allocator_fail_after(0);
+    NAOS_CHECK_INT_EQ(AMARK_ERROR_NO_MEMORY, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_allocator_never_fail();
+    test_check_render(renderer, doc, "~~*a**b*~~ ~~**x**~~\n");
+
+    NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_set_emphasis_scope(renderer, span, true));
+    test_check_render(renderer, doc, "~~*a*_b_~~ ~~*_x_*~~\n");
+
+    /* 描画の確保の失敗（スコープの計画を含む）は出力先を戻す */
+    test_allocator_fail_after(2);
+    test_check_render_fails(renderer, doc, AMARK_ERROR_NO_MEMORY);
+    test_allocator_never_fail();
+
+    amark_markdown_renderer_destroy(renderer);
+    amark_node_destroy(doc);
+    amark_node_registry_destroy(registry);
+    NAOS_CHECK_UINT_EQ(0, test_allocator_stats().live);
+}
+
 /* clang-format off */
 NAOS_SUITE(markdown_hook,
     NAOS_SET_TEARDOWN(restore_default),
@@ -1471,7 +2572,28 @@ NAOS_SUITE(markdown_hook,
     NAOS_ADD_TEST(enter_only_delegate_heading_state_is_confined),
     NAOS_ADD_TEST(enter_only_delegate_paragraph_wrap_is_confined),
     NAOS_ADD_TEST(enter_only_delegate_emphasis_count_is_confined),
-    NAOS_ADD_TEST(emphasis_plan_follows_skipped_and_delegated_nodes)
+    NAOS_ADD_TEST(emphasis_plan_follows_skipped_and_delegated_nodes),
+    NAOS_ADD_TEST(text_escaper_without_decide_always_escapes),
+    NAOS_ADD_TEST(text_escaper_is_not_called_for_builtin_escapes),
+    NAOS_ADD_TEST(text_escaper_receives_text_offset_and_line_start),
+    NAOS_ADD_TEST(text_escaper_line_start_includes_wrap_positions),
+    NAOS_ADD_TEST(spaces_line_break_after_hook_output_uses_backslash),
+    NAOS_ADD_TEST(text_escaper_applies_to_write_escaped),
+    NAOS_ADD_TEST(text_escaper_multiple_registrations),
+    NAOS_ADD_TEST(text_escaper_rejects_invalid_arguments),
+    NAOS_ADD_TEST(text_escaper_allocation_failure_keeps_renderer),
+    NAOS_ADD_TEST(text_escaper_absent_keeps_output),
+    NAOS_ADD_TEST(byte_escape_applies_to_all_output_in_range),
+    NAOS_ADD_TEST(byte_escape_nested_ranges_restore_outer),
+    NAOS_ADD_TEST(single_line_range_writes_breaks_as_space_without_wrap),
+    NAOS_ADD_TEST(single_line_nested_ranges_restore_outer),
+    NAOS_ADD_TEST(single_line_breaks_follow_emphasis_plan),
+    NAOS_ADD_TEST(range_operations_reject_invalid_arguments),
+    NAOS_ADD_TEST(range_does_not_leak_across_renders),
+    NAOS_ADD_TEST(emphasis_scope_validates_hooked_content),
+    NAOS_ADD_TEST(emphasis_scope_edges_are_punctuation),
+    NAOS_ADD_TEST(emphasis_scope_inherits_link_and_image),
+    NAOS_ADD_TEST(emphasis_scope_rejects_invalid_arguments)
 )
 
 NAOS_MAIN(

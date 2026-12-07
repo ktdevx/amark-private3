@@ -87,3 +87,14 @@ authorization of the copyright holder.
 - ライセンス: Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）
   - https://creativecommons.org/licenses/by-sa/4.0/
 - 変更: していない。詳細（SHA-256 など）は `tests/data/commonmark/LICENSE.txt` に記す
+
+## 4. GitHub Flavored Markdown Spec（テストデータ）
+
+- 対象ファイル: `tests/data/gfm/spec-0.29.0.gfm.14.txt`（テストデータとしてだけ同梱する。ライブラリには
+  含まれず、インストールもされない）
+- 著者: John MacFarlane（元になった CommonMark Spec）。GFM の拡張の節は GitHub による
+- 出典: https://github.com/github/cmark-gfm のタグ 0.29.0.gfm.14（コミット
+  `7fe8904ee31fa24b772ae565c4908b1394850de6`）の test/spec.txt
+- ライセンス: Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）
+  - https://creativecommons.org/licenses/by-sa/4.0/
+- 変更: していない。詳細（SHA-256 など）は `tests/data/gfm/LICENSE.txt` に記す

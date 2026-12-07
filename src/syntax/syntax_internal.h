@@ -93,6 +93,20 @@ uint32_t amark_syntax_char_before(amark_slice_t text, size_t offset);
 uint32_t amark_syntax_char_at(amark_slice_t text, size_t offset);
 
 /*
+ * text の位置 offset から長さ run_len のデリミタの並び（強調の `*` `_`、取り消し線の `~~`）の flanking を
+ * 判定する（CommonMark 0.31.2 の 6.2）。直前の文字は amark_syntax_char_before(text, offset)、直後の文字は
+ * amark_syntax_char_at(text, offset + run_len) で、内容の端は行末（空白）とみなす。空白と句読点は Unicode の
+ * 分類（amark_unicode_is_whitespace / amark_unicode_is_punctuation）に従う。
+ * - *left（left-flanking）: 直後が空白でなく、かつ（直後が句読点でない、または直前が空白か句読点）
+ * - *right（right-flanking）: 直前が空白でなく、かつ（直前が句読点でない、または直後が空白か句読点）
+ * - *before_punct / *after_punct: 直前 / 直後が句読点か（`_` の単語内の制限に使う）
+ * 出力引数は NULL なら書かない。text は妥当な UTF-8 で、offset と offset + run_len は文字の境界かつ text.len
+ * 以下とする。利用者は強調（syntax_emphasis.c）と gfm の取り消し線
+ */
+void amark_syntax_flanking(amark_slice_t text, size_t offset, size_t run_len, bool *left, bool *right,
+                           bool *before_punct, bool *after_punct);
+
+/*
  * c の大文字小文字の畳み込み（状態 C と F）を folded に書き、その個数（1〜AMARK_SYNTAX_CASE_FOLD_MAX）を返す。
  * 表になければ c 自身を folded[0] に書いて 1 を返す。表は二分探索で引く
  */
@@ -245,5 +259,103 @@ void amark_syntax_skip_space_columns(amark_block_context_t *ctx, size_t columns)
 
 /* 現在位置から行末までのスライス（部分消費中のタブの残りの桁の補いはしない。判定用） */
 amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
+
+/* ---- 表の行の走査（TableScan、src/syntax/syntax_table_scan.c） ----
+ * gfm の表の規則（と表の Markdown 出力）が共有する。空白はスペース、タブ、LF、CR、VT、FF（GFM 仕様の
+ * whitespace character）。行の分割の規則:
+ * - 行の前後の空白を除く。残りが空、または `|` 1 個だけならセルは 0 個
+ * - 先頭の `|` 1 個と末尾の `|` 1 個（どちらも `\` の直後でないもの。先頭と同じ `|` は末尾として数えない）を
+ *   区切りではなく行の枠として除く
+ * - 残りを `\` の直後でない `|` で分ける（`\` の直後の `|` は `\\|` でも区切りにならない。コードスパンの中か
+ *   どうかは見ない）。残りが空なら空のセル 1 個
+ * - 各セルの内容の前後の空白を除く
+ * どの関数も行の長さに比例する時間で、確保しない（amark_syntax_table_unescape_cell の out を除く）。
+ */
+
+typedef struct amark_syntax_table_cell_span
+{
+    size_t start; /* 前後の空白を除いたセルの内容の範囲（行の先頭からのバイト位置） */
+    size_t end;
+} amark_syntax_table_cell_span_t;
+
+/* 行をセルに分ける。spans が NULL なら数えるだけ。戻り値はセルの数（spans には先頭から capacity 個まで書く） */
+size_t amark_syntax_table_split_row(amark_slice_t line, amark_syntax_table_cell_span_t *spans, size_t capacity);
+
+/*
+ * 区切り行ならセルの数を返し、そうでなければ 0。alignments が NULL でなければ先頭から capacity 個まで書く。
+ * 区切り行は、分けた各セルが「省略可能な `:`、1 個以上の `-`、省略可能な `:`」だけからなる行（セルが 0 個、
+ * または空のセルがあれば区切り行ではない）。揃えの値は amark/syntax_node.h の amark_syntax_table_alignment_t
+ * （`:-` は LEFT、`-:` は RIGHT、`:-:` は CENTER、`-` は NONE）。区切り行でなければ alignments の内容は
+ * 不定（途中まで書かれうる）
+ */
+size_t amark_syntax_table_scan_delimiter_row(amark_slice_t line, unsigned char *alignments, size_t capacity);
+
+/*
+ * セルの内容の \| を | にして out に追記する（`|` の直前の `\` 1 個だけを除く。`\\|` は `\|` になる）。
+ * out が NULL、または cell.len > 0 で cell.data が NULL なら AMARK_ERROR_INVALID_ARGUMENT。追記に失敗すれば
+ * そのエラーを返し、out を呼び出し前の長さに戻す
+ */
+amark_error_t amark_syntax_table_unescape_cell(amark_slice_t cell, amark_buffer_t *out);
+
+/* ---- 拡張オートリンクの走査（AutolinkScan、src/syntax/syntax_extended_autolink_scan.c） ----
+ * gfm の拡張オートリンクの規則が共有する。空白は GFM 仕様の whitespace character（スペース、タブ、LF、VT、FF、
+ * CR）、英数字は ASCII の英数字。どの関数も読んだ範囲の長さに比例する時間で動き（括弧を数え直さない）、確保しない。
+ *
+ * URL の走査の規則:
+ * - 接頭辞は `www.`（小文字だけ）、`http://`、`https://`、`ftp://`（スキームは大文字小文字を区別しない）
+ * - ドメインは、`www.` ならその先頭から、スキームなら `://` の後から、区間の文字の 1 個以上の区間を `.` で区切って
+ *   読んだ並び（`.` は直後が区間の文字のときだけ読むので、末尾の `.` と `..` の手前で終わり、残りはパスになる）。
+ *   区間の文字は ASCII の英数字・`_`・`-` と、Unicode の空白（Zs など）でも句読点（P、S）でもない ASCII でない
+ *   文字（1 文字ずつ UTF-8 を復号する。不正な並びは区間の文字ではない）。最初の区間が空でなく、`.` を 1 個以上
+ *   含み、最後の 2 区間に `_` を含まないとき有効（valid domain）。`www.` の `.` も数えるので `www.a` は有効。
+ *   ドメインの直後の `_` は最後の区間に入る（`www.a.b_` は無効）
+ * - ただし、ドメインの `.`（`www.` の `.` を含む）が 10 個より多ければ最後の 2 区間の `_` を許す（cmark-gfm と
+ *   同じ対策。`_` は始められる位置を作る文字でもあるので、常に禁じると `www._` の繰り返しで開始位置ごとにドメインを
+ *   末尾まで読み直し、全開始位置を試す呼び出し側が入力長の 2 乗の時間になる）
+ * - ドメインの後の、空白でも `<` でもない文字をリンクの候補に含める
+ * - 候補の末尾を、変化がなくなるまで繰り返し除く: 末尾の `?!.,:*_~` を 1 個除く。末尾が `)` で候補全体の `)` が
+ *   `(` より多ければ末尾の `)` を 1 個除く。末尾が `;` で直前が `&` と 1 個以上の ASCII の英数字なら `&` から除く
+ *   （それ以外の `;` は除かない）。除去は接頭辞の後の最初の文字の直後までに留める（ドメインの末尾の `_` は、
+ *   `_` を許した場合に除かれうる。それ以外のドメインの末尾の文字は除去の対象にならない）
+ *
+ * メールアドレスの走査の規則:
+ * - `@` の左へ、英数字と `.-_+` を lower_bound まで読む（1 文字以上）
+ * - `@` の右へ、URL のドメインと同じく区間を `.` で区切って読む（末尾の `.` はアドレスに含めない）。ただし区間の
+ *   文字は ASCII の英数字・`-`・`_` だけで、`_` の位置は問わない。最初の区間が
+ *   空でなく、`.` を 1 個以上含み、末尾が `-` でも `_` でもなく、並びの直後が `@` でなければ成立（`a@b.c@d.e` の
+ *   最初の `@` は不成立で、次の `@` で `b.c@d.e` が成立する）
+ */
+
+/*
+ * offset が拡張オートリンクを始められる位置か。内容の先頭（offset が 0）、空白の後、`*`、`_`、`~`、`(` の後なら
+ * 真。offset が text.len より大きければ偽
+ */
+bool amark_syntax_autolink_can_start(amark_slice_t text, size_t offset);
+
+/*
+ * offset から `www.` または `http://`、`https://`、`ftp://` で始まる URL を走査する。成立すればリンクの終わりの
+ * 位置（text の先頭からのバイト位置。offset より大きい）を返し、is_www（NULL でなければ）に接頭辞が `www.` か
+ * どうかを書く。成立しなければ 0 を返し、is_www に偽を書く。始められる位置かどうかは見ない
+ */
+size_t amark_syntax_scan_extended_url(amark_slice_t text, size_t offset, bool *is_www);
+
+/*
+ * at（`@` の位置）を含むメールアドレスを走査する。左は lower_bound より前を読まない。成立すれば真を返し、start と
+ * end（NULL でなければ）にアドレスの範囲（text の先頭からのバイト位置）を書く。成立しなければ偽を返し、start と
+ * end を変えない
+ */
+bool amark_syntax_scan_extended_email(amark_slice_t text, size_t at, size_t lower_bound, size_t *start, size_t *end);
+
+/* ---- tagfilter のタグの照合（src/syntax/syntax_tagfilter_scan.c） ---- */
+
+/*
+ * html[offset] が '<' のとき、そこから tagfilter の対象のタグが始まるか（GFM 仕様の 6.11 Disallowed Raw HTML）。
+ * 照合: `<`、省略可能な `/`、9 つの名前（title、textarea、style、xmp、iframe、noembed、noframes、script、
+ * plaintext）のいずれか（ASCII の範囲で大文字小文字を区別しない）、その直後が空白文字（GFM 仕様の whitespace
+ * character: スペース、タブ、LF、VT、FF、CR）、`>`、`/>` のいずれか。名前（または名前の後の `/`）で内容が
+ * 終わる場合は照合しない。offset が html.len 以上か '<' でなければ偽。読むのは offset から高々 13 バイトで、
+ * 確保しない。利用者は gfm の HTML の出力（tagfilter のフック）
+ */
+bool amark_syntax_tagfilter_matches(amark_slice_t html, size_t offset);
 
 #endif /* AMARK_SYNTAX_SYNTAX_INTERNAL_H */

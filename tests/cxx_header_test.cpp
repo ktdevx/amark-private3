@@ -316,6 +316,10 @@ NAOS_TEST(calls_public_api)
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_create(&opts, &renderer));
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_set_hook(
                                         renderer, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH), hook, &calls));
+        /* 強調のスコープ（R-M4）は子を取りうるインラインの拡張種別だけ（標準種別は不正な引数。bool の引数） */
+        NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                          amark_markdown_renderer_set_emphasis_scope(
+                              renderer, amark_node_kind_get_standard(AMARK_NODE_PARAGRAPH), true));
 
         amark_buffer_init(&out);
         NAOS_CHECK_INT_EQ(AMARK_OK, amark_markdown_renderer_render(renderer, doc, &out));
@@ -325,6 +329,233 @@ NAOS_TEST(calls_public_api)
 
         amark_markdown_renderer_destroy(renderer);
         amark_node_destroy(doc);
+    }
+
+    /*
+     * gfm: 規則の拡張名（amark/syntax.h）、拡張のノード種別の名前と列挙（amark/syntax_node.h）、仕様の版
+     * （amark/gfm.h）が C++ から使えること。関数の呼び出しは、定義を足すタスクがこのブロックに追記する
+     */
+    {
+        amark_syntax_table_alignment_t alignment = AMARK_SYNTAX_TABLE_ALIGN_CENTER;
+        amark_syntax_task_state_t state = AMARK_SYNTAX_TASK_CHECKED;
+
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_NAME, "table") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TASK_LIST_ITEM_NAME, "task_list_item") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRIKETHROUGH_NAME, "strikethrough") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_EXTENDED_AUTOLINK_NAME, "extended_autolink") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TAGFILTER_NAME, "tagfilter") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRONG_MERGE_NAME, "strong_merge") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_KIND_NAME, "table") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_ROW_KIND_NAME, "table_row") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TABLE_CELL_KIND_NAME, "table_cell") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME, "strikethrough") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME, "task_list_marker") == 0);
+        NAOS_CHECK_INT_EQ(3, static_cast<int>(alignment));
+        NAOS_CHECK_INT_EQ(2, static_cast<int>(state));
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_SPEC_VERSION, "0.29-gfm") == 0);
+        NAOS_CHECK_TRUE(std::strcmp(AMARK_GFM_REFERENCE_VERSION, "0.29.0.gfm.14") == 0);
+
+        /* テーブルの規則: 生成関数と、表・行・セルのアクセサ */
+        {
+            amark_extension_t *table_ext = nullptr;
+            amark_node_t *table = nullptr;
+            amark_node_t *row = nullptr;
+            amark_node_t *cell = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_table_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&table_ext));
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK,
+                amark_node_create_with_kind(
+                    amark_extension_find_kind(table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_KIND_NAME)), &table));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(
+                                              amark_extension_find_kind(
+                                                  table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_ROW_KIND_NAME)),
+                                              &row));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create_with_kind(
+                                              amark_extension_find_kind(
+                                                  table_ext, amark_slice_from_cstr(AMARK_SYNTAX_TABLE_CELL_KIND_NAME)),
+                                              &cell));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(table, row));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_node_append_child(row, cell));
+
+            NAOS_CHECK_TRUE(amark_syntax_table_row_is_header(row));
+            NAOS_CHECK_UINT_EQ(1u, amark_syntax_table_get_column_count(table));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_syntax_table_cell_set_alignment(cell, AMARK_SYNTAX_TABLE_ALIGN_LEFT));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_LEFT, amark_syntax_table_cell_get_alignment(cell));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_syntax_table_set_column_alignment(table, 0, AMARK_SYNTAX_TABLE_ALIGN_RIGHT));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TABLE_ALIGN_RIGHT, amark_syntax_table_get_column_alignment(table, 0));
+
+            amark_node_destroy(table);
+            amark_extension_destroy(table_ext);
+        }
+
+        /* 取り消し線の規則: 生成関数と、種別のノードの作成 */
+        {
+            amark_extension_t *strike_ext = nullptr;
+            amark_node_t *strike = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_strikethrough_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strikethrough_create(&strike_ext));
+            NAOS_REQUIRE_INT_EQ(
+                AMARK_OK,
+                amark_node_create_with_kind(
+                    amark_extension_find_kind(strike_ext, amark_slice_from_cstr(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)),
+                    &strike));
+
+            amark_node_destroy(strike);
+            amark_extension_destroy(strike_ext);
+        }
+
+        /* 拡張オートリンクの規則: 生成関数（ノード種別を持たない） */
+        {
+            amark_extension_t *autolink_ext = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_extended_autolink_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_extended_autolink_create(&autolink_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(autolink_ext));
+
+            amark_extension_destroy(autolink_ext);
+        }
+
+        /* タスクリスト項目の規則: 生成関数と、マーカー・項目の状態のアクセサ */
+        {
+            amark_extension_t *task_ext = nullptr;
+            amark_node_t *item = nullptr;
+            amark_node_t *paragraph = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_task_list_item_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_task_list_item_create(&task_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_ITEM, &item));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_create(AMARK_NODE_PARAGRAPH, &paragraph));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_node_append_child(item, paragraph));
+
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TASK_NONE, amark_syntax_task_list_item_get_state(item));
+            NAOS_CHECK_INT_EQ(
+                AMARK_OK,
+                amark_syntax_task_list_item_set_state(
+                    item,
+                    amark_extension_find_kind(task_ext, amark_slice_from_cstr(AMARK_SYNTAX_TASK_LIST_MARKER_KIND_NAME)),
+                    AMARK_SYNTAX_TASK_UNCHECKED));
+            NAOS_CHECK_FALSE(amark_syntax_task_list_marker_is_checked(amark_node_get_first_child(paragraph)));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_syntax_task_list_marker_set_checked(amark_node_get_first_child(paragraph), true));
+            NAOS_CHECK_INT_EQ(AMARK_SYNTAX_TASK_CHECKED, amark_syntax_task_list_item_get_state(item));
+
+            amark_node_destroy(item);
+            amark_extension_destroy(task_ext);
+        }
+
+        /* 出力だけの規則 tagfilter と strong_merge: 生成関数（ノード種別を持たない） */
+        {
+            amark_extension_t *tagfilter_ext = nullptr;
+            amark_extension_t *strong_merge_ext = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_tagfilter_create(nullptr));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_strong_merge_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_tagfilter_create(&tagfilter_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strong_merge_create(&strong_merge_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(tagfilter_ext));
+            NAOS_CHECK_UINT_EQ(0u, amark_extension_get_kind_count(strong_merge_ext));
+
+            amark_extension_destroy(strong_merge_ext);
+            amark_extension_destroy(tagfilter_ext);
+        }
+
+        /* HTML の登録関数: 取り消し線を足した方言のフックを登録し、取り消し線が <del> で出力される */
+        {
+            amark_dialect_t *strike_dialect = nullptr;
+            amark_extension_t *strike_ext = nullptr;
+            amark_html_renderer_t *gfm_renderer = nullptr;
+            amark_node_t *strike_doc = nullptr;
+            amark_node_t *strike_para = nullptr;
+            amark_node_t *strike = nullptr;
+            amark_buffer_t strike_out;
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&strike_dialect));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_strikethrough_create(&strike_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(strike_dialect, strike_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_create(nullptr, &gfm_renderer));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_html_register(nullptr, strike_dialect));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_html_register(gfm_renderer, nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_html_register(gfm_renderer, strike_dialect));
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(strike_dialect, "~~a~~", 5, nullptr, &strike_doc));
+            strike_para = amark_node_get_first_child(strike_doc);
+            strike = amark_node_get_first_child(strike_para);
+            NAOS_CHECK_TRUE(
+                amark_node_get_kind(strike) ==
+                amark_dialect_find_kind(strike_dialect, amark_slice_from_cstr(AMARK_SYNTAX_STRIKETHROUGH_KIND_NAME)));
+            amark_buffer_init(&strike_out);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_html_renderer_render(gfm_renderer, strike_doc, &strike_out));
+            NAOS_CHECK_STR_EQ("<p><del>a</del></p>\n", strike_out.data);
+
+            amark_buffer_deinit(&strike_out);
+            amark_node_destroy(strike_doc);
+            amark_html_renderer_destroy(gfm_renderer);
+            amark_dialect_destroy(strike_dialect);
+        }
+
+        /* Markdown の登録関数: テーブルを足した方言のフックを登録し、表が Markdown の表として出力される */
+        {
+            amark_dialect_t *table_dialect = nullptr;
+            amark_extension_t *table_ext = nullptr;
+            amark_markdown_renderer_t *md_renderer = nullptr;
+            amark_node_t *table_doc = nullptr;
+            amark_buffer_t table_out;
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_cmark_dialect_create(&table_dialect));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_table_create(&table_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_dialect_add_extension(table_dialect, table_ext));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_create(nullptr, &md_renderer));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_markdown_register(nullptr, table_dialect));
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_syntax_markdown_register(md_renderer, nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_syntax_markdown_register(md_renderer, table_dialect));
+
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_parser_parse(table_dialect, "a|b\n-|:-\n", 9, nullptr, &table_doc));
+            amark_buffer_init(&table_out);
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_markdown_renderer_render(md_renderer, table_doc, &table_out));
+            NAOS_CHECK_STR_EQ("| a | b |\n| --- | :-- |\n", table_out.data);
+
+            amark_buffer_deinit(&table_out);
+            amark_node_destroy(table_doc);
+            amark_markdown_renderer_destroy(md_renderer);
+            amark_dialect_destroy(table_dialect);
+        }
+
+        /* GFM 方言プリセット: 23 個の拡張を含む、凍結されていない方言 */
+        {
+            amark_dialect_t *gfm_dialect = nullptr;
+
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT, amark_gfm_dialect_create(nullptr));
+            NAOS_REQUIRE_INT_EQ(AMARK_OK, amark_gfm_dialect_create(&gfm_dialect));
+            NAOS_CHECK_UINT_EQ(23u, amark_dialect_get_extension_count(gfm_dialect));
+            NAOS_CHECK_FALSE(amark_dialect_is_frozen(gfm_dialect));
+            NAOS_CHECK_NOT_NULL(
+                amark_dialect_find_extension(gfm_dialect, amark_slice_from_cstr(AMARK_SYNTAX_STRONG_MERGE_NAME)));
+
+            amark_dialect_destroy(gfm_dialect);
+        }
+
+        /* HTML への簡易変換: 既存の内容の後ろに、拡張のノードと入れ子の strong の HTML を追記する */
+        {
+            static const char gfm_input[] = "a|b\n-|-\n~~c~~|****d****\n";
+            amark_buffer_t gfm_out;
+
+            amark_buffer_init(&gfm_out);
+            NAOS_CHECK_INT_EQ(AMARK_ERROR_INVALID_ARGUMENT,
+                              amark_gfm_convert_to_html(gfm_input, sizeof(gfm_input) - 1, nullptr, nullptr, nullptr));
+            NAOS_CHECK_INT_EQ(AMARK_OK, amark_buffer_append_cstr(&gfm_out, "pre:"));
+            NAOS_CHECK_INT_EQ(AMARK_OK,
+                              amark_gfm_convert_to_html(gfm_input, sizeof(gfm_input) - 1, nullptr, nullptr, &gfm_out));
+            NAOS_CHECK_TRUE(
+                (gfm_out.data != nullptr) &&
+                (std::strcmp(gfm_out.data, "pre:<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n"
+                                           "</thead>\n<tbody>\n<tr>\n<td><del>c</del></td>\n"
+                                           "<td><strong>d</strong></td>\n</tr>\n</tbody>\n</table>\n") == 0));
+            amark_buffer_deinit(&gfm_out);
+        }
     }
 }
 

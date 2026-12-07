@@ -7,14 +7,17 @@
  * 強調（MarkdownEmphasis）: 文字の分類、line break・soft break の書き方の判定、区切り文字の事前計画と、計画の検証と
  * 生 HTML への切り替え（6.1〜6.7）。出力は行の書き出し部（Writer）を通してだけ行う。
  *
- * 計画は強調のスコープ（block / link / image と起点の外側の番兵）の ENTER で作る。スコープの内容を文書順にたどり、
- * 区切りのトークンとその間の出力の要約（最初と最後の文字の分類、置き換えられるか）を作って、各強調の記号と置換を
- * 局所的な規則（隣接する区切りは異なる記号、開き・閉じの可否、同じ記号・同じ長さの開いている強調の数、置換の順）で
- * 選ぶ。選んだ区切りの並びに CommonMark 0.31.2 の強調の処理（区切りの並びの連結、openers_bottom、長さの和の規則、
- * 使った区切りの消費）を模擬し、木と一致しない強調を生 HTML にして計画し直す（スコープあたり最大 3 回）。描画は
- * スコープの計画を文書順のカーソルで引いて書く。正しさは予測ではなく模擬による検証で保証する。画像の説明で一致しない
- * 強調があれば、説明の強調をすべて内容だけで書き、先読みでもフックのない拡張インラインと同じく透過にする（強調の
- * ない説明と同じ出力。代替テキストは同じ）。
+ * 計画は強調のスコープ（block / link / image、フックを持つ強調のスコープの種別（R-M4）と起点の外側の番兵）の ENTER で
+ * 作る。スコープの内容を文書順にたどり、区切りのトークンとその間の出力の要約（最初と最後の文字の分類、置き換えられる
+ * か）を作って、各強調の記号と置換を局所的な規則（隣接する区切りは異なる記号、開き・閉じの可否、同じ記号・同じ長さの
+ * 開いている強調の数、置換の順）で選ぶ。選んだ区切りの並びに CommonMark 0.31.2 の強調の処理（区切りの並びの連結、
+ * openers_bottom、長さの和の規則、使った区切りの消費）を模擬し、木と一致しない強調を生 HTML にして計画し直す（スコープ
+ * あたり最大 3 回）。描画はスコープの計画を文書順のカーソルで引いて書く。正しさは予測ではなく模擬による検証で保証する。
+ * 画像の説明で一致しない強調があれば、説明の強調をすべて内容だけで書き、先読みでもフックのない拡張インラインと同じく
+ * 透過にする（強調のない説明と同じ出力。代替テキストは同じ）。
+ * 強調のスコープの種別の内容の前後はフックが書く句読点とみなす。その内容は外側と同じ区切りのスタックで解析される
+ * ため、外側で開いている区切りの強調の記号を数えて計画し（閉じにもなる開きはその記号を避け、内側に開きのない閉じは
+ * 生 HTML にする）、外側の計画ではノード全体を不透明な句読点の 1 文字とする（フックの出力全体の最初と最後は句読点）。
  *
  * 分類は commonmark の非公開の Unicode 分類（base/unicode_class.h）をそのまま使い、text の文字は描画と同じエスケープの
  * 判定（markdown_escape.c）で求める。先読みはフックのない拡張インラインの連鎖と何も出力しないノードだけを下り・上る
@@ -58,6 +61,23 @@ amark_md_class_t amark_md_classify(uint32_t c)
 static bool has_hook(const amark_markdown_context_t *ctx, const amark_node_t *node)
 {
     return amark_node_walk_table_find(&ctx->renderer->hooks, amark_node_get_kind(node)) != NULL;
+}
+
+bool amark_md_emphasis_scope(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_markdown_renderer_t *renderer = ctx->renderer;
+    const amark_node_kind_t *kind = amark_node_get_kind(node);
+    size_t i;
+
+    for (i = 0; i < renderer->emphasis_scope_count; ++i)
+    {
+        if (renderer->emphasis_scopes[i] == kind)
+        {
+            return has_hook(ctx, node);
+        }
+    }
+
+    return false;
 }
 
 static bool is_emphasis(const amark_node_t *node)
@@ -270,9 +290,45 @@ bool amark_md_softbreak_entity(const amark_markdown_context_t *ctx, const amark_
 }
 
 /*
+ * node の直前の出力がフックを持つ葉のノードの出力か。葉のフックの出力は組み込みから見えず、再パースで行の内容として
+ * 残るとは限らない（GFM のタスクのマーカー `[ ] ` の後の空白は、改行を含めてマーカーに読み進められる）。子を取りうる
+ * 種別のフックの端は only_html_before で扱う（GFM の取り消し線の `<del>` は再パースで HTML inline になるので、
+ * HTML inline の後と同じ判定にしないと 2 回目の出力が変わる）。前の出力を 1 つ探すだけなので、何も出力しない
+ * ノードの並びに比例する
+ */
+static bool hook_output_before(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_t *end = NULL;
+    const amark_node_t *found;
+
+    if (node == ctx->root)
+    {
+        return false;
+    }
+
+    found = find_output(ctx, amark_node_get_parent(node), amark_node_get_previous(node), NULL, false, &end);
+
+    return (found != NULL) && has_hook(ctx, found) && amark_node_kind_is_leaf(amark_node_get_kind(found));
+}
+
+/*
+ * only_html_before で端を越える inline の container か: emphasis / strong と、フックを持ち子を取りうるインラインの種別
+ * （フックの出力は組み込みから見えず、生 HTML のタグで書かれうる。GFM の取り消し線の `<del>` と `</del>` は再パース
+ * で HTML inline になる）。開きの端はタグとして数え、閉じの端は内容へ下りる
+ */
+static bool html_edge_container(const amark_markdown_context_t *ctx, const amark_node_t *node)
+{
+    const amark_node_kind_t *kind = amark_node_get_kind(node);
+
+    return is_emphasis(node) || (has_hook(ctx, node) && !amark_node_kind_is_leaf(kind) &&
+                                 (amark_node_kind_get_category(kind) == AMARK_NODE_CATEGORY_INLINE));
+}
+
+/*
  * node の前の出力が HTML inline だけでブロックの内容の端に達するか（行が HTML のタグだけになり、空白 2 つの
  * 形式では HTML block の開始になりうる）。前の出力を HTML inline の間だけさかのぼり、emphasis / strong の端は
- * 越えて続ける（フックを持つ強調も、計画と同じく開き・閉じを組み込みに委譲するものとして扱う）。開きの端はタグと
+ * 越えて続ける（フックを持つ強調も、計画と同じく開き・閉じを組み込みに委譲するものとして扱う。フックを持ち子を
+ * 取りうるインラインの種別の端も同じく越える: html_edge_container）。開きの端はタグと
  * して数え（生 HTML で書く強調の開きタグは再パースで HTML inline になる。区切りで書く強調は再パースでも強調の
  * ため同じ判定になる。9.3）、閉じの端は数えずに内容へ下りる（空でない強調の内容は出力を持ち、HTML inline なら
  * タグとして数え、それ以外なら偽になるため、閉じタグを数えるのと同じ判定になる）。line break ごとに直前の HTML
@@ -297,9 +353,9 @@ static bool only_html_before(const amark_markdown_context_t *ctx, const amark_no
         found = find_output(ctx, container, found, NULL, false, &end);
         if (found == NULL)
         {
-            if (is_emphasis(end) && (end != ctx->root))
+            if (html_edge_container(ctx, end) && (end != ctx->root))
             {
-                /* 強調の開きの端（生 HTML なら開きタグ）を越えて、強調の前の兄弟から続ける */
+                /* 強調・フックを持つインラインの開きの端（生 HTML なら開きタグ）を越えて、その前の兄弟から続ける */
                 any = true;
                 container = amark_node_get_parent(end);
                 found = amark_node_get_previous(end);
@@ -309,9 +365,9 @@ static bool only_html_before(const amark_markdown_context_t *ctx, const amark_no
             return any && (amark_node_kind_get_category(amark_node_get_kind(end)) == AMARK_NODE_CATEGORY_BLOCK);
         }
 
-        if (is_emphasis(found))
+        if (html_edge_container(ctx, found))
         {
-            /* 強調の閉じの端を越えて、強調の最後の子から続ける */
+            /* 強調・フックを持つインラインの閉じの端を越えて、その最後の子から続ける */
             container = found;
             found = amark_node_get_last_child(found);
             continue;
@@ -390,13 +446,14 @@ amark_md_line_break_form_t amark_md_line_break_form(const amark_markdown_context
      * 空白 2 つの形式は、行の内容がない位置（段落・見出しの先頭、soft break・line break の直後）では空行になり、
      * 区切りで書く強調の最初の子では開きの直後が空白になって開けず、行が HTML のタグだけなら HTML block の開始に
      * なりうるため、バックスラッシュの形式で書く（再パースは元と同じ）。生 HTML で書く強調の最初の子は開きタグの
-     * 後で、再パースでは HTML inline の後になるため、HTML inline の後と同じに判定する（9.3）
+     * 後で、再パースでは HTML inline の後になるため、HTML inline の後と同じに判定する（9.3）。直前の出力がフックの
+     * 出力なら、その出力が行の内容として残るか分からないため、同じくバックスラッシュの形式で書く
      */
     before = amark_md_neighbor(ctx, node, false);
     if ((before == AMARK_MD_NEIGHBOR_BLOCK_EDGE) ||
         ((before == AMARK_MD_NEIGHBOR_EMPHASIS_EDGE) && !opening_edge_raw(ctx, node)) ||
         (before == AMARK_MD_NEIGHBOR_LINE_BREAK) || (before == AMARK_MD_NEIGHBOR_SOFT_BREAK) ||
-        only_html_before(ctx, node))
+        hook_output_before(ctx, node) || only_html_before(ctx, node))
     {
         return AMARK_MD_LINE_BREAK_FORM_BACKSLASH;
     }
@@ -571,8 +628,9 @@ typedef struct md_plan_state
     size_t token_count; /* 作ったトークンの数（番兵を除く） */
     size_t open_top;    /* 閉じていない開きのトークンの最も内側（なければ MD_NONE） */
     size_t shadow; /* フックを持つノードの中の深さ（出力は不透明で、計画は優先記号だけ） */
-    bool line_start;    /* 次の出力が行の内容の先頭か */
-    amark_md_gap_t gap; /* 直前のトークンからの隙間 */
+    unsigned outer_open; /* 強調のスコープの種別（R-M4）: 外側で開いている区切りの強調の記号（exclude_bit の集合） */
+    bool line_start;     /* 次の出力が行の内容の先頭か */
+    amark_md_gap_t gap;  /* 直前のトークンからの隙間 */
 } md_plan_state_t;
 
 static void gap_reset(amark_md_gap_t *gap)
@@ -798,6 +856,20 @@ static amark_error_t plan_enter(md_plan_state_t *st, const amark_node_t *node, b
      */
     if ((hooked && !is_emphasis(node)) || (st->shadow > 0))
     {
+        /*
+         * 強調のスコープの種別（R-M4）は、link と同じく自身のスコープで計画するので下りない。フックの出力全体の最初と
+         * 最後は ASCII の句読点（利用者の義務）なので句読点の 1 文字とみなす
+         */
+        if (amark_md_emphasis_scope(ctx, node))
+        {
+            if (st->shadow == 0)
+            {
+                add_atom(st, AMARK_MD_CLASS_PUNCT, AMARK_MD_CLASS_PUNCT, false);
+            }
+
+            return AMARK_OK;
+        }
+
         if (st->shadow == 0)
         {
             add_atom(st, AMARK_MD_CLASS_OTHER, AMARK_MD_CLASS_OTHER, false);
@@ -839,13 +911,14 @@ static amark_error_t plan_enter(md_plan_state_t *st, const amark_node_t *node, b
         break;
 
     case AMARK_NODE_SOFT_BREAK:
+        /* 1 行に収める範囲（11.12）の中では空白 1 個で、後は行頭でない */
         if (amark_md_softbreak_entity(ctx, node))
         {
             add_atom(st, AMARK_MD_CLASS_PUNCT, AMARK_MD_CLASS_PUNCT, false);
         }
         else
         {
-            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, true);
+            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, !ctx->writer.single_line);
         }
 
         break;
@@ -860,6 +933,13 @@ static amark_error_t plan_enter(md_plan_state_t *st, const amark_node_t *node, b
         ctx->emphasis_plan_limit = st->next_entry;
         form = amark_md_line_break_form(ctx, node);
         ctx->emphasis_plan_limit = SIZE_MAX;
+        if (ctx->writer.single_line && (form != AMARK_MD_LINE_BREAK_FORM_ENTITY))
+        {
+            /* 1 行に収める範囲（11.12）の中では `&#10;` 以外の形式は空白 1 個で、後は行頭でない */
+            add_atom(st, AMARK_MD_CLASS_SPACE, AMARK_MD_CLASS_SPACE, false);
+            break;
+        }
+
         switch (form)
         {
         case AMARK_MD_LINE_BREAK_FORM_ENTITY:
@@ -1268,6 +1348,19 @@ static void plan_decide(md_plan_state_t *st)
     uint32_t open_counts[4] = {0, 0, 0, 0};
     size_t i;
 
+    /*
+     * 強調のスコープの種別（R-M4）の内容は外側と同じ区切りのスタックで解析されるので、外側で開いている記号は両方の
+     * 長さで開いているものとして数える（閉じにもなる開きはその記号を避ける）
+     */
+    for (i = 0; i < 2u; ++i)
+    {
+        if ((st->outer_open & exclude_bit((i == 0) ? '*' : '_')) != 0)
+        {
+            open_counts[open_index((i == 0) ? '*' : '_', 1u)] = 1u;
+            open_counts[open_index((i == 0) ? '*' : '_', 2u)] = 1u;
+        }
+    }
+
     for (i = 0; i < st->token_count; ++i)
     {
         if (st->ctx->emphasis_tokens[i].open)
@@ -1494,6 +1587,20 @@ static bool plan_simulate(md_plan_state_t *st)
             break;
         }
 
+        if ((used == 0) && ((st->outer_open & exclude_bit(c->symbol)) != 0))
+        {
+            /*
+             * 強調のスコープの種別（R-M4）: 内側に開きのない閉じは、外側で開いている同じ記号の強調と対になりうるので、
+             * 並びの強調を生 HTML にする（長さの和の規則で対にならない場合も控えめに一致しないとみなす）
+             */
+            for (i = closer; i <= c->run_last; ++i)
+            {
+                mark_raw(st, i);
+            }
+
+            ok = false;
+        }
+
         if (used == 0)
         {
             bottom[group][cls] = closer;
@@ -1561,13 +1668,18 @@ amark_error_t amark_md_emphasis_prepare(amark_markdown_context_t *ctx)
     st.scope = frame->node;
     st.edge = AMARK_MD_CLASS_SPACE;
     st.image = false;
+    st.outer_open = 0;
     if (frame->node != NULL)
     {
         type = amark_node_get_type(frame->node);
-        if ((type == AMARK_NODE_LINK) || (type == AMARK_NODE_IMAGE))
+        if ((type == AMARK_NODE_LINK) || (type == AMARK_NODE_IMAGE) ||
+            ((type == AMARK_NODE_EXTENSION) &&
+             (amark_node_kind_get_category(amark_node_get_kind(frame->node)) != AMARK_NODE_CATEGORY_BLOCK)))
         {
+            /* link / image の `[` `]` と、強調のスコープの種別のフックが内容の前後に書く句読点（R-M4） */
             st.edge = AMARK_MD_CLASS_PUNCT;
             st.image = frame->in_image;
+            st.outer_open = (type == AMARK_NODE_EXTENSION) ? frame->open_symbols : 0u;
         }
     }
 
@@ -1642,6 +1754,12 @@ void amark_md_emphasis_bind(amark_markdown_context_t *ctx)
     {
         frame->plan_index = i;
         scope->plan_cursor = i + 1u;
+
+        /* 区切りで書く強調は、内側の強調のスコープの種別の計画のために開いている記号に加える（R-M4） */
+        if (!ctx->emphasis_plan[i].raw)
+        {
+            frame->open_symbols |= exclude_bit(ctx->emphasis_plan[i].symbol);
+        }
     }
 }
 

@@ -34,6 +34,7 @@
 5. The CommonMark Module shall 各規則の拡張名を、方言の名前を含まない固定の名前（例: `emphasis`、`html_block`）として公開ヘッダの定数で提供し、利用者がその名前で方言から取り外せるようにする
 6. The CommonMark Module shall 各構文を、ライブラリ外の拡張と同じ公開拡張 API だけで提供し、利用者が CommonMark の拡張と自作の拡張を同じ方言に混在させ、優先順位を変更できるようにする
 7. The CommonMark Module shall 規則を方言プリセットに依存させず、CommonMark 方言プリセットを規則の公開 API だけで組み立てる（将来の GFM などのプリセットと利用者が、同じ規則を再利用できるようにする）
+8. The CommonMark Module shall 規則の公開ヘッダに、gfm の規則（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter、入れ子の strong をまとめる出力）の生成関数と拡張名の定数が 17 の規則と同じ命名で併記されることを許し、17 の規則の宣言・拡張名・挙動を変えない（gfm による改訂。gfm の規則の定義と契約は gfm の仕様が所有する）
 
 ### Requirement 2: CommonMark 方言プリセット
 **Objective:** As a ライブラリ利用者, I want 1 回の呼び出しで CommonMark 方言を得たい, so that 規則の一覧を知らなくても仕様どおりにパースできる
@@ -105,6 +106,7 @@
 6. If 閉じ括弧に対応する宛先も定義済みの参照もない, the CommonMark Module shall 開き括弧と閉じ括弧をテキストとして扱い、括弧の中の内容は通常どおり解釈する
 7. The CommonMark Module shall 参照の照合で、ラベルを Unicode の大文字小文字の畳み込みと連続する空白の 1 個のスペースへの置き換えで正規化して比べる
 8. The CommonMark Module shall コードスパン、オートリンク、生 HTML を、強調とリンクの括弧より優先して左から順に解釈する
+9. The CommonMark Module shall 1 の left-flanking / right-flanking と前後の句読点の判定を、規則の層の非公開の共有部品（`syntax_internal.h`）として 1 か所で提供し、強調の規則と gfm の取り消し線の規則が同じ判定を使えるようにする（gfm による改訂。判定の置き場所だけを移し、強調の挙動は変えない。共有部品は公開しない）
 
 ### Requirement 8: 仕様適合
 **Objective:** As a Amark の開発者, I want 固定した版の CommonMark 仕様の例がすべて通ることを自動で確かめたい, so that 仕様からの逸脱を早期に検出できる
@@ -117,6 +119,7 @@
 5. If ある例が一致しない, the CommonMark Test Suite shall 失敗とし、例の番号、節、入力、期待 HTML、実際の出力を報告する
 6. When 各例の入力を 1 バイトずつ供給して解析する, the CommonMark Module shall 一括で解析した場合と同一の HTML を生成する
 7. The CommonMark Module shall 例の抽出・比較・報告のためのコードをライブラリ本体に含めず、テスト側に置く
+8. The CommonMark Test Suite shall 例の抽出で、開始行の `example` に続く語（例の種類。GFM の仕様の `example table` など）を例ごとに保持し、語のない開始行の例は種類を空として従来どおりに抽出する（gfm の適合テストが同じ抽出を使うための gfm による改訂。CommonMark 0.31.2 の spec.txt には語の付いた開始行がなく、抽出する例は変わらない）
 
 ### Requirement 9: 病的な入力
 **Objective:** As a 信頼できない入力を扱う利用者, I want 悪意ある入力でも解析が入力長に対して線形に近い時間とメモリで終わってほしい, so that 外部から受け取った文書を安全に変換できる

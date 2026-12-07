@@ -12,9 +12,9 @@
  * Emphasis は Escape と Writer、Block と Inline は Escape・Emphasis・Writer、Inline は Block の HTML block の
  * 判定（amark_md_html_block_type、amark_md_softbreak_ends_tag_line）、Context は Escape と Writer、Renderer は
  * Block・Inline・Emphasis・Writer を使う。例外として、Escape は Emphasis の分類（amark_md_classify）、Emphasis は
- * Inline の text の先読み（amark_md_text_flags）、Context は Renderer の組み込み出力（amark_md_standard_render）を
- * 参照する（いずれも内部関数で、循環は宣言だけ）。各ファイルの内部関数の宣言はそのファイルを追加するときにここへ
- * 加える。
+ * Inline の text の先読み（amark_md_text_flags）、Context は Renderer の組み込み出力（amark_md_standard_render）と
+ * ASCII の句読点の判定（amark_md_ascii_punctuation）を参照する（いずれも内部関数で、循環は宣言だけ）。各ファイルの
+ * 内部関数の宣言はそのファイルを追加するときにここへ加える。
  */
 #ifndef AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
 #define AMARK_MARKDOWN_MARKDOWN_INTERNAL_H
@@ -31,11 +31,24 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* レンダラ: 設定の複製とフック表 */
+/* 登録したテキストのエスケープ 1 つ: 対象の文字（ASCII のバイトの集合）と判定関数 */
+typedef struct amark_md_text_escaper
+{
+    uint64_t chars[2]; /* バイト c は chars[c >> 6] のビット (c & 63) */
+    amark_markdown_text_escape_fn_t decide;
+    void *user_data;
+} amark_md_text_escaper_t;
+
+/* レンダラ: 設定の複製、フック表、テキストのエスケープの登録（登録順）、強調のスコープにする種別（R-M4） */
 struct amark_markdown_renderer
 {
     amark_markdown_options_t opts;
     amark_node_walk_table_t hooks;
+    amark_md_text_escaper_t *escapers; /* 登録がなければ NULL と 0 */
+    size_t escaper_count;
+    uint64_t escaper_chars[2]; /* すべての登録の対象の文字の和集合 */
+    const amark_node_kind_t **emphasis_scopes; /* 強調のスコープにする種別（設定がなければ NULL と 0。順不同） */
+    size_t emphasis_scope_count;
 };
 
 /* 強調の flanking の判定に使う文字の分類（空白・句読点・その他） */
@@ -51,7 +64,7 @@ typedef struct amark_md_frame
 {
     const amark_node_t *node;
     size_t prefix_depth; /* ENTER 時のプレフィックスの段数（EXIT でここへ戻す） */
-    size_t scope; /* 最も内側の強調スコープのフレーム番号（block / link / image のフレーム） */
+    size_t scope; /* 最も内側の強調スコープのフレーム番号（block / link / image / 強調のスコープの種別のフレーム） */
     size_t plan_begin; /* スコープのフレームだけ: このスコープの強調の計画の最初の要素の番号 */
     size_t plan_cursor; /* スコープのフレームだけ: 次に引く計画の要素の番号（文書順に進む） */
     size_t plan_index; /* 強調のフレームだけ: 自分の計画の要素の番号（なければ SIZE_MAX） */
@@ -59,7 +72,13 @@ typedef struct amark_md_frame
         in_image; /* link / image のスコープのフレームだけ: 画像の説明の中（自身が image か外側のスコープが説明の中） */
     bool
         emphasis_flat; /* in_image のスコープのフレームだけ: 説明の強調をすべて内容だけで書く（区切りの境界にしない） */
-    bool in_link; /* 組み込みで書く link / image のフレームだけ: 祖先に link がある（ENTER で決める） */
+    bool in_link; /* 組み込みで書く link / image と強調のスコープの種別のフレーム: 祖先に link がある */
+    /*
+     * 開いている区切りの強調の記号の集合（`*` は 1、`_` は 2 のビット）。block / link / image のスコープまでの祖先
+     * （このフレームを含む）の、区切りで書く emphasis / strong の記号。強調のスコープの種別（R-M4）の内容は外側の
+     * 区切りと同じ区切りのスタックで解析されるため、その計画が外側の開きと対にならないことの確認に使う
+     */
+    unsigned open_symbols;
     bool after_definition; /* paragraph / heading: 最初の行の前に、item: 印の後に参照されない定義の行を書いた */
     char mark; /* 自分の記号: リストの箇条書き記号・区切り文字、見出しの形式。未決定は 0 */
     size_t indent;        /* リスト: 項目の印の前に書く空白の数（mark と同時に決める） */
@@ -68,6 +87,8 @@ typedef struct amark_md_frame
     char last_child_mark;
     bool saved_atx_heading; /* ENTER 前のコンテキストの in_atx_heading（降ろすときに戻す） */
     bool saved_wrap;        /* ENTER 前のコンテキストの wrap_enabled（降ろすときに戻す） */
+    uint64_t saved_escape[2]; /* ENTER 前の Writer の escape_bytes（降ろすときに戻す。11.11 の範囲の寿命） */
+    bool saved_single_line; /* ENTER 前の Writer の single_line（降ろすときに戻す。11.12 の範囲の寿命） */
 } amark_md_frame_t;
 
 /* 現在の行の状態: 行頭（何も書いていない）、印（プレフィックス・記号）だけ、内容あり */
@@ -105,6 +126,8 @@ typedef struct amark_md_writer
     bool after_underscore; /* last_text_char の文字の直前が組み込みの text が前置せずに書いた `_` か */
     bool entity_next_text_char; /* 次に組み込みの text が書く最初の文字を数値文字参照にする */
     amark_buffer_t scratch;     /* 折り返しの挿入用の一時領域 */
+    uint64_t escape_bytes[2]; /* 内容の書き込みで '\' を前置するバイトの集合（c は [c >> 6] のビット c & 63） */
+    bool single_line; /* 1 行に収める範囲の中（折り返さない。soft break・line break は空白） */
 } amark_md_writer_t;
 
 /*
@@ -217,6 +240,10 @@ typedef enum amark_md_line_break_form
  * 途中まで書いた内容が残りうる。呼び出し側（描画の入口）が出力を start へ切り詰め、作業領域を
  * amark_md_writer_deinit で解放する。失敗後も状態は解放と切り詰めに対して安全である。
  *
+ * 内容の書き込み（content・text・break_space・raw・entity と、置換で書き直す内容）は、escape_bytes のバイトの前に
+ * '\' を挿入して書く（11.11）。プレフィックス・印（marker）・改行には挿入しない。single_line の間は折り返さない
+ * （11.12）。どちらもコンテキストの範囲の操作が設定し、訪問関数がノードの処理の後に戻す。
+ *
  * last_text_char は組み込みの text（amark_md_writer_text / amark_md_writer_break_space）だけが設定し、
  * それ以外の書き込みは SIZE_MAX に戻す。entity_next_text_char は text・記号・生・参照の書き込みで偽に
  * 戻る（amark_md_writer_content は変えない）。強調の計画は区切り文字を書いた後にこれを立てる。
@@ -322,7 +349,10 @@ amark_error_t amark_md_writer_replace_last_text_char(amark_md_writer_t *w);
  * 判定は Writer の状態から、ATX 見出しの中と折り返しの有効はコンテキストから得る。entity_next_text_char が
  * 立っていれば最初の文字を数値文字参照で書き、その直後の `_` は常に前置する。wrap_enabled なら折り返し候補の
  * 空白を break_space で書く。text の端の `_`（単語内か）と空白（折り返し候補か）は、直前に組み込みの text が
- * 書いた文字（last_text_char）と flags の後の出力の判定で決め、隣接する text が 1 つにつながった木と同じにする
+ * 書いた文字（last_text_char）と flags の後の出力の判定で決め、隣接する text が 1 つにつながった木と同じにする。
+ * 表がそのまま書く文字のうちレンダラに登録したテキストのエスケープの対象の文字は、登録の判定関数が真を返せば
+ * （判定関数がなければ常に）前置する。判定関数には text 全体、位置、行の内容の先頭か（折り返し候補の空白の直後
+ * を含む）を渡す
  */
 amark_error_t amark_md_escape_text(amark_markdown_context_t *ctx, amark_slice_t text, unsigned flags);
 
@@ -374,6 +404,13 @@ void amark_md_escape_text_edges(const amark_markdown_context_t *ctx, amark_slice
 
 /* 文字 c の分類（6.5）: Unicode の空白なら空白、Unicode の句読点（P と S）なら句読点、それ以外はその他 */
 amark_md_class_t amark_md_classify(uint32_t c);
+
+/*
+ * node が強調のスコープの種別（amark_markdown_renderer_set_emphasis_scope で設定した種別）でフックを持つか（R-M4）。
+ * 真なら、そのフレームは link と同じく自身を強調のスコープとし（内容の前後は句読点）、外側のスコープの計画では
+ * 不透明な句読点の 1 文字として下りない。設定した種別の数に比例する（描画の入力によらない定数）
+ */
+bool amark_md_emphasis_scope(const amark_markdown_context_t *ctx, const amark_node_t *node);
 
 /* フックのない拡張インライン種別か（自身の記法を出さないため、先読みはその子へ下り、1 段上へ進む） */
 bool amark_md_transparent_inline(const amark_markdown_context_t *ctx, const amark_node_t *node);
@@ -496,5 +533,8 @@ unsigned amark_md_text_flags(const amark_markdown_context_t *ctx, const amark_no
  * ブロックなら ENTER で区切りだけを行い、インラインなら何もしない（11.8）。render_default が使う
  */
 amark_error_t amark_md_standard_render(amark_markdown_context_t *ctx);
+
+/* ASCII の句読点（CommonMark の ASCII punctuation character の 32 文字）か */
+bool amark_md_ascii_punctuation(unsigned char c);
 
 #endif /* AMARK_MARKDOWN_MARKDOWN_INTERNAL_H */
