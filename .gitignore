@@ -1,0 +1,3 @@
+# CMake のビルドディレクトリ（steering の tech.md の Common Commands と CI が使う名前）
+/build/
+/build-*/
