@@ -45,10 +45,9 @@
 | `src/parser/` | 構文非依存のパーサエンジン、拡張、方言 |
 | `src/html/`, `src/markdown/` | 各レンダラ |
 | `src/syntax/` | 規則（方言に属さない構文拡張）、規則が共有する非公開の部品・表（`syntax_internal.h`。例: `syntax_table_scan.c`、`syntax_extended_autolink_scan.c`）、出力の結び付け（`syntax_html.c`、`syntax_markdown.c`） |
-| `src/cmark/` | CommonMark 方言プリセットと簡易 API（規則の公開 API だけを使う） |
-| `src/gfm/` | GFM 方言プリセット（`gfm_dialect.c`）と HTML への簡易変換（`gfm_convert.c`）。規則の公開 API と出力の結び付けだけを使い、`src/cmark/` に依存しない |
+| `src/preset/` | 方言プリセットと簡易 API。方言ごとにファイル名の接頭辞で区別する（CommonMark は `cmark_dialect.c`、`cmark_convert.c`、GFM は `gfm_dialect.c`、`gfm_convert.c`）。規則の公開 API と出力の結び付けだけを使い、プリセット同士は互いのヘッダを include しない |
 
-- 新しい構文（例: GFM のテーブル）は規則として `src/syntax/` に足し、新しい方言（例: GFM）はプリセットとして `src/<name>/` を足す。ディレクトリはさらに入れ子にしない（`src/syntax/` の中もフラットに置き、共有部品と規則はファイル名で区別する）
+- 新しい構文（例: GFM のテーブル）は規則として `src/syntax/` に足し、新しい方言はプリセットとして `src/preset/<name>_*.c` を足す（方言ごとにディレクトリを作らない。`src/` 直下のディレクトリは層に対応させ、方言が増えても増やさない）。ディレクトリはさらに入れ子にしない（`src/syntax/` と `src/preset/` の中もフラットに置き、共有部品と規則、方言はファイル名で区別する）。`src/preset/` は方言オブジェクト（`amark_dialect_t`。本体は `src/parser/dialect.c`）の実装ではなく、規則を集めて方言を組み立てる側を置く
 - 各ディレクトリの中は `<module>.c` と、必要なら非公開の `<module>.h` を対にする。生成したデータは `<module>_data.c` としてリポジトリに含める（例: `src/base/unicode_class_data.c`）
 - ファイルのベース名は `src/` 全体で一意にする（静的ライブラリのメンバ名の衝突を避け、ファイル名だけで所属が分かるようにするため）
 - ディレクトリは置き場所であって所有の単位ではない。たとえば `src/base/unicode_class.*` は commonmark spec が所有するが、基盤層の部品なので `base/` に置く
@@ -96,8 +95,8 @@
 - **非公開シンボル**: ファイル内に閉じるものは `static` とする。翻訳単位をまたぐ非公開シンボルは動的ライブラリから export しない
 - **テスト補助**: `test_<area>_*`（上記「テスト補助」）
 - **規則の名前**: 識別子・ファイル・ヘッダは `syntax` を使う（`amark_syntax_<rule>_create`、`AMARK_SYNTAX_<RULE>_NAME`、`src/syntax/syntax_*`、`amark/syntax.h`）。規則のソースは `syntax_<規則名>.c`。拡張名・構文名は方言の接頭辞を付けない規則の名前（例: `emphasis`、`html_block`）。方言の出身ではなく規則として参照できるようにするため
-- **CommonMark プリセットの名前**: 識別子・ファイル・ヘッダは `cmark` を使う（`amark_cmark_*`、`AMARK_CMARK_*`、`src/cmark/`、`amark/cmark.h`）。仕様そのものは「CommonMark」、kiro の spec 名とテストデータの置き場（`tests/data/commonmark/`）は `commonmark` のまま。文書中で接頭辞やパスを伴わない単独の「cmark」は参照実装 commonmark/cmark を指す
-- **GFM プリセットの名前**: 識別子・ファイル・ヘッダは `gfm` を使う（`amark_gfm_*`、`AMARK_GFM_*`、`src/gfm/`、`amark/gfm.h`、HTML への簡易変換は `amark/gfm_html.h`）。GFM の拡張は規則なので `syntax` の名前を使う（`amark_syntax_table_create`、拡張名 `table`）
+- **CommonMark プリセットの名前**: 識別子・ファイル・ヘッダは `cmark` を使う（`amark_cmark_*`、`AMARK_CMARK_*`、`src/preset/cmark_*`、`amark/cmark.h`）。仕様そのものは「CommonMark」、kiro の spec 名とテストデータの置き場（`tests/data/commonmark/`）は `commonmark` のまま。文書中で接頭辞やパスを伴わない単独の「cmark」は参照実装 commonmark/cmark を指す
+- **GFM プリセットの名前**: 識別子・ファイル・ヘッダは `gfm` を使う（`amark_gfm_*`、`AMARK_GFM_*`、`src/preset/gfm_*`、`amark/gfm.h`、HTML への簡易変換は `amark/gfm_html.h`）。GFM の拡張は規則なので `syntax` の名前を使う（`amark_syntax_table_create`、拡張名 `table`）
 - **出力の結び付けの名前**: `amark_syntax_<レンダラ>_register`、ヘッダ `amark/syntax_<レンダラ>.h`、ソース `src/syntax/syntax_<レンダラ>.c`
 
 ## Include Organization
@@ -124,4 +123,4 @@
 ---
 _Document patterns, not file trees. New files following patterns shouldn't require updates_
 
-_updated_at: 2026-12-06 — gfm の実装に同期: 出力の結び付け（`syntax_html.c`、`syntax_markdown.c` と登録関数）、GFM プリセット（`src/gfm/`、`amark/gfm.h`、`amark/gfm_html.h`）、`tests/data/gfm/` の固定と SHA-256 の照合、方言ごとの適合・往復・病的入力のテスト、非公開の共有部品の単体テストの直接コンパイルを追記。2026-11-30 — 開発用の生成器（`tools/generate_unicode_tables.py`、`tools/generate_entity_table.py`）と固定したテストデータ（`tests/data/commonmark/`）の約束を追記。2026-11-28 — 規則（`src/syntax/`、`amark/syntax.h`、方言の接頭辞なしの拡張名）と方言プリセット（`src/cmark/`）を分ける構成に変更。2026-11-27 — foundation の実装に同期: テストからの include の書き方を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。CommonMark モジュールの名前を `cmark` に。`src/` をサブディレクトリに分割。各 spec の設計に合わせて公開ヘッダの配置、テスト補助の命名、テストデータ・生成ツールの置き場所、共有の骨組みファイルの追記規則を反映。レンダラ共通層（旧 `src/render/`）を廃し、フック表と走査駆動部を node-tree の非公開モジュール `src/tree/node_walk` へ移した。`version.h` を生成から手書き（バージョンの唯一の出所）に変更_
+_updated_at: 2026-12-09 — 方言プリセットを `src/cmark/`、`src/gfm/` から `src/preset/` にまとめた（`src/` 直下を層ごとに揃え、方言が増えてもディレクトリを増やさないため。名前は役割を表す `preset` とし、方言オブジェクトの本体 `src/parser/dialect.c` と紛れる `dialect` は避けた）。2026-12-06 — gfm の実装に同期: 出力の結び付け（`syntax_html.c`、`syntax_markdown.c` と登録関数）、GFM プリセット（`src/gfm/`、`amark/gfm.h`、`amark/gfm_html.h`）、`tests/data/gfm/` の固定と SHA-256 の照合、方言ごとの適合・往復・病的入力のテスト、非公開の共有部品の単体テストの直接コンパイルを追記。2026-11-30 — 開発用の生成器（`tools/generate_unicode_tables.py`、`tools/generate_entity_table.py`）と固定したテストデータ（`tests/data/commonmark/`）の約束を追記。2026-11-28 — 規則（`src/syntax/`、`amark/syntax.h`、方言の接頭辞なしの拡張名）と方言プリセット（`src/cmark/`）を分ける構成に変更。2026-11-27 — foundation の実装に同期: テストからの include の書き方を追記、例の末尾コメントを clang-format の整形どおり 1 スペースに。CommonMark モジュールの名前を `cmark` に。`src/` をサブディレクトリに分割。各 spec の設計に合わせて公開ヘッダの配置、テスト補助の命名、テストデータ・生成ツールの置き場所、共有の骨組みファイルの追記規則を反映。レンダラ共通層（旧 `src/render/`）を廃し、フック表と走査駆動部を node-tree の非公開モジュール `src/tree/node_walk` へ移した。`version.h` を生成から手書き（バージョンの唯一の出所）に変更_

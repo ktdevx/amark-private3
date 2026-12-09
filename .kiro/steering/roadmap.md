@@ -70,9 +70,9 @@ Amark は Markdown テキストをパースする C99 ライブラリである�
 - [x] node-tree -- 値を木に持つノード、標準ノード種別とアクセサ、拡張ノード種別の登録、木の編集 API、走査. Dependencies: foundation
 - [x] parser-core -- 構文非依存の 2 フェーズ（ブロック→インライン）パーサエンジン、構文拡張の登録 API、方言（拡張セット）定義. Dependencies: foundation, node-tree
 - [x] html-renderer -- 木から HTML へのレンダリング、ノード種別ごとのレンダラフック. Dependencies: foundation, node-tree
-- [x] commonmark -- CommonMark 構文一式を方言に属さない規則（`src/syntax/`）として実装、規則を集める CommonMark 方言プリセット（`src/cmark/`）、仕様適合テスト. Dependencies: parser-core, html-renderer
+- [x] commonmark -- CommonMark 構文一式を方言に属さない規則（`src/syntax/`）として実装、規則を集める CommonMark 方言プリセット（`src/preset/cmark_*`。当初は `src/cmark/`、2026-12-09 に `src/preset/` へ移動）、仕様適合テスト. Dependencies: parser-core, html-renderer
 - [x] markdown-renderer -- 木から Markdown へのレンダリング、ノード種別ごとのレンダラフック、往復テスト. Dependencies: node-tree, commonmark, html-renderer
-- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）と入れ子の strong の規則（`src/syntax/`）とノード種別（`amark/syntax_node.h`）、HTML / Markdown 出力の結び付け（`src/syntax/syntax_html.c`、`syntax_markdown.c`、登録関数は `amark/syntax_html.h`、`amark/syntax_markdown.h`）、GFM 方言プリセットと HTML への簡易変換（`src/gfm/`、`amark/gfm.h`、`amark/gfm_html.h`）、GFM 仕様適合テスト（`tests/data/gfm/` に固定した cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を除外なしで通す）. Dependencies: commonmark, html-renderer, markdown-renderer
+- [ ] gfm -- GFM の 5 つの拡張（テーブル、タスクリスト項目、取り消し線、拡張オートリンク、tagfilter）と入れ子の strong の規則（`src/syntax/`）とノード種別（`amark/syntax_node.h`）、HTML / Markdown 出力の結び付け（`src/syntax/syntax_html.c`、`syntax_markdown.c`、登録関数は `amark/syntax_html.h`、`amark/syntax_markdown.h`）、GFM 方言プリセットと HTML への簡易変換（`src/preset/gfm_*`、`amark/gfm.h`、`amark/gfm_html.h`）、GFM 仕様適合テスト（`tests/data/gfm/` に固定した cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の 672 例を除外なしで通す）. Dependencies: commonmark, html-renderer, markdown-renderer
 
 ## Phase 2: GFM
 

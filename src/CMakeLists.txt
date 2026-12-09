@@ -88,7 +88,7 @@ target_sources(amark PRIVATE
 )
 
 # commonmark
-# 規則の層（src/syntax/）と CommonMark 方言プリセットの層（src/cmark/）
+# 規則の層（src/syntax/）と CommonMark 方言プリセット（src/preset/）
 target_sources(amark PRIVATE
     syntax/syntax_thematic_break.c
     syntax/syntax_atx_heading.c
@@ -107,7 +107,7 @@ target_sources(amark PRIVATE
     syntax/syntax_autolink.c
     syntax/syntax_html_inline.c
     syntax/syntax_line_break.c
-    cmark/cmark_dialect.c
+    preset/cmark_dialect.c
 )
 
 # commonmark: 非公開の共有モジュール UnicodeClass（markdown-renderer と共有）と、規則の層の文字の共有部品。
@@ -186,21 +186,21 @@ target_sources(amark PRIVATE
     syntax/syntax_markdown.c
 )
 
-# gfm: GFM 方言プリセット（src/gfm/。規則の公開の生成関数だけで 23 規則の方言を組み立てる。公開関数は amark/gfm.h で
+# gfm: GFM 方言プリセット（src/preset/。規則の公開の生成関数だけで 23 規則の方言を組み立てる。公開関数は amark/gfm.h で
 # 宣言する。CommonMark 方言プリセットに依存しない）
 target_sources(amark PRIVATE
-    gfm/gfm_dialect.c
+    preset/gfm_dialect.c
 )
 
 # gfm: HTML への簡易変換 GfmConvert（方言の生成、解析、レンダラの生成、HTML の登録、描画。公開関数は amark/gfm_html.h で
 # 宣言する。amark/html.h を include する）
 target_sources(amark PRIVATE
-    gfm/gfm_convert.c
+    preset/gfm_convert.c
 )
 
 # commonmark: HTML への簡易変換（commonmark の本体ソースで amark/html.h を include する唯一のソース）
 target_sources(amark PRIVATE
-    cmark/cmark_convert.c
+    preset/cmark_convert.c
 )
 
 # markdown-renderer
