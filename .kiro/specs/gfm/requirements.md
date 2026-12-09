@@ -12,7 +12,7 @@ Amark は CommonMark 方言しか持たない。GitHub などで書かれた Mar
 - 個々の拡張を外した方言、CommonMark 方言に一部の拡張だけを足した方言を組み立てられる
 - 病的な入力（大量の `~`、大量のセル、長い URL 風の文字列）で処理時間とメモリが爆発しない
 
-GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 入れ子の strong を 1 つにまとめる HTML 出力」で作る。規則は `src/syntax/` と `amark/syntax.h` に、プリセットは `src/gfm/` に置き、`parser-core` の公開拡張 API だけを使う。既存モジュールの不足（markdown-renderer のエスケープとデリミタの拡張 API、タスクリストの状態の表現、テーブルの終了条件、flanking 判定の共有など）は裏口を作らず、該当 spec の改訂として扱う。`test/spec.txt` は手を加えずに `tests/data/` に置き、タグ・コミット・SHA-256 を記録して版を固定する（CC-BY-SA 4.0、`THIRD_PARTY_NOTICES.md` に追記）。
+GFM 方言は「CommonMark 0.31.2 の既存の規則 + GFM の拡張の規則 + 入れ子の strong を 1 つにまとめる HTML 出力」で作る。規則は `src/syntax/` と `amark/syntax.h` に、プリセットは `src/preset/` に置き、`parser-core` の公開拡張 API だけを使う。既存モジュールの不足（markdown-renderer のエスケープとデリミタの拡張 API、タスクリストの状態の表現、テーブルの終了条件、flanking 判定の共有など）は裏口を作らず、該当 spec の改訂として扱う。`test/spec.txt` は手を加えずに `tests/data/` に置き、タグ・コミット・SHA-256 を記録して版を固定する（CC-BY-SA 4.0、`THIRD_PARTY_NOTICES.md` に追記）。
 
 対象外: CommonMark 0.29 相当の規則、GFM 仕様にない github.com の機能（脚注、アラート、数式、絵文字など）、gfm.14 の `test/` にある仕様以外のテスト（`extensions.txt`、`regression.txt`、`smart_punct.txt`、オプションのテストなど）とそれらが求める機能（`mailto:` / `xmpp:` のオートリンク、smart punctuation、出力オプション）、tagfilter 以上の HTML サニタイズ。詳細は `brief.md` を参照。
 

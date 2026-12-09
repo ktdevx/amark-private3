@@ -192,7 +192,7 @@ naos_add_executable(amark_html_commonmark_test SOURCES html_commonmark_test.c LI
 amark_target_warnings(amark_html_commonmark_test)
 
 # commonmark
-# 規則（src/syntax/）のテストと、CommonMark 方言プリセット（src/cmark/）のテスト
+# 規則（src/syntax/）のテストと、CommonMark 方言プリセット（src/preset/）のテスト
 naos_add_executable(amark_syntax_rule_test SOURCES syntax_rule_test.c LIBRARIES Amark::amark amark_test_support)
 amark_target_warnings(amark_syntax_rule_test)
 

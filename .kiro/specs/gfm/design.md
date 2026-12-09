@@ -6,7 +6,7 @@
 
 **Users**: ライブラリ利用者は GFM 方言プリセットと簡易変換で GFM を HTML にする。方言を組み立てる利用者は規則を選んで方言を作り（例: CommonMark にテーブルだけ）、登録関数 1 回で出力を揃える。ライブラリ外の拡張の作者は、構文・ノード種別・両レンダラの出力を 1 つにまとめる手本として本仕様を参照する。
 
-**Impact**: 規則 6 つと共有部品を `src/syntax/` に、プリセットを `src/gfm/` に、公開ヘッダ 5 つ（`syntax_node.h`、`syntax_html.h`、`syntax_markdown.h`、`gfm.h`、`gfm_html.h`）を追加し、`amark/syntax.h` に規則を追記する。markdown-renderer に公開 API を 4 つ追加し（R-M4 は 3.4 のレビューで追加）、commonmark の flanking の計算を共有部品へ移す。parser-core は文書（`inline_syntax.h` のコメントの例）だけを直し、node-tree、html-renderer は変更しない。
+**Impact**: 規則 6 つと共有部品を `src/syntax/` に、プリセットを `src/preset/` に、公開ヘッダ 5 つ（`syntax_node.h`、`syntax_html.h`、`syntax_markdown.h`、`gfm.h`、`gfm_html.h`）を追加し、`amark/syntax.h` に規則を追記する。markdown-renderer に公開 API を 4 つ追加し（R-M4 は 3.4 のレビューで追加）、commonmark の flanking の計算を共有部品へ移す。parser-core は文書（`inline_syntax.h` のコメントの例）だけを直し、node-tree、html-renderer は変更しない。
 
 ### Goals
 - cmark-gfm 0.29.0.gfm.14 の `test/spec.txt` の全 672 例が、例ごとに仕様が指定する拡張を有効にした方言で、期待 HTML とバイト単位で一致する（除外なし）
@@ -34,7 +34,7 @@
 - 6 つの規則（`table`、`task_list_item`、`strikethrough`、`extended_autolink`、`tagfilter`、`strong_merge`）の記述子・拡張名・既定の優先順位・解析の挙動
 - 拡張のノード種別（`table`、`table_row`、`table_cell`、`strikethrough`、`task_list_marker`）の定義、値、公開のアクセサ（`amark/syntax_node.h`）
 - 規則の HTML 出力と Markdown 出力、そのレンダラへの登録関数（`amark/syntax_html.h`、`amark/syntax_markdown.h`）
-- GFM 方言プリセットと HTML への簡易変換（`amark/gfm.h`、`amark/gfm_html.h`、`src/gfm/`）
+- GFM 方言プリセットと HTML への簡易変換（`amark/gfm.h`、`amark/gfm_html.h`、`src/preset/gfm_*`）
 - 規則が共有する非公開の走査（行のセル分割、区切り行、ドメインと URL の末尾、メールアドレス、tagfilter のタグ照合）
 - 病的入力への規則側の対策（空セルの補完の予算、各走査の線形性）
 - GFM 仕様のテキストの固定、適合テスト、往復テスト、病的入力テスト、仕様の解釈の記録
@@ -55,7 +55,7 @@
 - html-renderer の `amark/html.h`: `syntax_html.h`、`syntax_html.c`、`gfm_html.h`、`gfm_convert.c`、テストだけが include する
 - markdown-renderer の `amark/markdown.h`: `syntax_markdown.h`、`syntax_markdown.c`、テストだけが include する
 - 依存方向（左ほど下位。右から左への include のみ）: `上流の公開ヘッダ → syntax_internal.h（共有の走査） → 規則のソース（syntax_table.c など。レンダラのヘッダを include しない） → 出力の結び付け（syntax_html.c は html.h を、syntax_markdown.c は markdown.h を include する。互いを include しない） → gfm_dialect.c（amark/syntax.h だけ） → gfm_convert.c（gfm.h、syntax_html.h、html.h）`
-- プリセットは `syntax_internal.h` を include しない。`src/gfm/` と `src/cmark/` は互いに依存しない（GFM のプリセットは CommonMark の 17 規則を自分の表に並べる）
+- プリセットは `syntax_internal.h` を include しない。`src/preset/gfm_*` と `src/preset/cmark_*` は互いに依存しない（GFM のプリセットは CommonMark の 17 規則を自分の表に並べる）
 - テストは公開ヘッダと `tests/support/` だけを include する。例外として、非公開の部品の単体テスト（flanking は `syntax_data_test.c`、TableScan は `syntax_table_test.c`、AutolinkScan は `syntax_extended_autolink_test.c`、タグの照合は `syntax_gfm_html_test.c`）は、commonmark の既存のテストと同じ方式で、部品のソース（`syntax_chars.c`、`syntax_table_scan.c`、`syntax_extended_autolink_scan.c`、`syntax_tagfilter_scan.c`）をテスト実行ファイルへ直接コンパイルし、`src/` を include パスに加えて `syntax/syntax_internal.h` を include する
 
 ### Revalidation Triggers
@@ -69,7 +69,7 @@
 ## Architecture
 
 ### Existing Architecture Analysis
-- 規則は `amark_extension_desc_t` の静的な記述子と `amark_syntax_<rule>_create` で提供し、プリセットは生成関数の表を順に呼ぶ（`src/cmark/cmark_dialect.c`）。本仕様も同じ形にする
+- 規則は `amark_extension_desc_t` の静的な記述子と `amark_syntax_<rule>_create` で提供し、プリセットは生成関数の表を順に呼ぶ（`src/preset/cmark_dialect.c`）。本仕様も同じ形にする
 - 拡張とレンダラを結び付ける仕組みはなく、両レンダラの設計は「拡張パッケージの側が種別ハンドルを得て `set_hook` を呼ぶ登録関数を提供する」形を推奨している。本仕様がその最初の実装になる
 - 文書は方言より先に破棄する規約がある（拡張種別のノードを含む場合）。フックを登録したレンダラも方言より先に破棄する
 - レンダラのフックは描画ごとの状態を持てない（`user_data` はレンダラの寿命で共有される）。出力に必要な情報は木から導出する
@@ -163,7 +163,7 @@ src/syntax/
 ├── syntax_strong_merge.c        # 出力だけの規則 strong_merge
 ├── syntax_html.c                # HTML のフックと登録関数
 └── syntax_markdown.c            # Markdown のフック、テキストのエスケープ、登録関数
-src/gfm/
+src/preset/
 ├── gfm_dialect.c            # 23 個の規則の表と amark_gfm_dialect_create
 └── gfm_convert.c            # amark_gfm_convert_to_html
 tests/
@@ -194,7 +194,7 @@ tests/
 - `include/amark/amark.h`、`src/CMakeLists.txt`、`tests/CMakeLists.txt`、`tests/cxx_header_test.cpp`（foundation 所有、追記専用）— `gfm` のブロックを末尾に追記
 - `THIRD_PARTY_NOTICES.md` — 「4. GitHub Flavored Markdown Spec（テストデータ）」を追記
 - `include/amark/inline_syntax.h`（parser-core 所有）— 先頭のコメントの線形性の契約の例を、本仕様の取り消し線と食い違わない一般の例に書き直す（文書だけ）
-- `.kiro/steering/structure.md` — `src/gfm/`、出力の結び付け、`tests/data/gfm/` を追記。`.kiro/steering/tech.md`・`product.md` — GFM 方言と適合テストを追記。`.kiro/steering/roadmap.md` — Existing Spec Updates を結果に合わせる
+- `.kiro/steering/structure.md` — `src/preset/gfm_*`、出力の結び付け、`tests/data/gfm/` を追記。`.kiro/steering/tech.md`・`product.md` — GFM 方言と適合テストを追記。`.kiro/steering/roadmap.md` — Existing Spec Updates を結果に合わせる
 - `.kiro/specs/markdown-renderer/` と `.kiro/specs/commonmark/` の requirements.md・design.md — 改訂内容を反映。`.kiro/specs/parser-core/design.md` — 線形性の契約の例を `inline_syntax.h` と同じく直す
 
 ## System Flows
@@ -467,7 +467,7 @@ AMARK_API amark_error_t amark_gfm_convert_to_html(const char *data, size_t len, 
 ```
 - `amark_gfm_dialect_create`: CommonMark の 17 規則（`amark_cmark_dialect_create` と同じ順）の後に `table`、`task_list_item`、`strikethrough`、`extended_autolink`、`tagfilter`、`strong_merge` をこの順で追加した、凍結されていない方言を返す。途中で失敗すれば作りかけをすべて解放する
 - 利用者の義務: この方言で解析した文書と、`amark_syntax_*_register` で登録したレンダラは、方言より先に破棄する
-- `amark_gfm_spec_version()` / `amark_gfm_reference_version()`（2.10）: ライブラリをビルドしたときの `AMARK_GFM_SPEC_VERSION` / `AMARK_GFM_REFERENCE_VERSION` を返す。静的領域の文字列で解放不要、失敗せず、確保しない。定義は `src/gfm/gfm_dialect.c`。ヘッダ冒頭のコメントに、GFM の 6 規則は GFM 仕様の版に、土台の CommonMark の 17 規則は `AMARK_CMARK_SPEC_VERSION`（`amark_cmark_spec_version`）に従うこと、マクロと関数の違い、版を上げることを非互換な変更として扱うことを記す（`amark/gfm.h` は `amark/cmark.h` を include しない）
+- `amark_gfm_spec_version()` / `amark_gfm_reference_version()`（2.10）: ライブラリをビルドしたときの `AMARK_GFM_SPEC_VERSION` / `AMARK_GFM_REFERENCE_VERSION` を返す。静的領域の文字列で解放不要、失敗せず、確保しない。定義は `src/preset/gfm_dialect.c`。ヘッダ冒頭のコメントに、GFM の 6 規則は GFM 仕様の版に、土台の CommonMark の 17 規則は `AMARK_CMARK_SPEC_VERSION`（`amark_cmark_spec_version`）に従うこと、マクロと関数の違い、版を上げることを非互換な変更として扱うことを記す（`amark/gfm.h` は `amark/cmark.h` を include しない）
 - `amark_gfm_convert_to_html`: 「簡易変換」の流れのとおり。`out` の既存の内容の後ろに追記する。`out == NULL`、または `len > 0` で `data == NULL` なら `AMARK_ERROR_INVALID_ARGUMENT`。`html_opts` の検証と失敗時の `out` の巻き戻しは html-renderer に委ねる。`parse_opts` と `html_opts` が NULL ならそれぞれの既定値
 - 2.9: 簡易変換は、利用者が同じ手順（方言の生成、`amark_parser_parse`、レンダラの生成、`amark_syntax_html_register`、描画）を書いた場合と同一の HTML を生成する
 
