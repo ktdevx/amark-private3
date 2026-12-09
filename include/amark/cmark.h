@@ -32,6 +32,11 @@
  *
  * HTML への簡易変換（amark_cmark_convert_to_html）は amark/cmark_html.h にある。
  *
+ * 仕様の版: AMARK_CMARK_SPEC_VERSION はコンパイル時に見たヘッダの版、amark_cmark_spec_version はリンクした
+ * ライブラリの版である。動的ライブラリを差し替えると両者が食い違いうるため、実行時に確かめるときは関数を使う。
+ * 対象の仕様の版を上げることは解析結果と出力の非互換な変更として扱い、ライブラリのバージョンで知らせる
+ * （steering の tech.md「互換性の方針」）。
+ *
  * エラー: 失敗は foundation の共通エラーコード（amark/error.h）で返す。必須のポインタ引数が NULL、または
  * len > 0 で data が NULL なら AMARK_ERROR_INVALID_ARGUMENT を返し何も変更しない。途中で失敗したときは
  * 確保したものをすべて解放し、出力先（*dialect、*doc）を変更しない。
@@ -55,6 +60,9 @@
 #define AMARK_CMARK_SPEC_VERSION "0.31.2"
 
 AMARK_BEGIN_DECLS
+
+/* ライブラリをビルドしたときの AMARK_CMARK_SPEC_VERSION を返す。文字列は静的領域にあり、解放不要 */
+AMARK_API const char *amark_cmark_spec_version(void);
 
 /*
  * 17 の規則をすべて含む、凍結されていない CommonMark 方言を生成して *dialect に書く。dialect が NULL なら

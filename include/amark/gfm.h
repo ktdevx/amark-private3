@@ -8,6 +8,13 @@
  * AMARK_GFM_REFERENCE_VERSION の test/spec.txt）の方言を生成する。プリセットは構文のロジックを持たず、
  * 規則の公開の生成関数（amark/syntax.h）だけで方言を組み立てる。本ヘッダはレンダラのヘッダに依存しない。
  *
+ * 仕様の版: GFM の 6 規則は AMARK_GFM_SPEC_VERSION に従う。一方、方言の土台になる CommonMark の 17 規則は
+ * CommonMark 方言プリセットと同じ AMARK_CMARK_SPEC_VERSION（amark/cmark.h、実行時は amark_cmark_spec_version）
+ * に従い、GFM 仕様が土台にする CommonMark 0.29 の規則ではない。GFM 仕様の例はすべてこの組み合わせで通る。
+ * マクロはコンパイル時に見たヘッダの版、amark_gfm_spec_version と amark_gfm_reference_version はリンクした
+ * ライブラリの版である。対象の版を上げることは解析結果と出力の非互換な変更として扱い、ライブラリの
+ * バージョンで知らせる（steering の tech.md「互換性の方針」）。
+ *
  * プリセットが含む規則（拡張名。amark/syntax.h の AMARK_SYNTAX_<RULE>_NAME）: CommonMark 方言プリセット
  * （amark/cmark.h）の 17 規則を同じ順に並べ、その後に次の 6 規則をこの順で加える。
  *   table、task_list_item、strikethrough、extended_autolink、tagfilter、strong_merge
@@ -53,6 +60,12 @@
 #define AMARK_GFM_REFERENCE_VERSION "0.29.0.gfm.14"
 
 AMARK_BEGIN_DECLS
+
+/* ライブラリをビルドしたときの AMARK_GFM_SPEC_VERSION を返す。文字列は静的領域にあり、解放不要 */
+AMARK_API const char *amark_gfm_spec_version(void);
+
+/* ライブラリをビルドしたときの AMARK_GFM_REFERENCE_VERSION を返す。文字列は静的領域にあり、解放不要 */
+AMARK_API const char *amark_gfm_reference_version(void);
 
 /*
  * CommonMark の 17 規則と GFM の 6 規則をすべて含む、凍結されていない GFM 方言を生成して *dialect に書く。

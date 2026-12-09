@@ -60,7 +60,7 @@
 - 依存方向（左ほど下位。右から左への include のみ）: `上流の公開ヘッダ, unicode_class.h → syntax_internal.h（データ・文字・走査・桁の共有部品） → 各規則のソース（amark/syntax.h を実装する） → cmark_dialect.c（amark/syntax.h だけを使う） → cmark_convert.c`（公開ヘッダは `syntax.h → cmark.h → cmark_html.h`）。規則のソース同士は互いを include・呼び出しせず、共有部品だけを使う。プリセット（`src/cmark/`、将来の `src/gfm/`）は `syntax_internal.h` を include せず、規則の公開 API だけを使う。parser-core の `src/parser/parser_internal.h` と node-tree の `src/tree/node_internal.h` は include しない
 
 ### Revalidation Triggers
-- 対象の仕様の版の変更（期待 HTML と構文の規則が変わる。html-renderer も再検証）
+- 対象の仕様の版の変更（期待 HTML と構文の規則が変わる。html-renderer も再検証。steering の tech.md「互換性の方針」により解析結果と出力の非互換な変更として扱い、`AMARK_CMARK_SPEC_VERSION` とその問い合わせ関数の値も変える）
 - 規則の生成関数・拡張名・構文名・既定の優先順位、プリセットに含める規則の変更（方言を組み立てる利用者と gfm に影響）
 - 共有部品（`syntax_internal.h`）の関数・意味の変更（gfm の規則が消費側になったら gfm も再検証）
 - リンク参照定義の値の型と名前空間の変更
@@ -271,6 +271,7 @@ graph TB
 | 1.7 | 規則とプリセットの分離 | SyntaxPublicHeader, CommonmarkDialect | 規則の公開 API だけを使う表 | 方言の生成 |
 | 1.8 | gfm の規則の併記 | SyntaxPublicHeader | `amark/syntax.h` の追記 | — |
 | 2.1, 2.3, 2.4 | プリセット、未凍結、失敗時の解放 | CommonmarkDialect | `amark_cmark_dialect_create` | 方言の生成 |
+| 2.5 | 仕様の版の実行時の問い合わせ | CommonmarkPublicHeader, CommonmarkDialect | `amark_cmark_spec_version` | — |
 | 2.2 | 取り外しによる部分集合 | CommonmarkDialect, SyntaxPublicHeader | `amark_dialect_remove_extension` と `AMARK_SYNTAX_<RULE>_NAME` | — |
 | 3.1, 3.3, 3.4, 3.5, 3.6 | 簡易パース | CommonmarkDialect | `amark_cmark_parse` | 方言の生成と簡易 API |
 | 3.2 | HTML への簡易変換 | CommonmarkHtmlHeader, CommonmarkConvert | `amark_cmark_convert_to_html` | 方言の生成と簡易 API |
@@ -408,7 +409,7 @@ AMARK_API amark_error_t amark_syntax_line_break_create(amark_extension_t **ext);
 | Field | Detail |
 |-------|--------|
 | Intent | `amark/cmark.h` に CommonMark 方言プリセットと簡易パースを宣言する（レンダラに依存しない） |
-| Requirements | 2.1, 3.1 |
+| Requirements | 2.1, 2.5, 3.1 |
 
 **Contracts**: Service [x]
 
@@ -421,13 +422,15 @@ AMARK_API amark_error_t amark_syntax_line_break_create(amark_extension_t **ext);
 
 #define AMARK_CMARK_SPEC_VERSION "0.31.2"
 
+AMARK_API const char *amark_cmark_spec_version(void);
 AMARK_API amark_error_t amark_cmark_dialect_create(amark_dialect_t **dialect);
 AMARK_API amark_error_t amark_cmark_parse(const char *data, size_t len, const amark_parser_options_t *opts,
                                                amark_node_t **doc);
 ```
 - 規則の選択の API（ビットフラグなど）は持たない。部分集合はプリセットから規則の拡張名で取り外して作り（`amark_dialect_remove_extension(d, amark_slice_from_cstr(AMARK_SYNTAX_HTML_BLOCK_NAME))` など）、少数の規則だけの方言は規則の生成関数で組み立てる
 - `amark/cmark.h` は `amark/html.h` を include せず、html-renderer の型を使わない。HTML への簡易変換は `amark/cmark_html.h`（下記）に分ける。`amark/syntax.h` は、取り外しに使う拡張名の定数を利用者が得られるように include する
-- ヘッダ冒頭のコメントに記す利用者向けの事項: 対象の仕様の版、プリセットが含む規則（拡張名）の一覧、プリセットは凍結されていないこと、部分集合は取り外しで作ること、繰り返し解析する場合は方言を作って `amark_parser_parse` で再利用すべきこと（簡易 API は呼び出しごとに方言を作る）、CommonMark の規則だけからなる方言で作った文書は方言の破棄後も有効なこと（parser-core の C1）、HTML への簡易変換は `amark/cmark_html.h` にあること
+- `amark_cmark_spec_version()`（2.5）: ライブラリをビルドしたときの `AMARK_CMARK_SPEC_VERSION` を返す。静的領域の文字列で解放不要、失敗せず、確保しない。foundation の `amark_version_string` と同じ形で、マクロはコンパイル時に見たヘッダの版、関数はリンクしたライブラリの版を表す
+- ヘッダ冒頭のコメントに記す利用者向けの事項: 対象の仕様の版（マクロと関数の違い、版を上げることは非互換な変更として扱うこと）、プリセットが含む規則（拡張名）の一覧、プリセットは凍結されていないこと、部分集合は取り外しで作ること、繰り返し解析する場合は方言を作って `amark_parser_parse` で再利用すべきこと（簡易 API は呼び出しごとに方言を作る）、CommonMark の規則だけからなる方言で作った文書は方言の破棄後も有効なこと（parser-core の C1）、HTML への簡易変換は `amark/cmark_html.h` にあること
 
 #### CommonmarkHtmlHeader
 
@@ -778,8 +781,8 @@ amark_slice_t amark_syntax_rest_of_line(const amark_block_context_t *ctx);
 
 | Field | Detail |
 |-------|--------|
-| Intent | 規則の生成関数の表、方言の生成、簡易パース（構文のロジックを持たない） |
-| Requirements | 1.7, 2.1, 2.2, 2.3, 2.4, 3.1, 3.3, 3.4, 3.5, 3.6, 12.1, 12.2, 12.3 |
+| Intent | 規則の生成関数の表、方言の生成、簡易パース、仕様の版の問い合わせ（構文のロジックを持たない） |
+| Requirements | 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.3, 3.4, 3.5, 3.6, 12.1, 12.2, 12.3 |
 
 **Contracts**: Service [x]
 
